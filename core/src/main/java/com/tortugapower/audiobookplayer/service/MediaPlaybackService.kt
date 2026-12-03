@@ -438,8 +438,8 @@ abstract class MediaPlaybackService : MediaLibraryService() {
                     PlaybackManager.cyclePlaybackSpeed(this@MediaPlaybackService)
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
-                // The app's controller seeking to a chapter its window of the chapter playlist doesn't list
-                // (PlaybackManager.seekWholeBook); no other controller has a whole-book position to send.
+                // The app's controller seeking in chapter context (PlaybackManager.seekWholeBook): by whole-book
+                // position, never by an index into a window that may have moved; offered to no other controller.
                 APP_ACTION_SEEK_WHOLE_BOOK -> {
                     val player = timelinePlayer
                     if (player != null && isInAppController(session, controller) && args.containsKey(EXTRA_POSITION_MS)) {
@@ -495,8 +495,8 @@ abstract class MediaPlaybackService : MediaLibraryService() {
         const val APP_ACTION_FORWARD = "com.tortugapower.audiobookplayer.action.FORWARD"
         // Now Playing speed-cycle custom action (shared: phone Auto + Wear).
         const val APP_ACTION_CYCLE_SPEED = "com.tortugapower.audiobookplayer.action.CYCLE_SPEED"
-        // The app's own controller seeking a whole-book position ([EXTRA_POSITION_MS]): a chapter the session's
-        // window of the chapter playlist doesn't list (PlaybackManager.seekWholeBook).
+        // The app's own controller seeking a whole-book position ([EXTRA_POSITION_MS]), every seek in chapter
+        // context (PlaybackManager.seekWholeBook).
         const val APP_ACTION_SEEK_WHOLE_BOOK = "com.tortugapower.audiobookplayer.action.SEEK_WHOLE_BOOK"
         const val EXTRA_POSITION_MS = "com.tortugapower.audiobookplayer.extra.POSITION_MS"
     }
