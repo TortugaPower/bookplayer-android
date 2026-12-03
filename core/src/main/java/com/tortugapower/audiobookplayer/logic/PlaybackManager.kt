@@ -12,7 +12,10 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import com.tortugapower.audiobookplayer.logic.VideoTracks.hasPlayableVideo
 import com.tortugapower.audiobookplayer.core.R
+import android.os.Bundle
 import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
+import com.tortugapower.audiobookplayer.service.MediaPlaybackService
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
@@ -705,7 +708,7 @@ object PlaybackManager {
         val timelineMissing = item.type == com.tortugapower.audiobookplayer.database.entities.ItemType.BOUND &&
             _currentPlayable.value?.timeline?.isEmpty != false
         if (!canReadLivePosition(_isTransitioning.value, p.playbackState, timelineMissing)) return null
-        return controllerToWholeBookMs(p.currentMediaItemIndex, p.currentPosition) / 1000.0
+        return controllerToWholeBookMs(p) / 1000.0
     }
 
     /** Whether the player's position is the loaded book's. Pure — pinned by LivePositionDecisionTest. */
@@ -1032,7 +1035,7 @@ object PlaybackManager {
         }
         // Whole-book seconds, inverting whatever window the session presents (book/chapter/single) on the
         // calling (main) thread before any IO hop.
-        val currentPos = controllerToWholeBookMs(p.currentMediaItemIndex, p.currentPosition) / 1000.0
+        val currentPos = controllerToWholeBookMs(p) / 1000.0
 
         val totalDuration = item.duration
         val reachedEnd = forceFinished || FinishedPolicy.isAtEnd(currentPos, totalDuration)
@@ -1577,37 +1580,40 @@ object PlaybackManager {
 
     /** Current playback position in whole-book ms, inverting the virtualized controller window. */
     private fun currentWholeBookMs(p: Player): Long =
-        controllerToWholeBookMs(p.currentMediaItemIndex, p.currentPosition)
+        controllerToWholeBookMs(p)
 
     /**
-     * True when the session controller is CURRENTLY presenting the per-chapter playlist
-     * ([com.tortugapower.audiobookplayer.service.BookTimelinePlayer]'s CHAPTER mode). Keyed on the
-     * controller's reported window count — a snapshot consistent with the index/position we read in the
-     * same breath — NOT on [_useChapterContext], which is set synchronously and can LEAD the controller
-     * across the IPC hop on a context toggle. BookTimelinePlayer (the producer) keys off the flag; this
-     * consumer must key off what's actually presented, or a toggle mid-tick would invert with the wrong
-     * layer and momentarily misread the position (a corrupted persist if it coincided with a save).
+     * The chapter the controller's current entry stands for while the session presents the per-chapter
+     * playlist ([com.tortugapower.audiobookplayer.service.BookTimelinePlayer]'s CHAPTER mode), else null. Read
+     * from the entry itself ([ChapterQueueWindow.EXTRA_CHAPTER_INDEX]): a long book lists only the chapters
+     * around the current one, so an entry's position isn't its chapter. It's what the controller presents — a
+     * snapshot consistent with the index/position read in the same breath — NOT [_useChapterContext], which is
+     * set synchronously and can LEAD the controller across the IPC hop on a context toggle. BookTimelinePlayer
+     * (the producer) keys off the flag; this consumer must key off what's actually presented, or a toggle
+     * mid-tick would invert with the wrong layer and momentarily misread the position (a corrupted persist if
+     * it coincided with a save).
      */
-    private fun isControllerShowingChapters(playable: PlayableItem): Boolean {
-        // >1 chapter so we never ambiguously match a 1-window whole-book/passthrough; when chapters ==
-        // files (classic BOUND) both layers agree anyway, so a coincidental match is harmless.
-        return playable.chapters.size > 1 && (player?.mediaItemCount ?: 0) == playable.chapters.size
-    }
+    private fun controllerChapterIndex(p: Player): Int? =
+        p.currentMediaItem?.mediaMetadata?.extras
+            ?.getInt(ChapterQueueWindow.EXTRA_CHAPTER_INDEX, -1)
+            ?.takeIf { it >= 0 }
 
     /**
-     * Invert a controller (virtualized session) coordinate to whole-book ms, matching whatever window
-     * BookTimelinePlayer is currently presenting:
+     * Invert the controller's (virtualized session) current position to whole-book ms, matching whatever
+     * window BookTimelinePlayer is currently presenting:
      *  - CHAPTER playlist: `(chapterIndex, chapter-relative)` via the chapter layer.
      *  - whole-book window / single-book passthrough: `(fileIndex, per-file)` via the file layer (which
      *    is identity at file 0 for the 1-window/single-file cases).
      */
-    private fun controllerToWholeBookMs(mediaItemIndex: Int, positionMs: Long): Long {
-        val playable = _currentPlayable.value
-        val timeline = playable?.timeline
-        return when {
-            timeline == null || timeline.isEmpty -> positionMs
-            isControllerShowingChapters(playable) -> timeline.wholeBookOfChapter(mediaItemIndex, positionMs)
-            else -> timeline.toAbsoluteMs(mediaItemIndex, positionMs)
+    private fun controllerToWholeBookMs(p: Player): Long {
+        val timeline = _currentPlayable.value?.timeline
+        val positionMs = p.currentPosition
+        if (timeline == null || timeline.isEmpty) return positionMs
+        val chapter = controllerChapterIndex(p)
+        return if (chapter != null) {
+            timeline.wholeBookOfChapter(chapter, positionMs)
+        } else {
+            timeline.toAbsoluteMs(p.currentMediaItemIndex, positionMs)
         }
     }
 
@@ -1628,10 +1634,27 @@ object PlaybackManager {
         val timeline = playable?.timeline
         when {
             timeline == null || timeline.isEmpty -> p.seekTo(wholeBookMs.coerceAtLeast(0L))
-            isControllerShowingChapters(playable) -> {
-                // CHAPTER window: seek by (chapter index, offset within the chapter).
+            controllerChapterIndex(p) != null -> {
+                // CHAPTER windows: seek by (the chapter's window, offset within the chapter), which the controller
+                // applies at once, so a second skip right after starts from the first one's target. A chapter the
+                // window doesn't list (a long book, far away) has no window: the session seeks it whole-book.
                 val cp = timeline.chapterLocalOf(wholeBookMs.coerceIn(0L, timeline.totalDurationMs))
-                p.seekTo(cp.chapterIndex, cp.positionMs)
+                val index = ChapterQueueWindow.indexOf(
+                    targetChapter = cp.chapterIndex,
+                    currentChapter = controllerChapterIndex(p) ?: 0,
+                    currentIndex = p.currentMediaItemIndex,
+                    entryCount = p.mediaItemCount,
+                )
+                if (index != null) {
+                    p.seekTo(index, cp.positionMs)
+                } else {
+                    (p as? MediaController)?.sendCustomCommand(
+                        SessionCommand(MediaPlaybackService.APP_ACTION_SEEK_WHOLE_BOOK, Bundle.EMPTY),
+                        Bundle().apply {
+                            putLong(MediaPlaybackService.EXTRA_POSITION_MS, wholeBookMs.coerceIn(0L, timeline.totalDurationMs))
+                        }
+                    )
+                }
             }
             // WHOLE_BOOK window (BOUND book context) or single-book passthrough: the window is whole-book.
             else -> p.seekTo(wholeBookMs.coerceIn(0L, timeline.totalDurationMs))
