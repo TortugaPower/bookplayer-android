@@ -275,7 +275,7 @@ abstract class MediaPlaybackService : MediaLibraryService() {
         session.connectedControllers.forEach { controller ->
             session.setAvailableCommands(
                 controller,
-                callback.sessionCommandsFor(),
+                callback.sessionCommandsFor(session, controller),
                 callback.playerCommandsFor(session, controller)
             )
         }
@@ -396,13 +396,16 @@ abstract class MediaPlaybackService : MediaLibraryService() {
          * MediaBrowser (Android Auto) would be PERMISSION_DENIED on getLibraryRoot/getChildren and never
          * render the browse tree.
          */
-        fun sessionCommandsFor(): SessionCommands =
+        fun sessionCommandsFor(session: MediaSession, controller: MediaSession.ControllerInfo): SessionCommands =
             MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
                 .add(SessionCommand(APP_ACTION_REWIND, Bundle.EMPTY))
                 .add(SessionCommand(APP_ACTION_FORWARD, Bundle.EMPTY))
                 .add(SessionCommand(APP_ACTION_CYCLE_SPEED, Bundle.EMPTY))
-                .add(SessionCommand(APP_ACTION_SEEK_WHOLE_BOOK, Bundle.EMPTY))
-                .apply { customSessionCommands().forEach { add(it) } }
+                .apply {
+                    // Only the app's controller has a whole-book position to send (PlaybackManager.seekWholeBook)
+                    if (isInAppController(session, controller)) add(SessionCommand(APP_ACTION_SEEK_WHOLE_BOOK, Bundle.EMPTY))
+                    customSessionCommands().forEach { add(it) }
+                }
                 .build()
 
         override fun onConnect(
@@ -411,7 +414,7 @@ abstract class MediaPlaybackService : MediaLibraryService() {
         ): MediaSession.ConnectionResult {
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailablePlayerCommands(playerCommandsFor(session, controller))
-                .setAvailableSessionCommands(sessionCommandsFor())
+                .setAvailableSessionCommands(sessionCommandsFor(session, controller))
                 .build()
         }
 

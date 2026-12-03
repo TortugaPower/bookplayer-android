@@ -8,6 +8,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.Tracks
+import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.tortugapower.audiobookplayer.logic.BoundTimeline
 import com.tortugapower.audiobookplayer.logic.ChapterQueueWindow
@@ -70,9 +71,8 @@ class BookTimelinePlayer(
 
     private var chapterWindows: ChapterWindows? = null
 
-    /** The window start before the last move, and when it moved (elapsed realtime): see ChapterQueueWindow.startForSeek */
-    private var previousWindowStart: Int? = null
-    private var windowMovedAtMs = 0L
+    /** When the window last moved for the presented book (elapsed realtime), null if it hasn't: see ChapterQueueWindow.startForSeek */
+    private var windowMovedAtMs: Long? = null
 
     /** Whole-book ms at the wrapped (real) player's current position — the ground truth for all modes. */
     private fun currentAbsMs(timeline: BoundTimeline): Long =
@@ -205,9 +205,8 @@ class BookTimelinePlayer(
                 .build()
         }
         if (previous == null) {
-            previousWindowStart = null
+            windowMovedAtMs = null
         } else if (previous.start != start) {
-            previousWindowStart = previous.start
             windowMovedAtMs = SystemClock.elapsedRealtime()
         }
         return ChapterWindows(playable, start, fileItem, windows).also { chapterWindows = it }
@@ -265,15 +264,17 @@ class BookTimelinePlayer(
                 super.handleSeek(mediaItemIndex, positionMs, seekCommand) // passthrough
             chapterContextFlow.value -> {
                 // mediaItemIndex = the target chapter's window, positionMs = offset within it; map to
-                // whole-book -> file. The windows start at the first chapter they list; a pick from another
-                // controller just after the window moved counts from the window it was made in.
+                // whole-book -> file. The windows start at the first chapter they list. A pick from another
+                // controller just after the window moved can't be told apart from one in the previous window:
+                // ignored, rather than land on a chapter nobody picked.
                 val presented = chapterWindows?.takeIf { it.playable === playable }
+                val movedAt = windowMovedAtMs.takeIf { presented != null }
                 val start = ChapterQueueWindow.startForSeek(
                     currentStart = presented?.start ?: 0,
-                    previousStart = previousWindowStart.takeIf { presented != null },
-                    msSinceMove = SystemClock.elapsedRealtime() - windowMovedAtMs,
+                    msSinceMove = movedAt?.let { SystemClock.elapsedRealtime() - it } ?: 0L,
+                    moved = movedAt != null,
                     withinCurrentEntry = seekCommand in CURRENT_ENTRY_SEEKS,
-                )
+                ) ?: return Futures.immediateVoidFuture()
                 val whole = timeline.wholeBookOfChapter(start + mediaItemIndex, positionMs)
                     .coerceIn(0L, timeline.totalDurationMs)
                 val local = timeline.toLocal(whole)

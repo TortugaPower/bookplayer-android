@@ -4,6 +4,7 @@ import com.tortugapower.audiobookplayer.logic.ChapterQueueWindow.EDGE_MARGIN
 import com.tortugapower.audiobookplayer.logic.ChapterQueueWindow.RADIUS
 import com.tortugapower.audiobookplayer.logic.ChapterQueueWindow.SIZE
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -69,25 +70,25 @@ class ChapterQueueWindowTest {
     }
 
     @Test
-    fun `a pick from a controller's playlist just after the window moved counts from the previous window`() {
-        assertEquals(1_000, ChapterQueueWindow.startForSeek(currentStart = 1_150, previousStart = 1_000, msSinceMove = 300, withinCurrentEntry = false))
+    fun `a pick from another controller just after the window moved can't be told, so it's ignored`() {
+        assertNull(ChapterQueueWindow.startForSeek(currentStart = 1_150, msSinceMove = 300, moved = true, withinCurrentEntry = false))
     }
 
     @Test
     fun `once the grace is over, a pick counts from the current window`() {
         val start = ChapterQueueWindow.startForSeek(
-            currentStart = 1_150, previousStart = 1_000, msSinceMove = ChapterQueueWindow.MOVED_GRACE_MS, withinCurrentEntry = false,
+            currentStart = 1_150, msSinceMove = ChapterQueueWindow.MOVED_GRACE_MS, moved = true, withinCurrentEntry = false,
         )
         assertEquals(1_150, start)
     }
 
     @Test
     fun `a seek within the current entry always counts from the current window`() {
-        assertEquals(1_150, ChapterQueueWindow.startForSeek(currentStart = 1_150, previousStart = 1_000, msSinceMove = 300, withinCurrentEntry = true))
+        assertEquals(1_150, ChapterQueueWindow.startForSeek(currentStart = 1_150, msSinceMove = 300, moved = true, withinCurrentEntry = true))
     }
 
     @Test
-    fun `with no move, a pick counts from the current window`() {
-        assertEquals(0, ChapterQueueWindow.startForSeek(currentStart = 0, previousStart = null, msSinceMove = 300, withinCurrentEntry = false))
+    fun `while the window hasn't moved, a pick counts from it`() {
+        assertEquals(0, ChapterQueueWindow.startForSeek(currentStart = 0, msSinceMove = 0, moved = false, withinCurrentEntry = false))
     }
 }

@@ -12,8 +12,8 @@ package com.tortugapower.audiobookplayer.logic
  *
  * An entry's position in the list is no longer its chapter number, so each entry carries its chapter in its
  * metadata extras ([EXTRA_CHAPTER_INDEX]); the app's controller reads it from the current entry, and seeks by
- * whole-book position, never by index. Only other controllers' picks (Android Auto's queue) seek by index
- * ([startForSeek]).
+ * whole-book position, never by index. Only other controllers' picks (Android Auto's queue) seek by index; one
+ * that can't be told apart from a pick in the previous window is ignored ([startForSeek]).
  */
 object ChapterQueueWindow {
     const val RADIUS = 200
@@ -44,18 +44,18 @@ object ChapterQueueWindow {
     fun sizeFor(chapterCount: Int): Int = chapterCount.coerceIn(0, SIZE)
 
     /**
-     * How long after the window moves a controller's pick by playlist index is read against the previous window:
-     * a controller in another process (Android Auto's queue) shows the playlist it last received, and a pick made
-     * from it can arrive after the move.
+     * How long after the window moves another controller's pick by playlist index is ambiguous: a controller in
+     * another process (Android Auto's queue) may still show the previous window, or already the new one, and an
+     * index means a different chapter in each (media3 uses the index as the queue item's id).
      */
-    const val MOVED_GRACE_MS = 2_000L
+    const val MOVED_GRACE_MS = 1_000L
 
     /**
-     * The window start a seek's playlist index counts from. A seek within the current entry (the scrubber, a
-     * relative seek) is the session's own current entry, so the current window. A pick of another entry arriving
-     * within [MOVED_GRACE_MS] of a move was made from the previous window ([previousStart]).
+     * The window start a seek's playlist index counts from, or null when it can't be told: a pick of another
+     * entry arriving within [MOVED_GRACE_MS] of a move, which the session then ignores rather than land on a
+     * chapter nobody picked (the driver picks again). A seek within the current entry (the scrubber, a relative
+     * seek) is the session's own current entry, so always the current window.
      */
-    fun startForSeek(currentStart: Int, previousStart: Int?, msSinceMove: Long, withinCurrentEntry: Boolean): Int =
-        if (!withinCurrentEntry && previousStart != null && msSinceMove in 0 until MOVED_GRACE_MS) previousStart
-        else currentStart
+    fun startForSeek(currentStart: Int, msSinceMove: Long, moved: Boolean, withinCurrentEntry: Boolean): Int? =
+        if (!withinCurrentEntry && moved && msSinceMove in 0 until MOVED_GRACE_MS) null else currentStart
 }
