@@ -75,9 +75,11 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -520,8 +522,10 @@ fun PlayerScreen(
                 // a dispose-order race that could leave the fresh surface cleared). A single slot
                 // keeps the view, its surface, and the captured blur alive across toggles.
                 // The player's pieces, stacked (the phone's player) or side by side (above the lists on a
-                // half-open foldable, iOS's L pose); each is placed once in either layout
-                val artwork: @Composable (availableHeight: Dp?) -> Unit = { availableHeight ->
+                // half-open foldable, iOS's L pose); each is placed once in either layout.
+                // On a foldable the artwork still changes place: fullscreen leaves the split, and a posture change
+                // swaps beside / side by side. As movable content it carries its PlayerView along instead.
+                val artworkContent: @Composable (availableHeight: Dp?) -> Unit = { availableHeight ->
                     PlayerArtwork(
                         player = player,
                         artworkURL = chapterArtworkURL ?: currentItem.artworkURL,
@@ -537,6 +541,8 @@ fun PlayerScreen(
                         onCastClick = { viewModel.toggleCastSheet() }
                     )
                 }
+                val latestArtwork by rememberUpdatedState(artworkContent)
+                val artwork = remember { movableContentOf { availableHeight: Dp? -> latestArtwork(availableHeight) } }
 
                 // The title row, seek bar, and time labels as one tight cluster (iOS groups them in a VStack
                 // spacing 4) — the flexible space belongs BELOW this unit (above the centered transport
