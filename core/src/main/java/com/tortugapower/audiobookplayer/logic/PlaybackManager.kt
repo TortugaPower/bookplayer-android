@@ -496,8 +496,9 @@ object PlaybackManager {
                         reason: Int
                     ) {
                         if (reason == Player.DISCONTINUITY_REASON_SEEK) {
-                            // A whole-book seek the session made has come back: the controller shows it now
-                            clearPendingWholeBookSeek()
+                            // A whole-book seek the session made has come back; once the last one has, the
+                            // controller shows it
+                            onWholeBookSeekBack()
                             _positionMs.value = currentWholeBookMs()
                             refreshCurrentChapterIndex()
                             updateProgress(appContext)
@@ -1590,18 +1591,26 @@ object PlaybackManager {
         controllerToWholeBookMs(p)
 
     /**
-     * A whole-book seek sent through [MediaPlaybackService.APP_ACTION_SEEK_WHOLE_BOOK] that the controller doesn't
-     * show yet, with the book it's in. Unlike `seekTo`, a custom command doesn't move the controller's position at
-     * once, so until the seek comes back (its discontinuity) the position read is this target: a pause right after
-     * (unfinishing a long book at its end seeks to the start, then pauses) would otherwise save the old position.
+     * The last whole-book seek sent through [MediaPlaybackService.APP_ACTION_SEEK_WHOLE_BOOK] that the controller
+     * doesn't show yet, with the book it's in. Unlike `seekTo`, a custom command doesn't move the controller's
+     * position at once, so until the seeks sent come back (one discontinuity each, [pendingWholeBookSeeks]) the
+     * position read is this target: a second skip right after the first starts from the first one's target, and a
+     * pause right after a seek (unfinishing a book at its end seeks to the start, then pauses) saves the target.
      */
     private var pendingWholeBookSeek: Pair<PlayableItem, Long>? = null
+    private var pendingWholeBookSeeks = 0
     private var pendingWholeBookSeekJob: kotlinx.coroutines.Job? = null
 
     private fun clearPendingWholeBookSeek() {
         pendingWholeBookSeek = null
+        pendingWholeBookSeeks = 0
         pendingWholeBookSeekJob?.cancel()
         pendingWholeBookSeekJob = null
+    }
+
+    /** One of the whole-book seeks sent has come back (its discontinuity, or refused): the last one clears it */
+    private fun onWholeBookSeekBack() {
+        if (pendingWholeBookSeeks > 0 && --pendingWholeBookSeeks == 0) clearPendingWholeBookSeek()
     }
 
     /**
@@ -1655,45 +1664,38 @@ object PlaybackManager {
         val p = player ?: return
         val playable = _currentPlayable.value
         val timeline = playable?.timeline
-        // The current position is read before a new seek supersedes the pending one
-        val currentChapter = controllerChapterIndex(p)
-        clearPendingWholeBookSeek()
         when {
-            playable == null || timeline == null || timeline.isEmpty -> p.seekTo(wholeBookMs.coerceAtLeast(0L))
-            currentChapter != null -> {
-                // CHAPTER windows: seek by (the chapter's window, offset within the chapter), which the controller
-                // applies at once, so a second skip right after starts from the first one's target. A chapter the
-                // window doesn't list (a long book, far away) has no window: the session seeks it whole-book.
-                val targetMs = wholeBookMs.coerceIn(0L, timeline.totalDurationMs)
-                val cp = timeline.chapterLocalOf(targetMs)
-                val index = ChapterQueueWindow.indexOf(
-                    targetChapter = cp.chapterIndex,
-                    currentChapter = currentChapter,
-                    currentIndex = p.currentMediaItemIndex,
-                    entryCount = p.mediaItemCount,
-                )
-                if (index != null) {
-                    p.seekTo(index, cp.positionMs)
-                } else {
-                    seekWholeBookInSession(p, playable, targetMs)
-                }
+            playable == null || timeline == null || timeline.isEmpty -> {
+                clearPendingWholeBookSeek()
+                p.seekTo(wholeBookMs.coerceAtLeast(0L))
             }
+            // CHAPTER windows: the session seeks the whole-book position itself. A window index would count from the
+            // window this controller last received, and the session's may have moved since (ChapterQueueWindow).
+            pendingWholeBookSeek?.first === playable || controllerChapterIndex(p) != null ->
+                seekWholeBookInSession(p, playable, wholeBookMs.coerceIn(0L, timeline.totalDurationMs))
             // WHOLE_BOOK window (BOUND book context) or single-book passthrough: the window is whole-book.
-            else -> p.seekTo(wholeBookMs.coerceIn(0L, timeline.totalDurationMs))
+            else -> {
+                clearPendingWholeBookSeek()
+                p.seekTo(wholeBookMs.coerceIn(0L, timeline.totalDurationMs))
+            }
         }
     }
 
     /**
      * Have the session seek [targetMs] whole-book ([MediaPlaybackService.APP_ACTION_SEEK_WHOLE_BOOK]), reading
-     * the target as the position until the seek comes back: its discontinuity, a refused command, or after a
-     * few seconds whatever happened (a seek to where it already is reports no discontinuity).
+     * the target as the position until the seeks sent come back: their discontinuities, a refused command, or
+     * after a few seconds whatever happened (a seek to where it already is reports no discontinuity).
      */
     private fun seekWholeBookInSession(p: Player, playable: PlayableItem, targetMs: Long) {
         val controller = p as? MediaController ?: return
+        if (pendingWholeBookSeek?.first !== playable) clearPendingWholeBookSeek()
         pendingWholeBookSeek = playable to targetMs
+        pendingWholeBookSeeks++
+        pendingWholeBookSeekJob?.cancel()
         pendingWholeBookSeekJob = scope.launch {
             kotlinx.coroutines.delay(PENDING_WHOLE_BOOK_SEEK_MS)
             pendingWholeBookSeek = null
+            pendingWholeBookSeeks = 0
         }
         val result = controller.sendCustomCommand(
             SessionCommand(MediaPlaybackService.APP_ACTION_SEEK_WHOLE_BOOK, Bundle.EMPTY),
@@ -1703,9 +1705,9 @@ object PlaybackManager {
             val code = runCatching { result.get().resultCode }.getOrDefault(SessionError.ERROR_UNKNOWN)
             if (code != SessionResult.RESULT_SUCCESS) {
                 android.util.Log.w("PlaybackManager", "Whole-book seek refused ($code)")
-                if (pendingWholeBookSeek?.second == targetMs) clearPendingWholeBookSeek()
+                onWholeBookSeekBack()
             }
-        }, MoreExecutors.directExecutor())
+        }, MoreExecutors.directExecutor()) // a MediaController completes its futures on its application thread (main)
     }
 
     /**

@@ -11,7 +11,9 @@ package com.tortugapower.audiobookplayer.logic
  * re-centers: moving it replaces the session's playlist, which shouldn't happen on every chapter change.
  *
  * An entry's position in the list is no longer its chapter number, so each entry carries its chapter in its
- * metadata extras ([EXTRA_CHAPTER_INDEX]); the app's controller reads it from the current entry.
+ * metadata extras ([EXTRA_CHAPTER_INDEX]); the app's controller reads it from the current entry, and seeks by
+ * whole-book position, never by index. Only other controllers' picks (Android Auto's queue) seek by index
+ * ([startForSeek]).
  */
 object ChapterQueueWindow {
     const val RADIUS = 200
@@ -42,11 +44,18 @@ object ChapterQueueWindow {
     fun sizeFor(chapterCount: Int): Int = chapterCount.coerceIn(0, SIZE)
 
     /**
-     * The playlist index of [targetChapter] in the window the controller sees, which it knows from its current
-     * entry ([currentChapter] at [currentIndex]) of [entryCount]; null when the window doesn't list it.
+     * How long after the window moves a controller's pick by playlist index is read against the previous window:
+     * a controller in another process (Android Auto's queue) shows the playlist it last received, and a pick made
+     * from it can arrive after the move.
      */
-    fun indexOf(targetChapter: Int, currentChapter: Int, currentIndex: Int, entryCount: Int): Int? {
-        val index = targetChapter - (currentChapter - currentIndex)
-        return index.takeIf { it in 0 until entryCount }
-    }
+    const val MOVED_GRACE_MS = 2_000L
+
+    /**
+     * The window start a seek's playlist index counts from. A seek within the current entry (the scrubber, a
+     * relative seek) is the session's own current entry, so the current window. A pick of another entry arriving
+     * within [MOVED_GRACE_MS] of a move was made from the previous window ([previousStart]).
+     */
+    fun startForSeek(currentStart: Int, previousStart: Int?, msSinceMove: Long, withinCurrentEntry: Boolean): Int =
+        if (!withinCurrentEntry && previousStart != null && msSinceMove in 0 until MOVED_GRACE_MS) previousStart
+        else currentStart
 }

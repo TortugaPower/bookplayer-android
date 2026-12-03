@@ -1,6 +1,7 @@
 package com.tortugapower.audiobookplayer.service
 
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -68,6 +69,10 @@ class BookTimelinePlayer(
     )
 
     private var chapterWindows: ChapterWindows? = null
+
+    /** The window start before the last move, and when it moved (elapsed realtime): see ChapterQueueWindow.startForSeek */
+    private var previousWindowStart: Int? = null
+    private var windowMovedAtMs = 0L
 
     /** Whole-book ms at the wrapped (real) player's current position — the ground truth for all modes. */
     private fun currentAbsMs(timeline: BoundTimeline): Long =
@@ -199,12 +204,19 @@ class BookTimelinePlayer(
                 .setIsSeekable(true)
                 .build()
         }
+        if (previous == null) {
+            previousWindowStart = null
+        } else if (previous.start != start) {
+            previousWindowStart = previous.start
+            windowMovedAtMs = SystemClock.elapsedRealtime()
+        }
         return ChapterWindows(playable, start, fileItem, windows).also { chapterWindows = it }
     }
 
     /**
      * Seek the wrapped player to a whole-book position, whatever windows the session presents. The app's own
-     * controller seeks this way to a chapter its window doesn't list (MediaPlaybackService's SEEK_WHOLE_BOOK).
+     * controller seeks this way in chapter context (MediaPlaybackService's SEEK_WHOLE_BOOK), so its seeks never
+     * depend on which window it last received.
      */
     fun seekWholeBook(wholeBookMs: Long) {
         val timeline = playableFlow.value?.timeline
@@ -253,8 +265,15 @@ class BookTimelinePlayer(
                 super.handleSeek(mediaItemIndex, positionMs, seekCommand) // passthrough
             chapterContextFlow.value -> {
                 // mediaItemIndex = the target chapter's window, positionMs = offset within it; map to
-                // whole-book -> file. The windows start at the first chapter they list.
-                val start = chapterWindows?.takeIf { it.playable === playable }?.start ?: 0
+                // whole-book -> file. The windows start at the first chapter they list; a pick from another
+                // controller just after the window moved counts from the window it was made in.
+                val presented = chapterWindows?.takeIf { it.playable === playable }
+                val start = ChapterQueueWindow.startForSeek(
+                    currentStart = presented?.start ?: 0,
+                    previousStart = previousWindowStart.takeIf { presented != null },
+                    msSinceMove = SystemClock.elapsedRealtime() - windowMovedAtMs,
+                    withinCurrentEntry = seekCommand in CURRENT_ENTRY_SEEKS,
+                )
                 val whole = timeline.wholeBookOfChapter(start + mediaItemIndex, positionMs)
                     .coerceIn(0L, timeline.totalDurationMs)
                 val local = timeline.toLocal(whole)
@@ -272,5 +291,13 @@ class BookTimelinePlayer(
     companion object {
         private const val BOOK_WINDOW_UID = "bookplayer.whole-book-window"
         private const val CHAPTER_WINDOW_UID_PREFIX = "bookplayer.chapter-window."
+
+        /** Seeks whose index is the session's own current entry, not a controller's pick from its playlist */
+        private val CURRENT_ENTRY_SEEKS = setOf(
+            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+            Player.COMMAND_SEEK_TO_DEFAULT_POSITION,
+            Player.COMMAND_SEEK_BACK,
+            Player.COMMAND_SEEK_FORWARD,
+        )
     }
 }
