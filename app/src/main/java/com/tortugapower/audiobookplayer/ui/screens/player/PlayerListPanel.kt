@@ -1,7 +1,7 @@
 package com.tortugapower.audiobookplayer.ui.screens.player
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -126,6 +128,10 @@ internal fun rememberPlayerFold(): PlayerFold {
  * bounds are in window pixels); unknown, it splits in half. Each side keeps clear of the system bars itself.
  * [player] gets its side's height, which the player's layout reads instead of the screen's, and whether to lay
  * out side by side (above the lists, with the width for it: PlayerListPlacement.playerSideBySide).
+ *
+ * The sizes come from the window and its insets, not from BoxWithConstraints: that composes its content during
+ * layout, after the frame has dropped movable content nobody took, so the player's artwork (a video book's
+ * PlayerView) would be rebuilt whenever it moves in or out of the split.
  */
 @Composable
 internal fun PlayerFoldSplit(
@@ -135,59 +141,64 @@ internal fun PlayerFoldSplit(
     lists: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val beside = fold.placement == PlayerListPlacement.BESIDE
-        val total = if (beside) constraints.maxWidth else constraints.maxHeight
-        val start = if (beside) origin?.x else origin?.y
-        // The fold's span along the split axis, in this layout's pixels; a fold outside the middle half is a
-        // window that doesn't straddle it the way we expect, so split in half instead
-        var firstPx = total / 2
-        var gapPx = 0
-        if (start != null) {
-            val foldStart = (if (beside) fold.left else fold.top) - start.toInt()
-            val foldEnd = (if (beside) fold.right else fold.bottom) - start.toInt()
-            if (foldStart in (total / 4)..(total * 3 / 4) && foldEnd >= foldStart) {
-                firstPx = foldStart
-                gapPx = (foldEnd - foldStart).coerceAtMost(total - foldStart)
-            }
+    // The player fills the window while split (it skips its inset padding), so the window is its size
+    val window = LocalWindowInfo.current.containerSize
+    val statusTop = WindowInsets.statusBars.getTop(density)
+    val navigationBottom = WindowInsets.navigationBars.getBottom(density)
+    val beside = fold.placement == PlayerListPlacement.BESIDE
+    val total = if (beside) window.width else window.height
+    val start = if (beside) origin?.x else origin?.y
+    // The fold's span along the split axis, in this layout's pixels; a fold outside the middle half is a
+    // window that doesn't straddle it the way we expect, so split in half instead
+    var firstPx = total / 2
+    var gapPx = 0
+    if (start != null) {
+        val foldStart = (if (beside) fold.left else fold.top) - start.toInt()
+        val foldEnd = (if (beside) fold.right else fold.bottom) - start.toInt()
+        if (foldStart in (total / 4)..(total * 3 / 4) && foldEnd >= foldStart) {
+            firstPx = foldStart
+            gapPx = (foldEnd - foldStart).coerceAtMost(total - foldStart)
         }
-        val first = with(density) { firstPx.toDp() }
-        val gap = with(density) { gapPx.toDp() }
+    }
+    val first = with(density) { firstPx.toDp() }
+    val gap = with(density) { gapPx.toDp() }
 
-        if (beside) {
-            Row(modifier = Modifier.fillMaxSize()) {
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .width(first)
-                        .fillMaxHeight()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                ) { player(maxHeight, false) }
-                Spacer(modifier = Modifier.width(gap))
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                ) { lists() }
-            }
-        } else {
-            Column(modifier = Modifier.fillMaxSize()) {
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .height(first)
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                ) { player(maxHeight, PlayerListPlacement.playerSideBySide(fold.placement, maxWidth.value)) }
-                Spacer(modifier = Modifier.height(gap))
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                ) { lists() }
-            }
+    if (beside) {
+        val paneHeight = with(density) { (window.height - statusTop - navigationBottom).coerceAtLeast(0).toDp() }
+        Row(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .width(first)
+                    .fillMaxHeight()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+            ) { player(paneHeight, false) }
+            Spacer(modifier = Modifier.width(gap))
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+            ) { lists() }
+        }
+    } else {
+        val paneHeight = with(density) { (firstPx - statusTop).coerceAtLeast(0).toDp() }
+        val sideBySide = PlayerListPlacement.playerSideBySide(fold.placement, with(density) { window.width.toDp() }.value)
+        Column(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .height(first)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+            ) { player(paneHeight, sideBySide) }
+            Spacer(modifier = Modifier.height(gap))
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+            ) { lists() }
         }
     }
 }

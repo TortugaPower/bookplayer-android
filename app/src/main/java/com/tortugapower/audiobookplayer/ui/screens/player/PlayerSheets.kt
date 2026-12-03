@@ -303,7 +303,9 @@ internal fun BookmarksList(
     var confirmedDeleteId by remember { mutableStateOf<Long?>(null) }
 
     // iOS parity: opening the list refreshes it from the cloud (a no-op without an active sync account).
-    LaunchedEffect(Unit) { viewModel.refreshBookmarksFromCloud() }
+    // Keyed on the book: beside the player on a foldable the list stays open while the next book starts.
+    val currentItem by viewModel.currentItem.collectAsStateWithLifecycle()
+    LaunchedEffect(currentItem?.uuid) { viewModel.refreshBookmarksFromCloud() }
 
     Column(modifier = modifier) {
         Text(
