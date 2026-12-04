@@ -23,6 +23,7 @@ import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionCommands
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -78,6 +79,9 @@ abstract class MediaPlaybackService : MediaLibraryService() {
      */
     @Volatile private var remoteSeekEnabled = true
     private var sessionCallback: MediaLibrarySession.Callback? = null
+
+    /** The session's player, for the app's whole-book seeks ([APP_ACTION_SEEK_WHOLE_BOOK]) */
+    private var timelinePlayer: BookTimelinePlayer? = null
 
     protected val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
@@ -205,7 +209,7 @@ abstract class MediaPlaybackService : MediaLibraryService() {
                 playableFlow = PlaybackManager.currentPlayable,
                 chapterIndexFlow = PlaybackManager.currentChapterIndex,
                 scope = serviceScope
-            )
+            ).also { timelinePlayer = it }
 
             val callback = createSessionCallback().also { sessionCallback = it }
             val builder = MediaLibrarySession.Builder(this, sessionPlayer, callback)
@@ -271,7 +275,7 @@ abstract class MediaPlaybackService : MediaLibraryService() {
         session.connectedControllers.forEach { controller ->
             session.setAvailableCommands(
                 controller,
-                callback.sessionCommandsFor(),
+                callback.sessionCommandsFor(session, controller),
                 callback.playerCommandsFor(session, controller)
             )
         }
@@ -333,6 +337,7 @@ abstract class MediaPlaybackService : MediaLibraryService() {
             } finally {
                 release()
                 mediaSession = null
+                timelinePlayer = null
             }
         }
         loudnessBooster.release()
@@ -391,12 +396,16 @@ abstract class MediaPlaybackService : MediaLibraryService() {
          * MediaBrowser (Android Auto) would be PERMISSION_DENIED on getLibraryRoot/getChildren and never
          * render the browse tree.
          */
-        fun sessionCommandsFor(): SessionCommands =
+        fun sessionCommandsFor(session: MediaSession, controller: MediaSession.ControllerInfo): SessionCommands =
             MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
                 .add(SessionCommand(APP_ACTION_REWIND, Bundle.EMPTY))
                 .add(SessionCommand(APP_ACTION_FORWARD, Bundle.EMPTY))
                 .add(SessionCommand(APP_ACTION_CYCLE_SPEED, Bundle.EMPTY))
-                .apply { customSessionCommands().forEach { add(it) } }
+                .apply {
+                    // Only the app's controller has a whole-book position to send (PlaybackManager.seekWholeBook)
+                    if (isInAppController(session, controller)) add(SessionCommand(APP_ACTION_SEEK_WHOLE_BOOK, Bundle.EMPTY))
+                    customSessionCommands().forEach { add(it) }
+                }
                 .build()
 
         override fun onConnect(
@@ -405,7 +414,7 @@ abstract class MediaPlaybackService : MediaLibraryService() {
         ): MediaSession.ConnectionResult {
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailablePlayerCommands(playerCommandsFor(session, controller))
-                .setAvailableSessionCommands(sessionCommandsFor())
+                .setAvailableSessionCommands(sessionCommandsFor(session, controller))
                 .build()
         }
 
@@ -428,6 +437,17 @@ abstract class MediaPlaybackService : MediaLibraryService() {
                 APP_ACTION_CYCLE_SPEED -> {
                     PlaybackManager.cyclePlaybackSpeed(this@MediaPlaybackService)
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                // The app's controller seeking in chapter context (PlaybackManager.seekWholeBook): by whole-book
+                // position, never by an index into a window that may have moved; offered to no other controller.
+                APP_ACTION_SEEK_WHOLE_BOOK -> {
+                    val player = timelinePlayer
+                    if (player != null && isInAppController(session, controller) && args.containsKey(EXTRA_POSITION_MS)) {
+                        player.seekWholeBook(args.getLong(EXTRA_POSITION_MS))
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    } else {
+                        Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+                    }
                 }
                 else -> onCustomSessionCommand(session, controller, customCommand, args)
                     ?: super.onCustomCommand(session, controller, customCommand, args)
@@ -475,5 +495,9 @@ abstract class MediaPlaybackService : MediaLibraryService() {
         const val APP_ACTION_FORWARD = "com.tortugapower.audiobookplayer.action.FORWARD"
         // Now Playing speed-cycle custom action (shared: phone Auto + Wear).
         const val APP_ACTION_CYCLE_SPEED = "com.tortugapower.audiobookplayer.action.CYCLE_SPEED"
+        // The app's own controller seeking a whole-book position ([EXTRA_POSITION_MS]), every seek in chapter
+        // context (PlaybackManager.seekWholeBook).
+        const val APP_ACTION_SEEK_WHOLE_BOOK = "com.tortugapower.audiobookplayer.action.SEEK_WHOLE_BOOK"
+        const val EXTRA_POSITION_MS = "com.tortugapower.audiobookplayer.extra.POSITION_MS"
     }
 }
