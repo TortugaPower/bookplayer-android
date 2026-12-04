@@ -109,20 +109,21 @@ abstract class MediaPlaybackService : MediaLibraryService() {
      * notification on media3's own channel, removed again; a key that starts playback is promoted by media3 as usual.
      */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (MediaButtonStart.mustPromote(Build.VERSION.SDK_INT, intent?.action, isForegroundNow())) {
+        if (MediaButtonStart.mustPromote(Build.VERSION.SDK_INT, intent?.action, ::isForegroundNow)) {
             meetForegroundObligation()
         }
         return super.onStartCommand(intent, flags, startId)
     }
 
+    /**
+     * Whether ActivityManager's own record has this service in the foreground. Not `foregroundServiceType`: it keeps
+     * the last type after media3 has demoted the service (measured for ForegroundStartRefusals, #124), which would
+     * skip the obligation and bring the ANR back.
+     */
+    @Suppress("DEPRECATION") // getRunningServices still returns the caller's own services, the only use here
     private fun isForegroundNow(): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            foregroundServiceType != ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE
-        } else {
-            @Suppress("DEPRECATION") // still returns the caller's own services, the only use here
-            getSystemService(ActivityManager::class.java)?.getRunningServices(Int.MAX_VALUE)
-                ?.any { it.service == ComponentName(this, javaClass) && it.foreground } == true
-        }
+        getSystemService(ActivityManager::class.java)?.getRunningServices(Int.MAX_VALUE)
+            ?.any { it.service == ComponentName(this, javaClass) && it.foreground } == true
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun meetForegroundObligation() {
