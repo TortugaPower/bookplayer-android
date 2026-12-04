@@ -90,7 +90,6 @@ fun ChaptersListSheet(
     absolutePosition: Long,
     onDismiss: () -> Unit
 ) {
-    val chapters by viewModel.chapters.collectAsStateWithLifecycle()
     val sheetState = rememberModalBottomSheetState()
 
     ModalBottomSheet(
@@ -122,55 +121,67 @@ fun ChaptersListSheet(
             Spacer(modifier = Modifier.height(24.dp))
             HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
 
-            LazyColumn(
+            ChaptersList(viewModel, absolutePosition, Modifier.fillMaxWidth())
+        }
+    }
+}
+
+/**
+ * The book's chapters, the playing one checked; a tap seeks there. Shown in the chapters sheet, and beside or
+ * below the player on an open foldable (PlayerListPanel).
+ */
+@Composable
+internal fun ChaptersList(
+    viewModel: PlayerViewModel,
+    absolutePosition: Long,
+    modifier: Modifier = Modifier
+) {
+    val chapters by viewModel.chapters.collectAsStateWithLifecycle()
+    LazyColumn(modifier = modifier) {
+        items(chapters, key = { it.id }) { chapter ->
+            val isPlaying = absolutePosition >= (chapter.start * 1000) &&
+                            absolutePosition < ((chapter.start + chapter.duration) * 1000)
+
+            Surface(
+                onClick = { viewModel.seekToChapter(chapter) },
+                color = Color.Transparent,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                items(chapters, key = { it.id }) { chapter ->
-                    val isPlaying = absolutePosition >= (chapter.start * 1000) &&
-                                    absolutePosition < ((chapter.start + chapter.duration) * 1000)
-
-                    Surface(
-                        onClick = { viewModel.seekToChapter(chapter) },
-                        color = Color.Transparent,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .padding(vertical = 16.dp)
-                                .fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = chapter.title,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = if (isPlaying) FontWeight.Bold else FontWeight.Normal
-                                )
-                                Text(
-                                    text = stringResource(
-                                        R.string.player_chapter_details,
-                                        formatTime((chapter.start * 1000).toLong()),
-                                        formatTime((chapter.duration * 1000).toLong())
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                                )
-                            }
-                            if (isPlaying) {
-                                Icon(
-                                    Icons.Default.Check,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
+                Row(
+                    modifier = Modifier
+                        .padding(vertical = 16.dp)
+                        .fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = chapter.title,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = if (isPlaying) FontWeight.Bold else FontWeight.Normal
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.player_chapter_details,
+                                formatTime((chapter.start * 1000).toLong()),
+                                formatTime((chapter.duration * 1000).toLong())
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+                    if (isPlaying) {
+                        Icon(
+                            Icons.Default.Check,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
         }
     }
 }
@@ -233,15 +244,7 @@ fun BookmarksListSheet(
     viewModel: PlayerViewModel,
     onDismiss: () -> Unit
 ) {
-    val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
     val sheetState = rememberModalBottomSheetState()
-    var bookmarkToDelete by remember { mutableStateOf<BookmarkEntity?>(null) }
-    // A confirmed delete keeps its row swiped away until Room drops it from the list; snapping it back
-    // first would slide it in, then make it vanish.
-    var confirmedDeleteId by remember { mutableStateOf<Long?>(null) }
-
-    // iOS parity: opening the list refreshes it from the cloud (a no-op without an active sync account).
-    LaunchedEffect(Unit) { viewModel.refreshBookmarksFromCloud() }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -278,26 +281,52 @@ fun BookmarksListSheet(
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            Text(
-                stringResource(R.string.player_bookmarks_manual),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(vertical = 16.dp)
-            )
+            BookmarksList(viewModel, Modifier.fillMaxWidth())
+        }
+    }
+}
 
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(bookmarks, key = { it.id }) { bookmark ->
-                    BookmarkRow(
-                        bookmark = bookmark,
-                        pendingDelete = bookmarkToDelete?.id == bookmark.id || confirmedDeleteId == bookmark.id,
-                        onSeek = { viewModel.seekToBookmark(bookmark) },
-                        onEditNote = { viewModel.editBookmarkNote(bookmark) },
-                        onRequestDelete = { bookmarkToDelete = bookmark }
-                    )
-                }
+/**
+ * The book's bookmarks: a tap seeks, the pencil edits the note, a swipe asks to delete. Refreshed from the cloud
+ * when it appears. Shown in the bookmarks sheet, and beside or below the player on an open foldable
+ * (PlayerListPanel).
+ */
+@Composable
+internal fun BookmarksList(
+    viewModel: PlayerViewModel,
+    modifier: Modifier = Modifier
+) {
+    val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
+    var bookmarkToDelete by remember { mutableStateOf<BookmarkEntity?>(null) }
+    // A confirmed delete keeps its row swiped away until Room drops it from the list; snapping it back
+    // first would slide it in, then make it vanish.
+    var confirmedDeleteId by remember { mutableStateOf<Long?>(null) }
+
+    // iOS parity: opening the list refreshes it from the cloud (a no-op without an active sync account).
+    // Keyed on the book: beside the player on a foldable the list stays open while the next book starts.
+    val currentItem by viewModel.currentItem.collectAsStateWithLifecycle()
+    LaunchedEffect(currentItem?.uuid) { viewModel.refreshBookmarksFromCloud() }
+
+    Column(modifier = modifier) {
+        Text(
+            stringResource(R.string.player_bookmarks_manual),
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(vertical = 16.dp)
+        )
+
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            items(bookmarks, key = { it.id }) { bookmark ->
+                BookmarkRow(
+                    bookmark = bookmark,
+                    pendingDelete = bookmarkToDelete?.id == bookmark.id || confirmedDeleteId == bookmark.id,
+                    onSeek = { viewModel.seekToBookmark(bookmark) },
+                    onEditNote = { viewModel.editBookmarkNote(bookmark) },
+                    onRequestDelete = { bookmarkToDelete = bookmark }
+                )
             }
         }
     }
