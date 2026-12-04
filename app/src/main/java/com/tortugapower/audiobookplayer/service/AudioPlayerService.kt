@@ -9,6 +9,7 @@ import android.os.Bundle
 import androidx.core.content.FileProvider
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.session.CommandButton
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
@@ -30,6 +31,7 @@ import com.tortugapower.audiobookplayer.database.entities.LibraryItemEntity
 import com.tortugapower.audiobookplayer.debug.DebugKnobs
 import com.tortugapower.audiobookplayer.logic.CoverArtResolver
 import com.tortugapower.audiobookplayer.logic.ForegroundStartRefusals
+import com.tortugapower.audiobookplayer.logic.PlaybackForegroundTrail
 import com.tortugapower.audiobookplayer.logic.PlaybackManager
 import io.sentry.Breadcrumb
 import io.sentry.Sentry
@@ -52,9 +54,13 @@ class AudioPlayerService : MediaPlaybackService() {
 
     private val foregroundStartRefusals = ForegroundStartRefusals()
 
+    /** Whether media3 required the foreground at its last notification update (PlaybackForegroundTrail) */
+    private var foregroundRequired = false
+
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
+        fgsBreadcrumb("AudioPlayerService created")
         // Dev builds only: scripts/chaos shorten media3's 10-minute foreground timeout to reach the
         // demoted-while-paused state quickly (ANDROID-BOOKPLAYER-21 rig). Production returns null.
         DebugKnobs.mediaForegroundTimeoutMs(this)?.let { setForegroundServiceTimeoutMs(it) }
@@ -94,6 +100,13 @@ class AudioPlayerService : MediaPlaybackService() {
                     .apply { category = "fgs" }
             )
         }
+        PlaybackForegroundTrail.foregroundChange(
+            wasRequired = foregroundRequired,
+            required = startInForegroundRequired,
+            playWhenReady = session.player.playWhenReady,
+            playbackState = session.player.playbackState,
+        )?.let(::fgsBreadcrumb)
+        foregroundRequired = startInForegroundRequired
         super.onUpdateNotification(session, startInForegroundRequired)
         // media3 posts the promotion, so its outcome is only visible on the NEXT update: a service that is
         // foreground now has had a promotion go through, which ends any refusal streak. The signal is
@@ -103,6 +116,15 @@ class AudioPlayerService : MediaPlaybackService() {
         if (startInForegroundRequired && foregroundStartRefusals.inStreak && isForegroundNow()) {
             foregroundStartRefusals.onPromoted()
         }
+    }
+
+    override fun onDestroy() {
+        fgsBreadcrumb("AudioPlayerService destroyed")
+        super.onDestroy()
+    }
+
+    private fun fgsBreadcrumb(message: String) {
+        Sentry.addBreadcrumb(Breadcrumb.info(message).apply { category = "fgs" })
     }
 
     @Suppress("DEPRECATION") // getRunningServices still returns the caller's own services on O+, the only use here
@@ -232,6 +254,21 @@ class AudioPlayerService : MediaPlaybackService() {
         // Advertise the add-bookmark custom action on top of the shared rewind / forward / speed set.
         override fun customSessionCommands(): List<SessionCommand> =
             listOf(SessionCommand(APP_ACTION_BOOKMARK, Bundle.EMPTY))
+
+        /** Who sent a play or pause, media3 and platform controllers alike (PlaybackForegroundTrail) */
+        @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+        override fun onPlayerInteractionFinished(
+            session: MediaSession,
+            controllerInfo: MediaSession.ControllerInfo,
+            playerCommands: Player.Commands
+        ) {
+            PlaybackForegroundTrail.controllerCommand(
+                controllerInfo.packageName,
+                playPause = playerCommands.contains(Player.COMMAND_PLAY_PAUSE),
+                playWhenReady = session.player.playWhenReady,
+            )
+                ?.let(::fgsBreadcrumb)
+        }
 
         override fun onCustomSessionCommand(
             session: MediaSession,
