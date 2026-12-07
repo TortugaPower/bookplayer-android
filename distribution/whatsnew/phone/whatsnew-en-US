@@ -1,16 +1,14 @@
 Improvements
 
-– Grid and Covers layouts, with drag to reorder
-– Transfer books from your computer's browser
-– Layout options sync across devices
-– Downloads resume where they stopped
-– More reliable sync that uses less battery
+– Sign in with Hardcover and sync your listening progress
+– Chapters and bookmarks beside the player on foldables
+– Video settings: background audio and Picture in Picture
 
 Bugfixes
 
-– Mark as Finished no longer skips to the next book
-– Fixed background playback stopping
-– Changes from other devices are no longer overwritten
-– Fixed an error alert at launch
+– Videos now show in the player
+– Sort and layout settings sync reliably across devices
+– Fixed a launch crash with books that have huge numbers of chapters
+– Fixed a crash on Android 11 when headphones or a car paused playback
 
 If you experience any issues, please reach us at support@bookplayer.app

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -73,9 +75,11 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -97,7 +101,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -107,9 +115,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
+import com.tortugapower.audiobookplayer.logic.VideoTracks.hasPlayableVideo
+import com.tortugapower.audiobookplayer.ui.components.LocalIsInPictureInPicture
 import androidx.media3.common.C
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -351,7 +360,17 @@ fun PlayerScreen(
         // Fullscreen only means something while a video is showing; drop it when the item
         // changes to an audio book so the next video doesn't open straight into fullscreen.
         LaunchedEffect(hasVideo) { if (!hasVideo) isFullscreen = false }
-        val fullscreenActive = isFullscreen && hasVideo
+        // A Picture-in-Picture window shows only the video: same layout as fullscreen, minus the
+        // overlay controls (the PiP window has its own).
+        val isInPip = LocalIsInPictureInPicture.current
+        val fullscreenActive = (isFullscreen || isInPip) && hasVideo
+
+        // On an open foldable the chapters and bookmarks share the screen with the player, split on the fold
+        // (iOS PlayerListPanel). Never over a fullscreen video. The fold's bounds are in window pixels, so the
+        // split needs where the sheet sits in the window: read before its slide-in offset, which would move it.
+        val fold = rememberPlayerFold()
+        val split = fold.placement != PlayerListPlacement.NONE && !fullscreenActive && currentItem != null
+        var windowOrigin by remember { mutableStateOf<Offset?>(null) }
 
         // While the UI is stopped (screen off, app backgrounded) or the player sheet is gone,
         // nothing shows the frames — but the video track would stay selected and MediaCodec
@@ -408,6 +427,7 @@ fun PlayerScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .onGloballyPositioned { windowOrigin = it.positionInWindow() }
                 .offset { IntOffset(0, offsetY.value.roundToInt()) }
                 .graphicsLayer {
                     alpha = if (isHidden) 0f else 1f
@@ -451,8 +471,9 @@ fun PlayerScreen(
                     }
                 )
                 .then(
-                    if (fullscreenActive) {
-                        Modifier // edge-to-edge beneath the hidden system bars
+                    if (fullscreenActive || split) {
+                        // Edge-to-edge beneath the hidden system bars; split, each side keeps clear of them
+                        Modifier
                     } else {
                         Modifier
                             .statusBarsPadding()
@@ -500,155 +521,225 @@ fun PlayerScreen(
                 // and re-attached the shared controller's video surface (black-frame flash, plus
                 // a dispose-order race that could leave the fresh surface cleared). A single slot
                 // keeps the view, its surface, and the captured blur alive across toggles.
-                Column(
-                    modifier = if (fullscreenActive) {
-                        Modifier
-                            .fillMaxSize()
-                            .background(Color.Black)
-                    } else {
-                        Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 32.dp)
-                    },
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    if (!fullscreenActive) {
-                        Box(
-                            modifier = Modifier
-                                .padding(vertical = 12.dp)
-                                .width(40.dp)
-                                .height(4.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
-                        )
+                // The player's pieces, stacked (the phone's player) or side by side (above the lists on a
+                // half-open foldable, iOS's L pose); each is placed once in either layout.
+                // On a foldable the artwork still changes place: fullscreen leaves the split, and a posture change
+                // swaps beside / side by side. As movable content it carries its PlayerView along instead.
+                val artworkContent: @Composable (availableHeight: Dp?) -> Unit = { availableHeight ->
+                    PlayerArtwork(
+                        player = player,
+                        artworkURL = chapterArtworkURL ?: currentItem.artworkURL,
+                        // Embedded-art fallback from the book's own file when nothing is stored (most items).
+                        embeddedArtwork = ItemArtwork(currentItem.uuid, currentItem.relativePath, currentItem.remoteURL),
+                        isBuffering = playbackState == Player.STATE_BUFFERING && !isLocal,
+                        hasVideo = hasVideo,
+                        isSheetVisible = !isHidden,
+                        isFullscreen = fullscreenActive,
+                        showOverlayControls = !isInPip,
+                        availableHeight = availableHeight,
+                        onToggleFullscreen = { isFullscreen = !isFullscreen },
+                        onCastClick = { viewModel.toggleCastSheet() }
+                    )
+                }
+                val latestArtwork by rememberUpdatedState(artworkContent)
+                val artwork = remember { movableContentOf { availableHeight: Dp? -> latestArtwork(availableHeight) } }
 
-                        Spacer(modifier = Modifier.height(20.dp))
-                    }
+                // The title row, seek bar, and time labels as one tight cluster (iOS groups them in a VStack
+                // spacing 4) — the flexible space belongs BELOW this unit (above the centered transport
+                // controls), not between the title and the slider.
+                val titleAndProgress: @Composable () -> Unit = {
+                    // The chevrons always navigate chapters: back can restart/step to a previous chapter for
+                    // any loaded book (or previous item); forward is available when there's a next chapter or item.
+                    val canGoBack = viewModel.hasPreviousItem || chapters.isNotEmpty()
+                    val canGoForward = viewModel.hasNextItem || chapters.size > 1
 
-                    // Compact-height windows (phones in landscape, < 480dp — the Material
-                    // WindowSizeClass bucket) drop the artwork: even the height-capped square plus
-                    // the player chrome overflows, clipping the bottom toolbar. Tablets are never
-                    // compact-height, so they keep the artwork in both orientations. Video books
-                    // keep the box regardless — it IS the playback surface.
-                    val isCompactHeight = LocalConfiguration.current.screenHeightDp < 480
-                    if (!isCompactHeight || hasVideo || fullscreenActive) {
-                        PlayerArtwork(
-                            player = player,
-                            artworkURL = chapterArtworkURL ?: currentItem.artworkURL,
-                            // Embedded-art fallback from the book's own file when nothing is stored (most items).
-                            embeddedArtwork = ItemArtwork(currentItem.uuid, currentItem.relativePath, currentItem.remoteURL),
-                            isBuffering = playbackState == Player.STATE_BUFFERING && !isLocal,
-                            hasVideo = hasVideo,
-                            isSheetVisible = !isHidden,
-                            isFullscreen = fullscreenActive,
-                            onToggleFullscreen = { isFullscreen = !isFullscreen },
-                            onCastClick = { viewModel.toggleCastSheet() }
-                        )
-                    }
+                    PlayerTitleNavRow(
+                        title = if (viewModel.useChapterContext && currentChapter != null) currentChapter.title else currentItem.title,
+                        canGoBack = canGoBack,
+                        canGoForward = canGoForward,
+                        // Double chevron when there's no previous/next chapter (tap crosses to prev/next book).
+                        hasPreviousChapter = currentChapterIndex > 0,
+                        hasNextChapter = currentChapterIndex in 0 until (chapters.size - 1),
+                        onPrevious = { viewModel.playPrevious(context) },
+                        onNext = { viewModel.playNext(context) }
+                    )
 
-                    if (!fullscreenActive) {
-                        Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
 
-                        // The chevrons always navigate chapters: back can restart/step to a previous chapter for
-                        // any loaded book (or previous item); forward is available when there's a next chapter or item.
-                        val canGoBack = viewModel.hasPreviousItem || chapters.isNotEmpty()
-                        val canGoForward = viewModel.hasNextItem || chapters.size > 1
-
-                        PlayerTitleNavRow(
-                            title = if (viewModel.useChapterContext && currentChapter != null) currentChapter.title else currentItem.title,
-                            canGoBack = canGoBack,
-                            canGoForward = canGoForward,
-                            // Double chevron when there's no previous/next chapter (tap crosses to prev/next book).
-                            hasPreviousChapter = currentChapterIndex > 0,
-                            hasNextChapter = currentChapterIndex in 0 until (chapters.size - 1),
-                            onPrevious = { viewModel.playPrevious(context) },
-                            onNext = { viewModel.playNext(context) }
-                        )
-
-                        // Keep the title row, seek bar, and time labels as one tight cluster (iOS groups
-                        // them in a VStack spacing 4) — the flexible space belongs BELOW this unit (above
-                        // the centered transport controls), not between the title and the slider.
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        PlayerProgressSection(
-                            state = PlayerProgressUiState(
-                                position = position,
-                                duration = duration,
-                                isDragging = isDragging,
-                                dragPosition = dragPosition,
-                                currentChapter = currentChapter,
-                                currentChapterIndex = currentChapterIndex,
-                                chaptersCount = chapters.size,
-                                useChapterContext = viewModel.useChapterContext,
-                                useRemainingTime = viewModel.useRemainingTime,
-                                playbackSpeed = playbackSpeed,
-                            ),
-                            onValueChange = {
-                                isDragging = true
-                                dragPosition = it
-                            },
-                            onValueChangeFinished = {
-                                val newPos = if (viewModel.useChapterContext && currentChapter != null) {
-                                    (currentChapter.start * 1000).toLong() + (dragPosition * currentChapter.duration * 1000).toLong()
-                                } else {
-                                    (dragPosition * duration).toLong()
-                                }
-                                viewModel.seekToAbsolute(newPos)
-                                position = newPos
-                                isDragging = false
-                            },
-                            onToggleContext = {
-                                viewModel.updateUseChapterContext(context, !viewModel.useChapterContext)
-                            },
-                            onToggleRemainingTime = {
-                                viewModel.updateUseRemainingTime(context, !viewModel.useRemainingTime)
+                    PlayerProgressSection(
+                        state = PlayerProgressUiState(
+                            position = position,
+                            duration = duration,
+                            isDragging = isDragging,
+                            dragPosition = dragPosition,
+                            currentChapter = currentChapter,
+                            currentChapterIndex = currentChapterIndex,
+                            chaptersCount = chapters.size,
+                            useChapterContext = viewModel.useChapterContext,
+                            useRemainingTime = viewModel.useRemainingTime,
+                            playbackSpeed = playbackSpeed,
+                        ),
+                        onValueChange = {
+                            isDragging = true
+                            dragPosition = it
+                        },
+                        onValueChangeFinished = {
+                            val newPos = if (viewModel.useChapterContext && currentChapter != null) {
+                                (currentChapter.start * 1000).toLong() + (dragPosition * currentChapter.duration * 1000).toLong()
+                            } else {
+                                (dragPosition * duration).toLong()
                             }
-                        )
+                            viewModel.seekToAbsolute(newPos)
+                            position = newPos
+                            isDragging = false
+                        },
+                        onToggleContext = {
+                            viewModel.updateUseChapterContext(context, !viewModel.useChapterContext)
+                        },
+                        onToggleRemainingTime = {
+                            viewModel.updateUseRemainingTime(context, !viewModel.useRemainingTime)
+                        }
+                    )
+                }
 
-                        // Center the transport controls in the space between the seek bar and the bottom
-                        // bar — this weight plus the one below split the slack equally, so the controls stay
-                        // centered on any screen instead of the old fixed 48dp pooling all slack below them
-                        // (which made them float low on tall devices). Mirrors iOS PlayerView, which puts a
-                        // Spacer() both above and below PlayControlsRowView.
-                        Spacer(modifier = Modifier.weight(1f))
+                val transport: @Composable () -> Unit = {
+                    PlayerTransportControls(
+                        isPlaying = isPlaying,
+                        rewindInterval = viewModel.rewindInterval,
+                        forwardInterval = viewModel.forwardInterval,
+                        playPauseFocusRequester = playPauseFocusRequester,
+                        onRewind = { viewModel.seekBackward() },
+                        onPlayPause = { viewModel.togglePlayPause() },
+                        onForward = { viewModel.seekForward() }
+                    )
+                }
 
-                        PlayerTransportControls(
-                            isPlaying = isPlaying,
-                            rewindInterval = viewModel.rewindInterval,
-                            forwardInterval = viewModel.forwardInterval,
-                            playPauseFocusRequester = playPauseFocusRequester,
-                            onRewind = { viewModel.seekBackward() },
-                            onPlayPause = { viewModel.togglePlayPause() },
-                            onForward = { viewModel.seekForward() }
-                        )
+                val bottomBar: @Composable (grouped: Boolean) -> Unit = { grouped ->
+                    val sleepActive by viewModel.sleepTimerActive.collectAsStateWithLifecycle()
+                    val sleepEndOfChapter by viewModel.sleepTimerIsEndOfChapter.collectAsStateWithLifecycle()
+                    val sleepRemaining by viewModel.sleepTimerRemaining.collectAsStateWithLifecycle()
 
-                        Spacer(modifier = Modifier.weight(1f))
+                    PlayerBottomBar(
+                        speedLabel = formatSpeed(playbackSpeed),
+                        sleepLabel = when {
+                            sleepEndOfChapter -> stringResource(R.string.player_timer_active)
+                            sleepActive -> sleepRemaining
+                            else -> null
+                        },
+                        listOpensBookmarks = viewModel.listButtonOpens == PlaybackSettingsManager.LIST_OPENS_BOOKMARKS,
+                        grouped = grouped,
+                        onSpeed = { viewModel.toggleControlsSheet() },
+                        onSleep = { viewModel.toggleSleepTimerMenu() },
+                        onBookmark = { viewModel.addBookmark() },
+                        onList = {
+                            if (viewModel.listButtonOpens == PlaybackSettingsManager.LIST_OPENS_CHAPTERS) {
+                                viewModel.showChaptersList = true
+                            } else {
+                                viewModel.showBookmarksList = true
+                            }
+                        },
+                        onMore = { viewModel.toggleMoreOptions() }
+                    )
+                }
 
-                        val sleepActive by viewModel.sleepTimerActive.collectAsStateWithLifecycle()
-                        val sleepEndOfChapter by viewModel.sleepTimerIsEndOfChapter.collectAsStateWithLifecycle()
-                        val sleepRemaining by viewModel.sleepTimerRemaining.collectAsStateWithLifecycle()
+                // The player's own height: its side's when split, else the screen's, as before. [sideBySide]: the
+                // player sits above the lists, as short as a phone in landscape, so the artwork goes beside the
+                // controls instead of being dropped.
+                val playerPane: @Composable (Dp, Boolean) -> Unit = { paneHeight, sideBySide ->
+                    Column(
+                        modifier = if (fullscreenActive) {
+                            Modifier
+                                .fillMaxSize()
+                                .background(Color.Black)
+                        } else {
+                            Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 32.dp)
+                        },
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        if (!fullscreenActive) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(vertical = 12.dp)
+                                    .width(40.dp)
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
+                            )
 
-                        PlayerBottomBar(
-                            speedLabel = formatSpeed(playbackSpeed),
-                            sleepLabel = when {
-                                sleepEndOfChapter -> stringResource(R.string.player_timer_active)
-                                sleepActive -> sleepRemaining
-                                else -> null
-                            },
-                            listOpensBookmarks = viewModel.listButtonOpens == PlaybackSettingsManager.LIST_OPENS_BOOKMARKS,
-                            onSpeed = { viewModel.toggleControlsSheet() },
-                            onSleep = { viewModel.toggleSleepTimerMenu() },
-                            onBookmark = { viewModel.addBookmark() },
-                            onList = {
-                                if (viewModel.listButtonOpens == PlaybackSettingsManager.LIST_OPENS_CHAPTERS) {
-                                    viewModel.showChaptersList = true
-                                } else {
-                                    viewModel.showBookmarksList = true
+                            Spacer(modifier = Modifier.height(if (sideBySide) 8.dp else 20.dp))
+                        }
+
+                        if (sideBySide && !fullscreenActive) {
+                            // iOS PlayerView side by side: the artwork beside the controls, its top level with the
+                            // title's, as tall as the controls; the buttons grouped in the middle below. The pair is
+                            // centered, the controls no wider than iOS's (PlayControlsRowView, 400 pt): stretched
+                            // to the edge they left the artwork stranded mid-screen.
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(40.dp, Alignment.CenterHorizontally)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .aspectRatio(1f, matchHeightConstraintsFirst = true)
+                                ) {
+                                    artwork(null)
                                 }
-                            },
-                            onMore = { viewModel.toggleMoreOptions() }
-                        )
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .widthIn(max = 400.dp)
+                                        .fillMaxHeight(),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    titleAndProgress()
+                                    Spacer(modifier = Modifier.weight(1f))
+                                    transport()
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(16.dp))
+                            bottomBar(true)
+                        } else {
+                            // Compact-height windows (phones in landscape, < 480dp — the Material
+                            // WindowSizeClass bucket) drop the artwork: even the height-capped square plus
+                            // the player chrome overflows, clipping the bottom toolbar. Tablets are never
+                            // compact-height, so they keep the artwork in both orientations. Video books
+                            // keep the box regardless — it IS the playback surface.
+                            val isCompactHeight = paneHeight < 480.dp
+                            if (!isCompactHeight || hasVideo || fullscreenActive) {
+                                artwork(paneHeight)
+                            }
+
+                            if (!fullscreenActive) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                titleAndProgress()
+                                // Center the transport controls in the space between the seek bar and the bottom
+                                // bar — this weight plus the one below split the slack equally, so the controls stay
+                                // centered on any screen instead of the old fixed 48dp pooling all slack below them
+                                // (which made them float low on tall devices). Mirrors iOS PlayerView, which puts a
+                                // Spacer() both above and below PlayControlsRowView.
+                                Spacer(modifier = Modifier.weight(1f))
+                                transport()
+                                Spacer(modifier = Modifier.weight(1f))
+                                bottomBar(false)
+                            }
+                        }
                     }
+                }
+                if (split) {
+                    PlayerFoldSplit(
+                        fold = fold,
+                        origin = windowOrigin,
+                        player = playerPane,
+                        lists = { PlayerListPanel(viewModel = viewModel, absolutePosition = position) }
+                    )
+                } else {
+                    playerPane(LocalConfiguration.current.screenHeightDp.dp, false)
                 }
             }
         }
@@ -667,6 +758,10 @@ private fun PlayerArtwork(
     hasVideo: Boolean,
     isSheetVisible: Boolean = true,
     isFullscreen: Boolean = false,
+    showOverlayControls: Boolean = true,
+    /** The height the player has: its side's on a split foldable, else the screen's. Null: the artwork fills the box
+     *  it's given, as the largest square that fits (side by side with the controls). */
+    availableHeight: Dp?,
     onToggleFullscreen: () -> Unit = {},
     onCastClick: () -> Unit = {}
 ) {
@@ -764,8 +859,7 @@ private fun PlayerArtwork(
         // screen. Width-driven alone made the artwork swallow the whole screen on landscape
         // tablets. The estimate errs HIGH on purpose: overshoot just hands a few dp back to the
         // transport-centering weight spacers; undershoot would clip the controls.
-        val maxSquare = (LocalConfiguration.current.screenHeightDp.dp - PLAYER_CHROME_HEIGHT)
-            .coerceAtLeast(160.dp)
+        val maxSquare = availableHeight?.let { (it - PLAYER_CHROME_HEIGHT).coerceAtLeast(160.dp) } ?: Dp.Infinity
         // No fillMaxWidth here: it would force MIN width = screen width, which forbids the
         // height-first fallback aspectRatio needs on landscape tablets. aspectRatio alone already
         // tries the max width first, so phones still get the full-width square.
@@ -846,7 +940,7 @@ private fun PlayerArtwork(
         }
 
         AnimatedVisibility(
-            visible = !hasVideo || showControls,
+            visible = showOverlayControls && (!hasVideo || showControls),
             enter = fadeIn(animationSpec = tween(300)),
             exit = fadeOut(animationSpec = tween(300)),
             modifier = Modifier.align(Alignment.TopEnd)
@@ -880,25 +974,6 @@ private fun PlayerArtwork(
                 }
             }
         }
-    }
-}
-
-// Media3 exposes embedded cover art in some .mp4/.m4b audiobooks as a real (single-frame,
-// image-codec) video track. Treating those as video would swap the artwork for a PlayerView
-// and start the blur-capture loop on a plain audiobook, so only genuine motion-video codecs
-// count. Presence is checked rather than selection: the screen disables the video track type
-// while stopped/collapsed, and that must not read back as "no video".
-private val stillImageVideoMimeTypes = setOf(
-    MimeTypes.VIDEO_MJPEG,
-    "video/jpeg",
-    "video/png",
-    "video/bmp"
-)
-
-private fun Tracks.hasPlayableVideo(): Boolean = groups.any { group ->
-    group.type == C.TRACK_TYPE_VIDEO && (0 until group.length).any { i ->
-        val mime = group.getTrackFormat(i).sampleMimeType?.lowercase()
-        mime != null && MimeTypes.isVideo(mime) && mime !in stillImageVideoMimeTypes
     }
 }
 
@@ -1192,6 +1267,8 @@ private fun PlayerBottomBar(
     speedLabel: String,
     sleepLabel: String?,
     listOpensBookmarks: Boolean,
+    /** The buttons together in the middle instead of spread across the full width (side by side, as iOS) */
+    grouped: Boolean = false,
     onSpeed: () -> Unit,
     onSleep: () -> Unit,
     onBookmark: () -> Unit,
@@ -1202,7 +1279,8 @@ private fun PlayerBottomBar(
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 16.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = if (grouped) Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally)
+                                else Arrangement.SpaceBetween
     ) {
         PlayerBottomButton(
             label = speedLabel,

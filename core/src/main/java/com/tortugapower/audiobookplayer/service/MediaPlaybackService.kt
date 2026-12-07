@@ -1,6 +1,16 @@
 package com.tortugapower.audiobookplayer.service
 
+import android.app.ActivityManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
+import android.content.pm.ServiceInfo
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.media3.session.DefaultMediaNotificationProvider
+import com.tortugapower.audiobookplayer.logic.MediaButtonStart
 import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
@@ -23,6 +33,7 @@ import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionCommands
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -79,6 +90,9 @@ abstract class MediaPlaybackService : MediaLibraryService() {
     @Volatile private var remoteSeekEnabled = true
     private var sessionCallback: MediaLibrarySession.Callback? = null
 
+    /** The session's player, for the app's whole-book seeks ([APP_ACTION_SEEK_WHOLE_BOOK]) */
+    private var timelinePlayer: BookTimelinePlayer? = null
+
     protected val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     /** The Activity to launch when the user taps the media notification (phone: opens the player). */
@@ -91,6 +105,56 @@ abstract class MediaPlaybackService : MediaLibraryService() {
     /** The Now Playing custom-button row. Localized display names live in the target's resources, so
      *  this is target-supplied; rebuilt on speed change via [refreshMediaButtons]. */
     protected abstract fun buildMediaButtonPreferences(): List<CommandButton>
+
+    /**
+     * A media button restarting the service below Android 12 (MediaButtonStart): media3 only calls startForeground
+     * once playback starts, so a key that doesn't start it (a pause from a disconnecting headset or car) would leave
+     * startForegroundService's obligation unmet and Android 11 declares an ANR. Met here at once with a brief
+     * notification on media3's own channel, removed again; a key that starts playback is promoted by media3 as usual.
+     */
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (MediaButtonStart.mustPromote(Build.VERSION.SDK_INT, intent?.action, ::isForegroundNow)) {
+            meetForegroundObligation()
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    /**
+     * Whether ActivityManager's own record has this service in the foreground. Not `foregroundServiceType`: it keeps
+     * the last type after media3 has demoted the service (measured for ForegroundStartRefusals, #124), which would
+     * skip the obligation and bring the ANR back.
+     */
+    @Suppress("DEPRECATION") // getRunningServices still returns the caller's own services, the only use here
+    private fun isForegroundNow(): Boolean =
+        getSystemService(ActivityManager::class.java)?.getRunningServices(Int.MAX_VALUE)
+            ?.any { it.service == ComponentName(this, javaClass) && it.foreground } == true
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun meetForegroundObligation() {
+        try {
+            val notifications = getSystemService(NotificationManager::class.java)
+            val channelId = DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID
+            if (notifications.getNotificationChannel(channelId) == null) {
+                notifications.createNotificationChannel(
+                    NotificationChannel(
+                        channelId,
+                        getString(DefaultMediaNotificationProvider.DEFAULT_CHANNEL_NAME_RESOURCE_ID),
+                        NotificationManager.IMPORTANCE_LOW,
+                    )
+                )
+            }
+            val notification = NotificationCompat.Builder(this, channelId)
+                .setSmallIcon(androidx.media3.session.R.drawable.media3_notification_small_icon)
+                .setSilent(true)
+                .build()
+            ServiceCompat.startForeground(
+                this, MEDIA_BUTTON_START_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            )
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        } catch (e: Exception) {
+            android.util.Log.w("MediaPlaybackService", "Couldn't meet the media button start's foreground obligation", e)
+        }
+    }
 
     /** Called once the session is built, for target-specific observers (phone: Android Auto Recent
      *  refresh). The shared volume-boost and speed observers are already running by this point. */
@@ -205,7 +269,7 @@ abstract class MediaPlaybackService : MediaLibraryService() {
                 playableFlow = PlaybackManager.currentPlayable,
                 chapterIndexFlow = PlaybackManager.currentChapterIndex,
                 scope = serviceScope
-            )
+            ).also { timelinePlayer = it }
 
             val callback = createSessionCallback().also { sessionCallback = it }
             val builder = MediaLibrarySession.Builder(this, sessionPlayer, callback)
@@ -271,7 +335,7 @@ abstract class MediaPlaybackService : MediaLibraryService() {
         session.connectedControllers.forEach { controller ->
             session.setAvailableCommands(
                 controller,
-                callback.sessionCommandsFor(),
+                callback.sessionCommandsFor(session, controller),
                 callback.playerCommandsFor(session, controller)
             )
         }
@@ -333,6 +397,7 @@ abstract class MediaPlaybackService : MediaLibraryService() {
             } finally {
                 release()
                 mediaSession = null
+                timelinePlayer = null
             }
         }
         loudnessBooster.release()
@@ -391,12 +456,16 @@ abstract class MediaPlaybackService : MediaLibraryService() {
          * MediaBrowser (Android Auto) would be PERMISSION_DENIED on getLibraryRoot/getChildren and never
          * render the browse tree.
          */
-        fun sessionCommandsFor(): SessionCommands =
+        fun sessionCommandsFor(session: MediaSession, controller: MediaSession.ControllerInfo): SessionCommands =
             MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
                 .add(SessionCommand(APP_ACTION_REWIND, Bundle.EMPTY))
                 .add(SessionCommand(APP_ACTION_FORWARD, Bundle.EMPTY))
                 .add(SessionCommand(APP_ACTION_CYCLE_SPEED, Bundle.EMPTY))
-                .apply { customSessionCommands().forEach { add(it) } }
+                .apply {
+                    // Only the app's controller has a whole-book position to send (PlaybackManager.seekWholeBook)
+                    if (isInAppController(session, controller)) add(SessionCommand(APP_ACTION_SEEK_WHOLE_BOOK, Bundle.EMPTY))
+                    customSessionCommands().forEach { add(it) }
+                }
                 .build()
 
         override fun onConnect(
@@ -405,7 +474,7 @@ abstract class MediaPlaybackService : MediaLibraryService() {
         ): MediaSession.ConnectionResult {
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailablePlayerCommands(playerCommandsFor(session, controller))
-                .setAvailableSessionCommands(sessionCommandsFor())
+                .setAvailableSessionCommands(sessionCommandsFor(session, controller))
                 .build()
         }
 
@@ -428,6 +497,17 @@ abstract class MediaPlaybackService : MediaLibraryService() {
                 APP_ACTION_CYCLE_SPEED -> {
                     PlaybackManager.cyclePlaybackSpeed(this@MediaPlaybackService)
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                // The app's controller seeking in chapter context (PlaybackManager.seekWholeBook): by whole-book
+                // position, never by an index into a window that may have moved; offered to no other controller.
+                APP_ACTION_SEEK_WHOLE_BOOK -> {
+                    val player = timelinePlayer
+                    if (player != null && isInAppController(session, controller) && args.containsKey(EXTRA_POSITION_MS)) {
+                        player.seekWholeBook(args.getLong(EXTRA_POSITION_MS))
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    } else {
+                        Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+                    }
                 }
                 else -> onCustomSessionCommand(session, controller, customCommand, args)
                     ?: super.onCustomCommand(session, controller, customCommand, args)
@@ -468,6 +548,12 @@ abstract class MediaPlaybackService : MediaLibraryService() {
     }
 
     companion object {
+        /**
+         * The brief notification meeting a media button start's foreground obligation: never media3's (1001), which a
+         * paused book may be showing, nor the sync service's (1002)
+         */
+        private const val MEDIA_BUTTON_START_NOTIFICATION_ID = 1003
+
         /** Per-process sequence for media session ids; see the `setId` call in [onCreate]. */
         private val SESSION_SEQUENCE = java.util.concurrent.atomic.AtomicInteger()
 
@@ -475,5 +561,9 @@ abstract class MediaPlaybackService : MediaLibraryService() {
         const val APP_ACTION_FORWARD = "com.tortugapower.audiobookplayer.action.FORWARD"
         // Now Playing speed-cycle custom action (shared: phone Auto + Wear).
         const val APP_ACTION_CYCLE_SPEED = "com.tortugapower.audiobookplayer.action.CYCLE_SPEED"
+        // The app's own controller seeking a whole-book position ([EXTRA_POSITION_MS]), every seek in chapter
+        // context (PlaybackManager.seekWholeBook).
+        const val APP_ACTION_SEEK_WHOLE_BOOK = "com.tortugapower.audiobookplayer.action.SEEK_WHOLE_BOOK"
+        const val EXTRA_POSITION_MS = "com.tortugapower.audiobookplayer.extra.POSITION_MS"
     }
 }

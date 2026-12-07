@@ -34,14 +34,17 @@ android {
         applicationId = "com.tortugapower.audiobookplayer"
         minSdk = 28
         targetSdk = 36
-        versionCode = 26
-        versionName = "1.4.0"
+        versionCode = 27
+        versionName = "1.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         buildConfigField("String", "GOOGLE_CLIENT_ID", "\"${localProp("GOOGLE_CLIENT_ID")}\"")
         buildConfigField("String", "SENTRY_DSN", "\"${localProp("SENTRY_DSN")}\"")
         buildConfigField("String", "REVENUECAT_API_KEY", "\"${localProp("REVENUECAT_API_KEY")}\"")
+        // The public client id of BookPlayer's Hardcover OAuth app (no secret: a public "native" client).
+        // Empty hides Hardcover's Sign In button, and Hardcover can't be connected (no API key entry).
+        buildConfigField("String", "HARDCOVER_CLIENT_ID", "\"${localProp("HARDCOVER_CLIENT_ID")}\"")
     }
 
     flavorDimensions += "env"
@@ -172,6 +175,7 @@ dependencies {
     implementation(libs.androidx.ui.graphics)
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
+    implementation(libs.androidx.window)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.core.splashscreen)
 
