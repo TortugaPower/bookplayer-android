@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -35,6 +36,9 @@ class BookTimelinePlayerChapterWindowTest {
 
     /** One file of [chapterCount] chapters of [chapterMs] each, which seeks where it's told: the ExoPlayer stand-in */
     private inner class FakeFilePlayer(var positionMs: Long) : SimpleBasePlayer(Looper.getMainLooper()) {
+        /** The playlist's window uid: ExoPlayer makes a new one every time its playlist is set */
+        var playlistUid: Any = "file"
+
         override fun getState(): State = State.Builder()
             .setAvailableCommands(
                 Player.Commands.Builder()
@@ -51,7 +55,7 @@ class BookTimelinePlayerChapterWindowTest {
             )
             .setPlaylist(
                 listOf(
-                    MediaItemData.Builder("file")
+                    MediaItemData.Builder(playlistUid)
                         .setMediaItem(MediaItem.fromUri("file:///book.m4b"))
                         .setDurationUs(chapterCount * chapterMs * 1000)
                         .setIsSeekable(true)
@@ -66,6 +70,13 @@ class BookTimelinePlayerChapterWindowTest {
         override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
             this.positionMs = positionMs
             return Futures.immediateVoidFuture()
+        }
+
+        /** The same file set again as the playlist, as the app's controller does when it reloads the book */
+        fun reload() {
+            playlistUid = Any()
+            invalidateState()
+            shadowOf(Looper.getMainLooper()).idle()
         }
 
         /** Playback reaching [chapter] on its own, as when the listener skips there in the app */
@@ -150,5 +161,34 @@ class BookTimelinePlayerChapterWindowTest {
         player.seekWholeBook(5 * chapterMs + 1_234)
 
         assertEquals(5 * chapterMs + 1_234, fake.positionMs)
+    }
+
+    @Test fun `reloading the same book presents a new timeline, so the session sends it to the controller`() {
+        // A controller's setMediaItems replaces its timeline with the file it sent until the session answers, and the
+        // session leaves the timeline out when it equals the last one sent: equal windows crashed the app's
+        // controller (ANDROID-BOOKPLAYER-Q, "old index: 0 (count=1), new index = 24").
+        val fake = FakeFilePlayer(positionMs = 600 * chapterMs)
+        val player = wrap(fake)
+        val before = player.currentTimeline
+        var timelineChanges = 0
+        player.addListener(object : Player.Listener {
+            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) { timelineChanges++ }
+        })
+
+        fake.reload()
+
+        assertNotEquals(before, player.currentTimeline)
+        assertEquals(1, timelineChanges)
+        assertEquals(600, player.currentChapterExtra())
+    }
+
+    @Test fun `the timeline stays equal while the same playlist plays on`() {
+        val fake = FakeFilePlayer(positionMs = 600 * chapterMs)
+        val player = wrap(fake)
+        val before = player.currentTimeline
+
+        fake.reach(601)
+
+        assertEquals(before, player.currentTimeline)
     }
 }
