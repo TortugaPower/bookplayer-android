@@ -9,6 +9,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import com.tortugapower.audiobookplayer.database.AppDatabase
 import com.tortugapower.audiobookplayer.database.entities.AccountTier
+import com.tortugapower.audiobookplayer.logic.AnrExitReasons
 import com.tortugapower.audiobookplayer.logic.EmbeddedArtworkFetcher
 import com.tortugapower.audiobookplayer.logic.PlaybackForeground
 import com.tortugapower.audiobookplayer.logic.PlaybackManager
@@ -363,6 +364,10 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
             // for them. Crashes always captured; ANRs captured automatically.
             options.isEnableUserInteractionTracing = true
             options.isEnableUserInteractionBreadcrumbs = true
+            // Sentry reports a past process's ANR without Android's reason for it: add it (AnrExitReasons).
+            // Read once, on Sentry's own thread, and only when an ANR event comes.
+            val anrExits by lazy { AnrExitReasons.recorded(this) }
+            options.setBeforeSend { event, hint -> AnrExitReasons.enrich(event, hint) { anrExits } }
         }
 
         bindUserToSentry(accountRepository)
