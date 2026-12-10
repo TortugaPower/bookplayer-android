@@ -7,6 +7,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
+import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -61,13 +62,37 @@ class BookTimelinePlayer(
         }
     }
 
-    /** The per-chapter windows presented now (CHAPTER mode), kept while their book, window and file are */
+    /** The per-chapter windows presented now (CHAPTER mode), kept while their book, window, file and playlist are */
     private class ChapterWindows(
         val playable: PlayableItem,
         val start: Int,
         val fileItem: MediaItem,
+        val playlist: Any?,
         val windows: List<SimpleBasePlayer.MediaItemData>,
     )
+
+    /**
+     * A virtual window's uid: its name and the playlist it was built from ([playlistIdentity]).
+     *
+     * The uid must change whenever the real playlist is set again. A controller's own `setMediaItems` replaces its
+     * copy of the timeline with the items it sent (one file, for a single book) until the session answers, and the
+     * session leaves the timeline out of its answer when it equals the one it last sent that controller. With fixed
+     * uids, reloading the book that was playing (the app's controller does on every load) presents the same virtual
+     * windows: the controller kept its one-file copy and got a chapter's index into it, and media3 crashed the app
+     * ("Invalid PlayerInfo update, old index: 0 (count=1), new index = 24", ANDROID-BOOKPLAYER-Q).
+     */
+    private data class WindowUid(val name: String, val playlist: Any?)
+
+    /**
+     * Which `setMediaItems` the real player is playing: its first window's uid, which ExoPlayer makes anew for every
+     * playlist set and keeps while it plays. Null without a timeline.
+     */
+    private fun playlistIdentity(): Any? {
+        if (!wrapped.isCommandAvailable(Player.COMMAND_GET_TIMELINE)) return null
+        val timeline = wrapped.currentTimeline
+        if (timeline.isEmpty) return null
+        return timeline.getWindow(0, Timeline.Window()).uid
+    }
 
     private var chapterWindows: ChapterWindows? = null
 
@@ -114,7 +139,7 @@ class BookTimelinePlayer(
         val metadata = (baseMeta ?: MediaMetadata.EMPTY).buildUpon().setTitle(displayTitle).build()
         val windowItem = (wrapped.currentMediaItem ?: MediaItem.EMPTY).buildUpon().setMediaMetadata(metadata).build()
 
-        val window = SimpleBasePlayer.MediaItemData.Builder(BOOK_WINDOW_UID)
+        val window = SimpleBasePlayer.MediaItemData.Builder(WindowUid(BOOK_WINDOW_UID, playlistIdentity()))
             .setMediaItem(windowItem)
             .setMediaMetadata(metadata)
             .setDurationUs(totalMs * 1000)
@@ -186,9 +211,12 @@ class BookTimelinePlayer(
      */
     private fun chapterWindowsFor(playable: PlayableItem, chapterIndex: Int): ChapterWindows {
         val fileItem = wrapped.currentMediaItem ?: MediaItem.EMPTY
+        val playlist = playlistIdentity()
         val previous = chapterWindows?.takeIf { it.playable === playable }
         val start = ChapterQueueWindow.startFor(playable.chapters.size, chapterIndex, previous?.start)
-        if (previous != null && previous.start == start && previous.fileItem == fileItem) return previous
+        if (previous != null && previous.start == start && previous.fileItem == fileItem && previous.playlist == playlist) {
+            return previous
+        }
 
         val timeline = playable.timeline
         val baseMeta = fileItem.mediaMetadata
@@ -197,7 +225,7 @@ class BookTimelinePlayer(
                 putInt(ChapterQueueWindow.EXTRA_CHAPTER_INDEX, i)
             }
             val meta = baseMeta.buildUpon().setTitle(playable.chapters[i].title).setExtras(extras).build()
-            SimpleBasePlayer.MediaItemData.Builder("$CHAPTER_WINDOW_UID_PREFIX$i")
+            SimpleBasePlayer.MediaItemData.Builder(WindowUid("$CHAPTER_WINDOW_UID_PREFIX$i", playlist))
                 .setMediaItem(fileItem.buildUpon().setMediaMetadata(meta).build())
                 .setMediaMetadata(meta)
                 .setDurationUs(timeline.chapterDurationMs(i) * 1000)
@@ -209,7 +237,7 @@ class BookTimelinePlayer(
         } else if (previous.start != start) {
             windowMovedAtMs = SystemClock.elapsedRealtime()
         }
-        return ChapterWindows(playable, start, fileItem, windows).also { chapterWindows = it }
+        return ChapterWindows(playable, start, fileItem, playlist, windows).also { chapterWindows = it }
     }
 
     /**
