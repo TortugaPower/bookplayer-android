@@ -54,6 +54,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.tortugapower.audiobookplayer.logic.StorageMonitor
 
 class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.Provider, SyncRuntimeHost {
@@ -78,6 +80,10 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
 
     /** The Library tab's synced layout and display toggles. Set in [onCreate]. */
     lateinit var libraryDisplayPreferences: LibraryDisplayPreferences
+        private set
+
+    /** The media-server connections kept on the BookPlayer API, for another device to reconnect. Set in [onCreate]. */
+    lateinit var integrationSync: com.tortugapower.audiobookplayer.logic.IntegrationSync
         private set
 
     /** The process's one sync engine. Set in [onCreate]. */
@@ -186,6 +192,13 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
             },
         )
 
+        val externalServerRepository = com.tortugapower.audiobookplayer.repository.ExternalServerRepository(database.externalServerDao())
+        integrationSync = com.tortugapower.audiobookplayer.logic.IntegrationSync(
+            servers = externalServerRepository,
+            syncTasks = syncTaskRepository,
+            account = { accountRepository.getAccount() },
+        )
+
         val librarySortStore = LibrarySortStore(DataStorePreferencesStore(this))
         librarySortManager = LibrarySortManager(
             syncingLibraryRepository,
@@ -246,7 +259,7 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
         syncRuntime = SyncRuntime(
             this, appScope,
             buildEngine = { onFailure ->
-                PhoneSyncEngine.build(this, syncTaskRepository, accountRepository, firstSync, syncPauseReporter, onFailure)
+                PhoneSyncEngine.build(this, syncTaskRepository, accountRepository, externalServerRepository, firstSync, syncPauseReporter, onFailure)
             },
             onFailed = { io.sentry.Sentry.captureException(it) },
         )
@@ -308,6 +321,8 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 forcePreferencesPull()
+                // Connections the API lacks go up (made before it kept them, or while FREE): at most once an hour
+                appScope.launch(Dispatchers.IO) { integrationSync.catchUp() }
                 appScope.launch(Dispatchers.IO) { parkedTaskRetry.onForeground(StorageMonitor.isCritical) }
                 // An engine that failed is built again (only here, not for every new task)
                 syncRuntime.onAppOpened()
@@ -321,9 +336,19 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
             }
         })
         appScope.launch {
+            // The saved media servers read belong to the account: a sign-out or another account forgets them
+            accountRepository.getAccountFlow()
+                .map { it?.id }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { integrationSync.clear() }
+        }
+        appScope.launch {
             PreferencesPullTriggers.onSyncAccountChange(accountRepository.getAccountFlow())
                 .collect {
                     forcePreferencesPull()
+                    // The account's saved connections, read now for a streamed item's reconnect, and ours sent up
+                    launch(Dispatchers.IO) { integrationSync.catchUp(force = true) }
                     // A sign-in (or a subscription) starts this device's first sync right away, whatever
                     // screen is showing (iOS runs it when sync turns on)
                     firstSync.request()

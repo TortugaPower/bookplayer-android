@@ -127,8 +127,14 @@ class ServerResolutionTest {
         )
         // Local audio present -> never prompt, playback has a source.
         assertNull(ExternalServiceUtils.missingServerPrompt(servers, unresolved, hasLocalFile = true, hasRemoteUrl = false))
-        // A cloud copy (stream-to-cloud piped) -> generic error territory, not this prompt.
-        assertNull(ExternalServiceUtils.missingServerPrompt(servers, unresolved, hasLocalFile = false, hasRemoteUrl = true))
+        // A cloud copy (uploaded after a download) -> generic error territory, not this prompt.
+        val downloaded = listOf(resource("audiobookshelf", "foreign-guid").copy(syncStatus = ExternalResourceEntity.STATUS_DOWNLOADED))
+        assertNull(ExternalServiceUtils.missingServerPrompt(servers, downloaded, hasLocalFile = false, hasRemoteUrl = true))
+        // A stream-only book's remoteURL is just what the listing signs (no file was ever uploaded) -> still prompt.
+        assertEquals(
+            ExternalServiceType.AUDIOBOOKSHELF,
+            ExternalServiceUtils.missingServerPrompt(servers, unresolved, hasLocalFile = false, hasRemoteUrl = true)?.type
+        )
         // Hardcover-only resources are not media servers -> not this prompt's case.
         assertNull(
             ExternalServiceUtils.missingServerPrompt(

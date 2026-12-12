@@ -1,5 +1,6 @@
 package com.tortugapower.audiobookplayer.ui.screens
 
+import kotlinx.coroutines.launch
 import android.app.Application
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
@@ -245,43 +246,29 @@ fun MainScreen() {
     // The open Transfer from Computer session, if any: a new key per opening is a new session.
     var transferSessionKey by rememberSaveable { mutableStateOf<String?>(null) }
     var mediaServersInitialType by remember { mutableStateOf<com.tortugapower.audiobookplayer.database.entities.ExternalServiceType?>(null) }
+    // The prompt that sent the user to Media Servers: the book it was about plays once its server is connected there
+    var mediaServersPrompt by remember { mutableStateOf<com.tortugapower.audiobookplayer.logic.ExternalServiceUtils.MissingServer?>(null) }
+    val promptScope = androidx.compose.runtime.rememberCoroutineScope()
 
     // A synced-down media-server book whose server isn't configured on THIS device (configs are
-    // per-device; only the stable hostId syncs): prompt to connect it, deep-linking into the
-    // Media Servers flow. Emitted only from a real play attempt, mutually exclusive with the
-    // generic playback error.
+    // per-device; only the stable hostId syncs): prompt to connect it. The connection another device
+    // saved for it opens prefilled; otherwise the Media Servers flow's add-server form does. Emitted only
+    // from a real play attempt, mutually exclusive with the generic playback error.
     val missingExternalServer by PlaybackManager.missingExternalServer.collectAsStateWithLifecycle()
-    missingExternalServer?.let { missing ->
-        val providerType = missing.type
-        val providerName = when (providerType) {
-            com.tortugapower.audiobookplayer.database.entities.ExternalServiceType.JELLYFIN -> "Jellyfin"
-            com.tortugapower.audiobookplayer.database.entities.ExternalServiceType.AUDIOBOOKSHELF -> "Audiobookshelf"
-        }
-        AlertDialog(
-            onDismissRequest = { PlaybackManager.clearMissingExternalServer() },
-            title = { Text(stringResource(id = R.string.external_server_missing_title)) },
-            text = {
-                Text(
-                    missing.address?.let { stringResource(id = R.string.external_server_missing_message_address, providerName, it) }
-                        ?: stringResource(id = R.string.external_server_missing_message, providerName)
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    PlaybackManager.clearMissingExternalServer()
-                    mediaServersInitialType = providerType
-                    showMediaServersFlow = true
-                }) {
-                    Text(stringResource(id = R.string.external_server_missing_connect))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { PlaybackManager.clearMissingExternalServer() }) {
-                    Text(stringResource(id = R.string.common_cancel))
-                }
-            }
-        )
-    }
+    val integrationSync = remember { com.tortugapower.audiobookplayer.BookPlayerApplication.instance.integrationSync }
+    com.tortugapower.audiobookplayer.ui.screens.settings.MissingServerPrompt(
+        missing = missingExternalServer,
+        externalServerRepository = externalServerRepository,
+        findSaved = integrationSync::savedServerFor,
+        onDismiss = { PlaybackManager.clearMissingExternalServer() },
+        onConnectNew = { prompt ->
+            mediaServersPrompt = prompt
+            mediaServersInitialType = prompt.type
+            showMediaServersFlow = true
+        },
+        // The book the user tried to play plays, as they asked
+        onSignedIn = { prompt -> promptScope.launch { PlaybackManager.playAfterServerConnected(context, prompt) } },
+    )
 
     // Cold-start readiness (first local library load) is handled by MainActivity holding the OS splash
     // (setKeepOnScreenCondition on libraryViewModel.isReady): the real splash stays up until the library
@@ -695,8 +682,21 @@ fun MainScreen() {
                         onDismiss = {
                             showMediaServersFlow = false
                             mediaServersInitialType = null
+                            mediaServersPrompt = null
                         },
                         initialAddServerType = mediaServersInitialType,
+                        onServerConnected = { _ ->
+                            val prompt = mediaServersPrompt
+                            // Another server than the book's opens its library, as any added server's does
+                            if (prompt != null && PlaybackManager.playAfterServerConnected(context, prompt)) {
+                                showMediaServersFlow = false
+                                mediaServersInitialType = null
+                                mediaServersPrompt = null
+                                true
+                            } else {
+                                false
+                            }
+                        },
                     )
                 }
               }

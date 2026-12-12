@@ -12,7 +12,12 @@ import com.tortugapower.audiobookplayer.repository.TokenCipher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.advanceUntilIdle
+import com.tortugapower.audiobookplayer.logic.SavedIntegration
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -87,5 +92,39 @@ class ExternalServerViewModelTest {
         advanceUntilIdle()
 
         assertEquals(server, repository.getServerById(server.id))
+    }
+
+    @Test fun `deleting a server removes it here, then queues its removal from the BookPlayer API`() = runTest(dispatcher) {
+        // No token: nothing to revoke on the media server
+        val server = saved().copy(token = null).also { repository.updateServer(it) }
+        val removed = mutableListOf<Pair<Long, Int>>()
+        val vm = ExternalServerViewModel(repository, onServerRemoved = {
+            // Called after the local delete, which decides whether another connection still has its hostId
+            removed += it.id to repository.allServers.first().size
+        })
+
+        vm.deleteServer(server)
+        advanceUntilIdle()
+
+        assertEquals(listOf(server.id to 0), removed)
+    }
+
+    @Test fun `the servers saved to the account and not connected here are offered, and read again on opening`() = runTest(dispatcher) {
+        val here = saved()
+        val restorable = SavedIntegration("jf-1", ExternalServiceType.JELLYFIN, "https://jf.example.com", "gianni", emptyMap())
+        // The same server as the one connected here, by address
+        val connected = SavedIntegration("https://abs.example.com", ExternalServiceType.AUDIOBOOKSHELF, here.url, "gianni", emptyMap())
+        var refreshed = 0
+        val vm = ExternalServerViewModel(
+            repository,
+            savedServers = flowOf(listOf(connected, restorable)),
+            refreshSaved = { refreshed++ },
+        )
+        backgroundScope.launch { vm.savedElsewhere.collect {} }
+        advanceUntilIdle()
+
+        assertEquals(listOf(restorable), vm.savedElsewhere.value)
+        // On Dispatchers.IO
+        withTimeout(5_000) { while (refreshed == 0) kotlinx.coroutines.yield() }
     }
 }

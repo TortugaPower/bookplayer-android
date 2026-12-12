@@ -38,6 +38,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.browser.auth.AuthTabIntent
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.tortugapower.audiobookplayer.viewmodel.ConnectionFlowUiState
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -80,16 +87,20 @@ fun ConnectionFlowSheet(
     onSignedIn: (ExternalServerEntity) -> Unit,
 ) {
     val context = LocalContext.current
-    // The browser that can run the SSO leg (Auth Tab), or null — a hard requirement the routing consumes.
-    // Resolved off the composition pass: the lookup is a handful of PackageManager binder calls, and the
-    // answer is only needed once the user taps Connect, so the view model reads it lazily.
-    val ssoProvider by produceState<String?>(initialValue = null, context) {
-        value = withContext(Dispatchers.Default) { SsoAvailability.authTabProvider(context.applicationContext) }
+    // The browser that can run the SSO leg (Auth Tab): null while it's looked up, then its package, or "" for none — a
+    // hard requirement the routing consumes. Resolved off the composition pass: the lookup is a handful of
+    // PackageManager binder calls, and the answer is only needed at Connect, so the view model reads it lazily.
+    val ssoLookup by produceState<String?>(initialValue = null, context) {
+        value = withContext(Dispatchers.Default) { SsoAvailability.authTabProvider(context.applicationContext) }.orEmpty()
     }
-    val reauthId = (mode as? ConnectionFlowMode.Reauth)?.server?.id
+    val modeKey = when (mode) {
+        ConnectionFlowMode.AddServer -> "add"
+        is ConnectionFlowMode.Reauth -> mode.server.id.toString()
+        is ConnectionFlowMode.Restore -> "restore-${mode.saved.hostId}"
+    }
     val viewModel: ConnectionFlowViewModel = viewModel(
-        key = "ConnectionFlow-$type-${reauthId ?: "add"}",
-        factory = ConnectionFlowViewModelFactory(type, mode, externalServerRepository, ssoAvailableOnDevice = { ssoProvider != null })
+        key = "ConnectionFlow-$type-$modeKey",
+        factory = ConnectionFlowViewModelFactory(type, mode, externalServerRepository, ssoAvailableOnDevice = { !ssoLookup.isNullOrEmpty() })
     )
     val state by viewModel.uiState.collectAsState()
     val navController = rememberNavController()
@@ -98,13 +109,18 @@ fun ConnectionFlowSheet(
 
     // The Auth Tab returns through the activity-result API, which only a composable (or Activity) can
     // register for — so the authenticator lives here and is handed to the view model.
-    val webAuthenticator = remember(ssoProvider) { ssoProvider?.let { AuthTabWebAuthenticator(context.applicationContext, it) } }
+    val webAuthenticator = remember(ssoLookup) { ssoLookup?.takeIf { it.isNotEmpty() }?.let { AuthTabWebAuthenticator(context.applicationContext, it) } }
     val authLauncher = rememberLauncherForActivityResult(AuthTabIntent.AuthenticateUserResultContract()) { result ->
         webAuthenticator?.deliver(result)
     }
     LaunchedEffect(webAuthenticator, authLauncher) {
         webAuthenticator?.launcher = authLauncher
         viewModel.attachWebAuthenticator(webAuthenticator)
+    }
+
+    // A restore connects to the saved address by itself, once the routing knows whether SSO can be offered
+    LaunchedEffect(viewModel, ssoLookup) {
+        if (ssoLookup != null) viewModel.startRestore()
     }
 
     fun dismiss() {
@@ -151,7 +167,9 @@ fun ConnectionFlowSheet(
             popExitTransition = { slideOutOfContainer(AnimatedContentTransitionScope.SlideDirection.Right, tween(300)) },
         ) {
             composable("address") {
-                AddressScreen(
+                if (state.isRestoreConnecting) {
+                    RestoreConnectingScreen(state = state, onCancel = ::dismiss)
+                } else AddressScreen(
                     state = state,
                     onSchemeChanged = viewModel::onSchemeChanged,
                     onHostChanged = viewModel::onHostChanged,
@@ -304,6 +322,34 @@ fun FlowLoadingOverlay() {
             shape = RoundedCornerShape(12.dp),
         ) {
             CircularProgressIndicator(modifier = Modifier.padding(20.dp))
+        }
+    }
+}
+
+/**
+ * What a restore shows while it connects to the saved address by itself, in place of the address form: it lands on the
+ * sign-in step, or on the form with the error when the server can't be reached there.
+ */
+@Composable
+private fun RestoreConnectingScreen(state: ConnectionFlowUiState, onCancel: () -> Unit) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        FlowHeader(title = integrationDisplayName(state.type), navigation = FlowNavigation.CANCEL, onNavigate = onCancel)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // Decorative: the text below says what's happening
+            CircularProgressIndicator()
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = stringResource(R.string.media_servers_restore_connecting, state.displayAddress),
+                style = MaterialTheme.typography.bodyLarge,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
         }
     }
 }

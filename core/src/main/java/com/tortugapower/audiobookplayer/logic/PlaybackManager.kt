@@ -105,6 +105,16 @@ object PlaybackManager {
         return externalHostHeaders[key]
     }
 
+    /**
+     * Register [server]'s playback headers: it was just signed in to. The map is seeded from the database only
+     * once per process, so a server connected after that (a play that prompted for it already seeded the map)
+     * would otherwise stream without its token and get a 401.
+     */
+    fun registerServer(server: com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity) {
+        val headers = ExternalServiceUtils.playbackHeaders(server.type, server.token, server.customHeaders) ?: return
+        registerHeadersForUri(android.net.Uri.parse(server.url), headers)
+    }
+
     /** In-memory-only check (safe on the main thread): is [uri] a registered external-server host? */
     fun hasHeadersForUri(uri: android.net.Uri): Boolean =
         hostKey(uri)?.let { externalHostHeaders.containsKey(it) } ?: false
@@ -1311,7 +1321,20 @@ object PlaybackManager {
         ExternalServiceUtils.missingServerPrompt(
             servers, item.externalResources, hasLocalFile,
             hasRemoteUrl = !item.remoteURL.isNullOrEmpty(),
-        )
+        )?.copy(itemUuid = item.uuid)
+    }
+
+    /**
+     * Plays the item [missing] was prompted for, now that a server was connected from the prompt: the play the user
+     * asked for before. Only when the server connected is the one the item streams from; false otherwise (or when the
+     * item is gone), and nothing plays.
+     */
+    suspend fun playAfterServerConnected(context: Context, missing: ExternalServiceUtils.MissingServer): Boolean {
+        val uuid = missing.itemUuid ?: return false
+        val item = withContext(Dispatchers.IO) { getRepository(context).getItemById(uuid) } ?: return false
+        if (missingExternalServerPrompt(context, item, File(context.filesDir, "Processed")) != null) return false
+        withContext(Dispatchers.Main) { playItem(context, item) }
+        return true
     }
 
     fun playItemByPath(context: Context, path: String, autoplay: Boolean = true, showPlayer: Boolean = true) {

@@ -3,6 +3,7 @@ package com.tortugapower.audiobookplayer.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.tortugapower.audiobookplayer.BookPlayerApplication
 import com.tortugapower.audiobookplayer.R
 import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
@@ -10,6 +11,7 @@ import com.tortugapower.audiobookplayer.logic.ConnectionRouting
 import com.tortugapower.audiobookplayer.logic.ExternalServerSaver
 import com.tortugapower.audiobookplayer.logic.ExternalServiceUtils
 import com.tortugapower.audiobookplayer.logic.JellyfinQuickConnect
+import com.tortugapower.audiobookplayer.logic.SavedIntegration
 import com.tortugapower.audiobookplayer.logic.ServerAddress
 import com.tortugapower.audiobookplayer.network.AlternativeSignIn
 import com.tortugapower.audiobookplayer.network.ConnectionError
@@ -24,6 +26,7 @@ import com.tortugapower.audiobookplayer.network.SsoResult
 import com.tortugapower.audiobookplayer.network.WebAuthenticator
 import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import com.tortugapower.audiobookplayer.ui.UiText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -39,6 +42,12 @@ import kotlinx.coroutines.launch
 sealed class ConnectionFlowMode {
     data object AddServer : ConnectionFlowMode()
     data class Reauth(val server: ExternalServerEntity) : ConnectionFlowMode()
+
+    /**
+     * A streamed item's server, saved on the BookPlayer API by another device (IntegrationSync): the form arrives with
+     * its address, account and headers, so only the password is asked for, and the new connection keeps its hostId.
+     */
+    data class Restore(val saved: SavedIntegration) : ConnectionFlowMode()
 }
 
 /** The pushed screens after the address root. */
@@ -92,6 +101,12 @@ data class ConnectionFlowUiState(
     val isLoading: Boolean = false,
     val error: UiText? = null,
     val quickConnectStatus: QuickConnectStatus? = null,
+    /**
+     * A restore ([ConnectionFlowMode.Restore]) connecting to the saved address by itself: the sheet shows that instead
+     * of the address form, and lands on the sign-in step. False once that connect has answered; a failure shows the
+     * form with its error, to correct the address.
+     */
+    val isRestoreConnecting: Boolean = false,
 ) {
     val url: String? get() = address.url
     val canConnect: Boolean get() = url != null && !isLoading
@@ -124,6 +139,8 @@ class ConnectionFlowViewModel(
     private val revokeStaleToken: suspend (ExternalServerEntity) -> Unit = { stale ->
         stale.token?.let { ExternalServiceFactory.getService(stale.type).revokeToken(stale.url, it, stale.customHeaders) }
     },
+    /** Queues the save of a connection made or signed into again on the BookPlayer API (IntegrationSync.onServerSaved) */
+    private val onServerSaved: suspend (ExternalServerEntity) -> Unit = {},
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(initialState(type, mode))
@@ -208,25 +225,41 @@ class ConnectionFlowViewModel(
 
     // MARK: - Actions
 
+    /** A restore's own Connect, to the saved address: run once, when the sheet opens. */
+    fun startRestore() {
+        val state = _uiState.value
+        if (!state.isRestoreConnecting || state.isLoading) return
+        if (state.address.url == null) {
+            _uiState.update { it.copy(isRestoreConnecting = false) }
+            return
+        }
+        connect()
+    }
+
     /** Validates the address and asks the server which sign-in methods it offers, then routes. */
     fun connect() {
         val url = _uiState.value.address.url ?: return
         runAction {
-            when (val result = service.probe(url, headersMap())) {
-                is ProbeResult.Failure -> _uiState.update { it.copy(pending = null, route = null, error = result.error.toUiText()) }
-                is ProbeResult.Found -> {
-                    val isSecure = _uiState.value.address.scheme == ServerAddress.Scheme.HTTPS
-                    when (val decision = ConnectionRouting.decide(type, result.server.capabilities, isSecure, ssoAvailableOnDevice())) {
-                        is ConnectionRouting.Decision.Blocked ->
-                            _uiState.update { it.copy(pending = null, route = null, error = decision.error.toUiText()) }
-                        is ConnectionRouting.Decision.Route -> {
-                            _uiState.update { it.copy(pending = result.server, route = decision) }
-                            _events.send(
-                                ConnectionFlowEvent.NavigateTo(
-                                    if (decision.step == ConnectionRouting.Step.METHOD) ConnectionFlowStep.METHOD else ConnectionFlowStep.PASSWORD
-                                )
+            probeAndRoute(url)
+            _uiState.update { it.copy(isRestoreConnecting = false) }
+        }
+    }
+
+    private suspend fun probeAndRoute(url: String) {
+        when (val result = service.probe(url, headersMap())) {
+            is ProbeResult.Failure -> _uiState.update { it.copy(pending = null, route = null, error = result.error.toUiText()) }
+            is ProbeResult.Found -> {
+                val isSecure = _uiState.value.address.scheme == ServerAddress.Scheme.HTTPS
+                when (val decision = ConnectionRouting.decide(type, result.server.capabilities, isSecure, ssoAvailableOnDevice())) {
+                    is ConnectionRouting.Decision.Blocked ->
+                        _uiState.update { it.copy(pending = null, route = null, error = decision.error.toUiText()) }
+                    is ConnectionRouting.Decision.Route -> {
+                        _uiState.update { it.copy(pending = result.server, route = decision) }
+                        _events.send(
+                            ConnectionFlowEvent.NavigateTo(
+                                if (decision.step == ConnectionRouting.Step.METHOD) ConnectionFlowStep.METHOD else ConnectionFlowStep.PASSWORD
                             )
-                        }
+                        )
                     }
                 }
             }
@@ -455,8 +488,18 @@ class ConnectionFlowViewModel(
                 stableId = stableId,
                 userId = result.userId,
                 replacingId = (mode as? ConnectionFlowMode.Reauth)?.server?.id,
+                restoredHostId = (mode as? ConnectionFlowMode.Restore)?.saved?.hostId,
             )
         )
+        // Through the sync queue, so it reaches the API once online; the password never goes with it. The connection
+        // is made whatever happens to that.
+        try {
+            onServerSaved(saved.server)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("ConnectionFlow", "Couldn't queue the connection's save: ${e.javaClass.simpleName}")
+        }
         saved.staleTokenToRevoke?.let { stale ->
             // Best-effort and detached from the flow: the sheet is about to close.
             viewModelScope.launch { runCatching { revokeStaleToken(stale) } }
@@ -491,9 +534,11 @@ class ConnectionFlowViewModel(
 
         private fun initialState(type: ExternalServiceType, mode: ConnectionFlowMode): ConnectionFlowUiState {
             val server = (mode as? ConnectionFlowMode.Reauth)?.server
-            val address = server?.let { ServerAddress.parse(it.url) } ?: ServerAddress(ServerAddress.Scheme.HTTPS, "")
+            val saved = (mode as? ConnectionFlowMode.Restore)?.saved
+            val prefillUrl = server?.url ?: saved?.url
+            val address = prefillUrl?.let { ServerAddress.parse(it) } ?: ServerAddress(ServerAddress.Scheme.HTTPS, "")
             // Prefilled headers sort case-insensitively by key, as the iOS form does.
-            val headers = server?.customHeaders.orEmpty().entries
+            val headers = (server?.customHeaders ?: saved?.headers).orEmpty().entries
                 .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.key })
                 .mapIndexed { index, (key, value) -> HeaderEntry(id = index + 1L, key = key, value = value) }
             return ConnectionFlowUiState(
@@ -503,8 +548,9 @@ class ConnectionFlowViewModel(
                 hostText = address.hostField,
                 portText = address.port?.toString().orEmpty(),
                 headers = headers,
-                username = server?.username.orEmpty(),
+                username = (server?.username ?: saved?.username).orEmpty(),
                 password = "",
+                isRestoreConnecting = saved != null,
             )
         }
     }
@@ -522,8 +568,13 @@ class ConnectionFlowViewModelFactory(
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(ConnectionFlowViewModel::class.java)) {
+            val integrations = BookPlayerApplication.instance.integrationSync
             @Suppress("UNCHECKED_CAST")
-            return ConnectionFlowViewModel(type, mode, repository, ssoAvailableOnDevice = ssoAvailableOnDevice) as T
+            return ConnectionFlowViewModel(
+                type, mode, repository,
+                ssoAvailableOnDevice = ssoAvailableOnDevice,
+                onServerSaved = integrations::onServerSaved,
+            ) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")
     }

@@ -22,6 +22,11 @@ object ExternalServerSaver {
         val userId: String?,
         /** The row a re-authentication started from — see [ExternalServerUpsert]. */
         val replacingId: Long? = null,
+        /**
+         * The hostId of the saved connection (IntegrationSync) this sign-in restores: the items that carry it must
+         * resolve to the new row ([IntegrationPayloads.stableIdForRestore]).
+         */
+        val restoredHostId: String? = null,
     )
 
     data class Result(
@@ -53,6 +58,9 @@ object ExternalServerSaver {
             )
         )
 
+        // Re-auth refreshes the server's self-reported stable id — but a connect whose info call happened to fail
+        // must not wipe a previously captured one
+        val reportedStableId = signIn.stableId ?: existing?.stableId
         val server = ExternalServerEntity(
             id = existing?.id ?: 0,
             name = signIn.name,
@@ -63,13 +71,13 @@ object ExternalServerSaver {
             customHeaders = signIn.headers?.takeIf { it.isNotEmpty() },
             // Re-auth keeps the user's library choice, same as iOS.
             selectedLibraryId = existing?.selectedLibraryId,
-            // Re-auth refreshes the server's self-reported stable id — but a connect whose info
-            // call happened to fail must not wipe a previously captured one.
-            stableId = signIn.stableId ?: existing?.stableId,
+            stableId = signIn.restoredHostId
+                ?.let { IntegrationPayloads.stableIdForRestore(it, reportedStableId, signIn.url) }
+                ?: reportedStableId,
             userId = signIn.userId ?: existing?.userId,
         )
 
-        return if (existing != null) {
+        val result = if (existing != null) {
             repository.updateServer(server)
             val stale = existing.takeIf {
                 signIn.type == ExternalServiceType.AUDIOBOOKSHELF && it.token != null && it.token != signIn.token
@@ -79,5 +87,8 @@ object ExternalServerSaver {
             val id = repository.saveServer(server)
             Result(server.copy(id = id), null)
         }
+        // Playback streams with the new token right away (a play waiting on this sign-in starts at once)
+        PlaybackManager.registerServer(result.server)
+        return result
     }
 }
