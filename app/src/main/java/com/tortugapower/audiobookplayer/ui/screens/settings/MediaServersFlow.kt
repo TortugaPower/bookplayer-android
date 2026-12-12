@@ -67,6 +67,8 @@ fun MediaServersFlow(
     onDismiss: () -> Unit,
     /** Opens the add-server flow for this integration right away (the "connect your server" prompt). */
     initialAddServerType: com.tortugapower.audiobookplayer.database.entities.ExternalServiceType? = null,
+    /** See [MediaServersScreen]'s: true when a server connected here was handled, so its library doesn't open */
+    onServerConnected: suspend (com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity) -> Boolean = { false },
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
@@ -101,6 +103,7 @@ fun MediaServersFlow(
                     viewModel = externalServerViewModel,
                     externalServerRepository = externalServerRepository,
                     initialAddServerType = initialAddServerType,
+                    onServerConnected = onServerConnected,
                     onBack = onDismiss,
                     onServerClick = { server ->
                         val encodedName = android.net.Uri.encode(server.name)

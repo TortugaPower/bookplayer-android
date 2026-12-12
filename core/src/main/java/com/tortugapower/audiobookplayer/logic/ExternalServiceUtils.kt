@@ -120,9 +120,16 @@ object ExternalServiceUtils {
      * What the connect-your-server dialog needs: the provider type for its copy, and the address
      * the book was imported from when its hostId is one (ABS always; Jellyfin when the server never
      * reported an id) so the user knows which server to add. Null for an id-shaped hostId, which
-     * means nothing to the user.
+     * means nothing to the user. [hostId] is the item's own, which finds the connection the user saved
+     * on another device (IntegrationSync) and pins the new one to it.
      */
-    data class MissingServer(val type: ExternalServiceType, val address: String?)
+    data class MissingServer(
+        val type: ExternalServiceType,
+        val address: String?,
+        val hostId: String? = null,
+        /** The item whose play failed: it plays once the server is connected (PlaybackManager.playAfterServerConnected) */
+        val itemUuid: String? = null,
+    )
 
     /**
      * The server to prompt "connect your server" for, or null when this isn't that case: the
@@ -137,18 +144,21 @@ object ExternalServiceUtils {
         hasLocalFile: Boolean,
         hasRemoteUrl: Boolean,
     ): MissingServer? {
-        // Any other playback source disqualifies the prompt: local audio, or a cloud copy
-        // (a streamed book whose file is in the cloud — uploaded after a download, or piped by 1.2 —
-        // keeps a BookPlayer remoteURL: a transient failure there must show the generic error, not
-        // "connect your server").
-        if (hasLocalFile || hasRemoteUrl) return null
+        // Any other playback source disqualifies the prompt: local audio, or a cloud copy (a book whose
+        // file went to the cloud after a download keeps a BookPlayer remoteURL: a transient failure there
+        // must show the generic error, not "connect your server").
+        if (hasLocalFile) return null
         val resource = resources.firstOrNull { it.providerName != "hardcover" } ?: return null
+        // A link still stream-only was never downloaded, so its file never reached the cloud (only a
+        // download uploads one): the remoteURL a library listing signs for it points at nothing, and the
+        // server is the only way to play it
+        if (hasRemoteUrl && resource.syncStatus != ExternalResourceEntity.STATUS_STREAM) return null
         if (serverForResource(servers, resource) != null) return null
         val type = serviceTypeFor(resource.providerName) ?: return null
         val address = resource.hostId?.takeIf {
             it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
         }
-        return MissingServer(type, address)
+        return MissingServer(type, address, resource.hostId)
     }
 
     /**
