@@ -89,6 +89,12 @@ import java.lang.reflect.Modifier
 class SerializedNameCompletenessTest {
 
     private val gsonClasses: List<Class<*>> = listOf(
+        // network/IntegrationsApi.kt
+        com.tortugapower.audiobookplayer.network.IntegrationBody::class.java,
+        com.tortugapower.audiobookplayer.network.DeleteIntegrationBody::class.java,
+        com.tortugapower.audiobookplayer.network.IntegrationDto::class.java,
+        com.tortugapower.audiobookplayer.network.IntegrationsResponse::class.java,
+        com.tortugapower.audiobookplayer.network.IntegrationResponse::class.java,
         // model/SyncModels.kt
         ContentsResponse::class.java,
         SyncableItem::class.java,

@@ -88,6 +88,16 @@ object SyncFailurePolicy {
     )
 
     /**
+     * Saved connections (IntegrationSync): a coded failure (`invalid_request`) is a body that will never succeed as
+     * sent, and holds nothing the user could act on. It's dropped, not parked; the next save of the server sends
+     * its details again.
+     */
+    private val droppedOnCode = setOf(
+        SyncTaskFactory.JOB_PUT_INTEGRATION,
+        SyncTaskFactory.JOB_DELETE_INTEGRATION,
+    )
+
+    /**
      * Only a coded failure parks: a code means the request can never succeed as sent. Anything uncoded
      * keeps retrying, so a new server failure mode never strands tasks.
      */
@@ -96,7 +106,7 @@ object SyncFailurePolicy {
         // An account pause must never land on a media-server or Hardcover lane
         if (jobType in nonServerJobs) return SyncFailureAction.Retry
         if (code in accountCodes) return SyncFailureAction.VerifyAccount
-        if (!parkingEnabled || jobType in pullJobs) return SyncFailureAction.Drop
+        if (!parkingEnabled || jobType in pullJobs || jobType in droppedOnCode) return SyncFailureAction.Drop
         return SyncFailureAction.Park(scope(jobType))
     }
 

@@ -11,6 +11,7 @@ internal object PhoneSyncEngine {
         context: Context,
         repository: SyncTaskRepository,
         accountRepository: AccountRepository,
+        externalServers: com.tortugapower.audiobookplayer.repository.ExternalServerRepository,
         firstSync: FirstSyncCoordinator,
         syncPauseReporter: SyncPauseReporter,
         onFailure: (Throwable) -> Unit,
@@ -39,6 +40,8 @@ internal object PhoneSyncEngine {
             ExternalUpdateProcessor(context),
             PreferenceUploadProcessor(),
             PreferenceFetchProcessor(context, repository),
+            PutIntegrationProcessor(externalServers),
+            DeleteIntegrationProcessor(externalServers),
         )
         return TaskConcurrencyManager(
             context, repository, accountRepository, processors,
