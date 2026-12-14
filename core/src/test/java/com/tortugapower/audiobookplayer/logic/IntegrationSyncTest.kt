@@ -218,6 +218,30 @@ class IntegrationSyncTest {
         }
     }
 
+    @Test fun `a save whose header values can't be read here sends nothing`() = runBlocking {
+        val server = save().copy(customHeaders = mapOf("X-Api-Key" to "")).also { servers.updateServer(it) }
+
+        val done = PutIntegrationProcessor(servers) { api }
+            .process(task(SyncTaskFactory.JOB_PUT_INTEGRATION, """{"hostId":"jf-1","serverId":${server.id}}"""))
+
+        assertTrue(done)
+        assertEquals(0, web.requestCount)
+    }
+
+    @Test fun `a removed server leaves the account's list at once`() = runBlocking {
+        val sync = sync()
+        val server = save()
+        web.enqueue(json(200, listing))
+        sync.catchUp(force = true)
+        assertEquals(listOf("jf-1"), sync.savedServers.first().map { it.hostId })
+
+        servers.deleteServer(server)
+        sync.onServerRemoved(server)
+
+        // Not offered back as "saved to your account" while its DELETE waits in the queue
+        assertTrue(sync.savedServers.first().isEmpty())
+    }
+
     @Test fun `a 500 is retried and leaves the servers here alone`() = runBlocking {
         val server = save()
         web.enqueue(json(500, """{"message":"Internal error"}"""))
