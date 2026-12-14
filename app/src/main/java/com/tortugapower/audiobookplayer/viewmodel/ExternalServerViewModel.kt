@@ -70,14 +70,21 @@ class ExternalServerViewModel(
     fun deleteServer(server: ExternalServerEntity) {
         viewModelScope.launch {
             repository.deleteServer(server)
-            // After the local delete, which decides whether another connection here still has its hostId
-            onServerRemoved(server)
             // Best-effort: revoke the deleted server's session so the token isn't left usable.
             server.token?.let { token ->
                 launch {
                     ExternalServiceFactory.getService(server.type)
                         .revokeToken(server.url, token, server.customHeaders)
                 }
+            }
+            // After the local delete, which decides whether another connection here still has its hostId. A failure to
+            // queue it (a full disk) leaves the API's copy, which the next catch-up doesn't touch: never a crash.
+            try {
+                onServerRemoved(server)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("ExternalServerViewModel", "Couldn't queue the server's removal: ${e.javaClass.simpleName}")
             }
         }
     }

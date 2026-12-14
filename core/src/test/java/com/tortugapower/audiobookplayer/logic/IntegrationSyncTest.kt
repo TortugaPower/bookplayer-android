@@ -336,6 +336,14 @@ class IntegrationSyncTest {
         assertTrue(queued().isEmpty())
     }
 
+    @Test fun `a lookup on a slow network gives up in time, for the full connect form`() = runBlocking {
+        web.enqueue(json(200, listing).setHeadersDelay(5, TimeUnit.SECONDS))
+
+        val started = System.nanoTime()
+        assertNull(sync().savedServerFor("jf-1", ExternalServiceType.JELLYFIN, timeoutMs = 300))
+        assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 3_000)
+    }
+
     @Test fun `a 404 from the API reads as nothing synced`() = runBlocking {
         web.enqueue(json(404, "Cannot GET /v1/user/integrations"))
 
