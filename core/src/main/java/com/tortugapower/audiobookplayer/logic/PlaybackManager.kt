@@ -8,8 +8,16 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
+import com.tortugapower.audiobookplayer.logic.VideoTracks.hasPlayableVideo
 import com.tortugapower.audiobookplayer.core.R
+import android.os.Bundle
 import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
+import androidx.media3.session.SessionResult
+import com.tortugapower.audiobookplayer.service.MediaPlaybackService
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
@@ -45,6 +53,9 @@ object PlaybackManager {
     // Upper bound on the on-play cloud fetch (an offloaded bound book's contents, a single book's signed URL),
     // so a slow server can't hang playback (fail-soft: fall through to whatever else plays it).
     private const val CONTENTS_FETCH_TIMEOUT_MS = 15_000L
+
+    /** How long a whole-book seek the session hasn't reported back stands in for the position (see pendingWholeBookSeek) */
+    private const val PENDING_WHOLE_BOOK_SEEK_MS = 2_000L
 
     // Cap the per-process "already attempted remote chapter fetch" dedup set (cleared on overflow).
     private const val REMOTE_ATTEMPT_CAP = 1000
@@ -294,6 +305,15 @@ object PlaybackManager {
     private val _useChapterContext = MutableStateFlow(false)
     val useChapterContext: StateFlow<Boolean> = _useChapterContext.asStateFlow()
 
+    /** Whether the loaded item carries a motion-video track (see [VideoTracks]). Drives the phone's
+     *  Picture-in-Picture eligibility and the "continue video audio in background" rule. */
+    private val _hasVideo = MutableStateFlow(false)
+    val hasVideo: StateFlow<Boolean> = _hasVideo.asStateFlow()
+
+    /** The loaded video's size, [VideoSize.UNKNOWN] until its first frame is decoded (the PiP window's shape). */
+    private val _videoSize = MutableStateFlow(VideoSize.UNKNOWN)
+    val videoSize: StateFlow<VideoSize> = _videoSize.asStateFlow()
+
     private var lastPauseTime: Long = 0
     private var smartRewindEnabled = true
     private var smartRewindLimit = 30
@@ -414,6 +434,8 @@ object PlaybackManager {
             try {
                 val mediaController = controllerFuture?.get() ?: return@addListener
                 player = mediaController
+                _hasVideo.value = mediaController.currentTracks.hasPlayableVideo()
+                _videoSize.value = mediaController.videoSize
 
                 // Add listener once
                 mediaController.addListener(object : Player.Listener {
@@ -474,6 +496,9 @@ object PlaybackManager {
                         reason: Int
                     ) {
                         if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                            // A whole-book seek the session made has come back; once the last one has, the
+                            // controller shows it
+                            pendingWholeBookSeek.back()
                             _positionMs.value = currentWholeBookMs()
                             refreshCurrentChapterIndex()
                             updateProgress(appContext)
@@ -492,6 +517,14 @@ object PlaybackManager {
                         // A file boundary can also be a chapter boundary (classic one-file-per-chapter
                         // BOUND); refresh so the Now Playing title updates immediately, not next tick.
                         refreshCurrentChapterIndex()
+                    }
+
+                    override fun onTracksChanged(tracks: Tracks) {
+                        _hasVideo.value = tracks.hasPlayableVideo()
+                    }
+
+                    override fun onVideoSizeChanged(videoSize: VideoSize) {
+                        _videoSize.value = videoSize
                     }
 
                     override fun onPlaybackStateChanged(state: Int) {
@@ -683,7 +716,7 @@ object PlaybackManager {
         val timelineMissing = item.type == com.tortugapower.audiobookplayer.database.entities.ItemType.BOUND &&
             _currentPlayable.value?.timeline?.isEmpty != false
         if (!canReadLivePosition(_isTransitioning.value, p.playbackState, timelineMissing)) return null
-        return controllerToWholeBookMs(p.currentMediaItemIndex, p.currentPosition) / 1000.0
+        return controllerToWholeBookMs(p) / 1000.0
     }
 
     /** Whether the player's position is the loaded book's. Pure — pinned by LivePositionDecisionTest. */
@@ -1010,7 +1043,7 @@ object PlaybackManager {
         }
         // Whole-book seconds, inverting whatever window the session presents (book/chapter/single) on the
         // calling (main) thread before any IO hop.
-        val currentPos = controllerToWholeBookMs(p.currentMediaItemIndex, p.currentPosition) / 1000.0
+        val currentPos = controllerToWholeBookMs(p) / 1000.0
 
         val totalDuration = item.duration
         val reachedEnd = forceFinished || FinishedPolicy.isAtEnd(currentPos, totalDuration)
@@ -1555,37 +1588,55 @@ object PlaybackManager {
 
     /** Current playback position in whole-book ms, inverting the virtualized controller window. */
     private fun currentWholeBookMs(p: Player): Long =
-        controllerToWholeBookMs(p.currentMediaItemIndex, p.currentPosition)
+        controllerToWholeBookMs(p)
 
     /**
-     * True when the session controller is CURRENTLY presenting the per-chapter playlist
-     * ([com.tortugapower.audiobookplayer.service.BookTimelinePlayer]'s CHAPTER mode). Keyed on the
-     * controller's reported window count — a snapshot consistent with the index/position we read in the
-     * same breath — NOT on [_useChapterContext], which is set synchronously and can LEAD the controller
-     * across the IPC hop on a context toggle. BookTimelinePlayer (the producer) keys off the flag; this
-     * consumer must key off what's actually presented, or a toggle mid-tick would invert with the wrong
-     * layer and momentarily misread the position (a corrupted persist if it coincided with a save).
+     * The whole-book seeks sent through [MediaPlaybackService.APP_ACTION_SEEK_WHOLE_BOOK] that the controller
+     * doesn't show yet ([PendingWholeBookSeek]), and the backstop that drops them after
+     * [PENDING_WHOLE_BOOK_SEEK_MS] (a seek to where it already is reports no discontinuity).
      */
-    private fun isControllerShowingChapters(playable: PlayableItem): Boolean {
-        // >1 chapter so we never ambiguously match a 1-window whole-book/passthrough; when chapters ==
-        // files (classic BOUND) both layers agree anyway, so a coincidental match is harmless.
-        return playable.chapters.size > 1 && (player?.mediaItemCount ?: 0) == playable.chapters.size
+    private val pendingWholeBookSeek = PendingWholeBookSeek()
+    private var pendingWholeBookSeekJob: kotlinx.coroutines.Job? = null
+
+    private fun clearPendingWholeBookSeek() {
+        pendingWholeBookSeek.clear()
+        pendingWholeBookSeekJob?.cancel()
+        pendingWholeBookSeekJob = null
     }
 
     /**
-     * Invert a controller (virtualized session) coordinate to whole-book ms, matching whatever window
-     * BookTimelinePlayer is currently presenting:
+     * The chapter the controller's current entry stands for while the session presents the per-chapter
+     * playlist ([com.tortugapower.audiobookplayer.service.BookTimelinePlayer]'s CHAPTER mode), else null. Read
+     * from the entry itself ([ChapterQueueWindow.EXTRA_CHAPTER_INDEX]): a long book lists only the chapters
+     * around the current one, so an entry's position isn't its chapter. It's what the controller presents — a
+     * snapshot consistent with the index/position read in the same breath — NOT [_useChapterContext], which is
+     * set synchronously and can LEAD the controller across the IPC hop on a context toggle. BookTimelinePlayer
+     * (the producer) keys off the flag; this consumer must key off what's actually presented, or a toggle
+     * mid-tick would invert with the wrong layer and momentarily misread the position (a corrupted persist if
+     * it coincided with a save).
+     */
+    private fun controllerChapterIndex(p: Player): Int? =
+        p.currentMediaItem?.mediaMetadata?.extras
+            ?.getInt(ChapterQueueWindow.EXTRA_CHAPTER_INDEX, -1)
+            ?.takeIf { it >= 0 }
+
+    /**
+     * Invert the controller's (virtualized session) current position to whole-book ms, matching whatever
+     * window BookTimelinePlayer is currently presenting:
      *  - CHAPTER playlist: `(chapterIndex, chapter-relative)` via the chapter layer.
      *  - whole-book window / single-book passthrough: `(fileIndex, per-file)` via the file layer (which
      *    is identity at file 0 for the 1-window/single-file cases).
      */
-    private fun controllerToWholeBookMs(mediaItemIndex: Int, positionMs: Long): Long {
-        val playable = _currentPlayable.value
-        val timeline = playable?.timeline
-        return when {
-            timeline == null || timeline.isEmpty -> positionMs
-            isControllerShowingChapters(playable) -> timeline.wholeBookOfChapter(mediaItemIndex, positionMs)
-            else -> timeline.toAbsoluteMs(mediaItemIndex, positionMs)
+    private fun controllerToWholeBookMs(p: Player): Long {
+        pendingWholeBookSeek.positionFor(_currentPlayable.value)?.let { return it }
+        val timeline = _currentPlayable.value?.timeline
+        val positionMs = p.currentPosition
+        if (timeline == null || timeline.isEmpty) return positionMs
+        val chapter = controllerChapterIndex(p)
+        return if (chapter != null) {
+            timeline.wholeBookOfChapter(chapter, positionMs)
+        } else {
+            timeline.toAbsoluteMs(p.currentMediaItemIndex, positionMs)
         }
     }
 
@@ -1605,15 +1656,46 @@ object PlaybackManager {
         val playable = _currentPlayable.value
         val timeline = playable?.timeline
         when {
-            timeline == null || timeline.isEmpty -> p.seekTo(wholeBookMs.coerceAtLeast(0L))
-            isControllerShowingChapters(playable) -> {
-                // CHAPTER window: seek by (chapter index, offset within the chapter).
-                val cp = timeline.chapterLocalOf(wholeBookMs.coerceIn(0L, timeline.totalDurationMs))
-                p.seekTo(cp.chapterIndex, cp.positionMs)
+            playable == null || timeline == null || timeline.isEmpty -> {
+                clearPendingWholeBookSeek()
+                p.seekTo(wholeBookMs.coerceAtLeast(0L))
             }
+            // CHAPTER windows: the session seeks the whole-book position itself. A window index would count from the
+            // window this controller last received, and the session's may have moved since (ChapterQueueWindow).
+            pendingWholeBookSeek.isPendingFor(playable) || controllerChapterIndex(p) != null ->
+                seekWholeBookInSession(p, playable, wholeBookMs.coerceIn(0L, timeline.totalDurationMs))
             // WHOLE_BOOK window (BOUND book context) or single-book passthrough: the window is whole-book.
-            else -> p.seekTo(wholeBookMs.coerceIn(0L, timeline.totalDurationMs))
+            else -> {
+                clearPendingWholeBookSeek()
+                p.seekTo(wholeBookMs.coerceIn(0L, timeline.totalDurationMs))
+            }
         }
+    }
+
+    /**
+     * Have the session seek [targetMs] whole-book ([MediaPlaybackService.APP_ACTION_SEEK_WHOLE_BOOK]), reading
+     * the target as the position until the seeks sent come back: their discontinuities, a refused command, or
+     * after a few seconds whatever happened (a seek to where it already is reports no discontinuity).
+     */
+    private fun seekWholeBookInSession(p: Player, playable: PlayableItem, targetMs: Long) {
+        val controller = p as? MediaController ?: return
+        pendingWholeBookSeek.sent(playable, targetMs)
+        pendingWholeBookSeekJob?.cancel()
+        pendingWholeBookSeekJob = scope.launch {
+            kotlinx.coroutines.delay(PENDING_WHOLE_BOOK_SEEK_MS)
+            pendingWholeBookSeek.clear()
+        }
+        val result = controller.sendCustomCommand(
+            SessionCommand(MediaPlaybackService.APP_ACTION_SEEK_WHOLE_BOOK, Bundle.EMPTY),
+            Bundle().apply { putLong(MediaPlaybackService.EXTRA_POSITION_MS, targetMs) }
+        )
+        result.addListener({
+            val code = runCatching { result.get().resultCode }.getOrDefault(SessionError.ERROR_UNKNOWN)
+            if (code != SessionResult.RESULT_SUCCESS) {
+                android.util.Log.w("PlaybackManager", "Whole-book seek refused ($code)")
+                pendingWholeBookSeek.back()
+            }
+        }, MoreExecutors.directExecutor()) // a MediaController completes its futures on its application thread (main)
     }
 
     /**
