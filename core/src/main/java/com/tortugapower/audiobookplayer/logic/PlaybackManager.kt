@@ -340,6 +340,11 @@ object PlaybackManager {
     // Auto pick), cleared once that playback starts. iOS plays every fresh load with `autoPlayed: true`,
     // so only resuming the book already loaded re-arms the auto sleep timer (`if !autoPlayed`).
     private var loadPlayPending = false
+    // The loaded book is a silent load that failed (the launch restore, the re-load after a sync): it never reached
+    // the player, or the player errored with nothing asked for. A play then loads the book again, as a library tap
+    // does (playReloads), so its links are resolved now and a missing media server gets its sign-in prompt; resuming
+    // would only retry the stale load and show the generic error.
+    @Volatile private var silentLoadFailed = false
     // Global Speed Control (iOS `globalSpeedEnabled`, default OFF = each book keeps its own speed) is
     // read straight from DataStore by each load path (speedFor / resolveSpeed).
     private var speedPersistJob: Job? = null
@@ -605,7 +610,10 @@ object PlaybackManager {
                         // Silent loads (launch restore, post-fetch last-played re-arm) fail
                         // silently: an alert with no user action reads as a random error. A play
                         // asked for afterwards retries it, and that one alerts.
-                        if (!shouldAlertPlayerError(lastLoadUserInitiated, playRequested)) return
+                        if (!shouldAlertPlayerError(lastLoadUserInitiated, playRequested)) {
+                            silentLoadFailed = true
+                            return
+                        }
                         scope.launch {
                             val currentItem = _currentItem.value
                             if (currentItem != null) {
@@ -761,6 +769,14 @@ object PlaybackManager {
      */
     internal fun shouldAlertPlayerError(lastLoadUserInitiated: Boolean, playRequested: Boolean): Boolean =
         lastLoadUserInitiated || playRequested
+
+    /**
+     * Whether a play press loads the book again instead of resuming it: the book loaded is a silent load that failed
+     * ([silentLoadFailed]). Resuming would replay that load's stale links (a media server removed since, a cloud link
+     * for a book only a server holds) and show the generic error; loading it again resolves them now, as a library tap
+     * does, and shows the sign-in prompt for a server that isn't here. Pure — pinned by PlayerErrorAlertTest.
+     */
+    internal fun playReloads(silentLoadFailed: Boolean, hasItem: Boolean): Boolean = silentLoadFailed && hasItem
 
     /**
      * The speed a book loads at (iOS `SpeedService.getSpeed` + `LibraryService.getItemSpeed`): the
@@ -1130,6 +1146,7 @@ object PlaybackManager {
         isSyncRestore: Boolean = false,
     ) {
         lastLoadUserInitiated = autoplay
+        silentLoadFailed = false
         // Cleared again on every path where this load never reaches playback (storage/streaming
         // block, nothing playable, player error, an explicit pause), so a stalled load can't keep the
         // user's later play presses from re-arming the auto sleep timer.
@@ -1246,6 +1263,7 @@ object PlaybackManager {
                 playbackQueuedFlag = false
                 loadPlayPending = false
                 recomputeIsPlaying()
+                if (!autoplay) silentLoadFailed = true
 
                 // Alerts only for USER-INITIATED plays (autoplay=true). The post-fetch
                 // last-played re-arm and launch restore load with autoplay=false — an alert
@@ -1414,6 +1432,7 @@ object PlaybackManager {
         // Only a pick that resolved loads anything: after a failed one the session keeps the loaded book
         loadPlayPending = isLoad
         lastLoadUserInitiated = true
+        silentLoadFailed = false
 
         _currentItem.value = refreshedItem
         _currentPlayable.value = playable
@@ -1488,6 +1507,7 @@ object PlaybackManager {
 
                 // Silent: a book that fails to load here alerts only once the user plays it.
                 lastLoadUserInitiated = false
+                silentLoadFailed = false
                 mediaController.setMediaItems(mediaItems, local.mediaItemIndex, local.positionMs)
                 mediaController.prepare()
 
@@ -1516,6 +1536,7 @@ object PlaybackManager {
         updateProgress(context, itemToUpdate = _currentItem.value)
         player?.stop()
         player?.clearMediaItems()
+        silentLoadFailed = false
         _isPlaying.value = false
         playWhenReadyFlag = false
         playbackQueuedFlag = false
@@ -1564,6 +1585,12 @@ object PlaybackManager {
         val p = player ?: return
         if (isPlaying.value) return
         if (blockedByStorage()) return
+        val current = _currentItem.value
+        val context = appContext
+        if (playReloads(silentLoadFailed, hasItem = current != null) && current != null && context != null) {
+            playItem(context, current)
+            return
+        }
         if (p.playbackState == Player.STATE_IDLE) {
             p.prepare()
         } else if (p.playbackState == Player.STATE_ENDED) {
