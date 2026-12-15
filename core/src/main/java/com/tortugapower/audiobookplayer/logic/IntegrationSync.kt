@@ -464,8 +464,17 @@ class IntegrationSync(
         val listing = try {
             val response = api().getIntegrations()
             when {
-                response.isSuccessful ->
-                    Listing.Loaded(IntegrationPayloads.savedList(response.body()?.integrations.orEmpty()))
+                response.isSuccessful -> {
+                    // Only an explicit list is one: a body without it (a proxy, a changed API) is no answer, never "the
+                    // account has none", which would remove every server here
+                    val integrations = response.body()?.integrations
+                    if (integrations == null) {
+                        Log.w(TAG, "The saved media servers came back without their list")
+                        Listing.Failed
+                    } else {
+                        Listing.Loaded(IntegrationPayloads.savedList(integrations))
+                    }
+                }
                 response.code() == 404 -> Listing.Unavailable
                 else -> {
                     // A coded refusal is about the account (not_subscribed, tier_required), as on /v1/library: the queued

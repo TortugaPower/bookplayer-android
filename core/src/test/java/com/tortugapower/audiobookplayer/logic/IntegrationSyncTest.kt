@@ -435,6 +435,57 @@ class IntegrationSyncTest {
         assertEquals(1, servers.allServers.first().size)
     }
 
+    @Test fun `a 200 without the list is no answer, so it removes nothing`() = runBlocking {
+        val sync = sync()
+        save()
+        web.enqueue(json(200, listing))
+        sync.catchUp(force = true)
+
+        // A proxy's page, a changed API: never "the account has none"
+        web.enqueue(json(200, "{}"))
+        sync.catchUp(force = true)
+        web.enqueue(json(200, """{"data":[]}"""))
+        sync.catchUp(force = true)
+
+        assertEquals(1, servers.allServers.first().size)
+        assertEquals(listOf("jf-1"), sync.savedServers.first().map { it.hostId })
+    }
+
+    // Another read meanwhile lists the server as of its own, later request, which confirms it again then: kept
+    @Test fun `a save taken while a list is on its way keeps the server, whatever other read comes in between`() = runBlocking {
+        var clock = 1_000L
+        lateinit var sync: IntegrationSync
+        val server = save()
+        val hostId = ExternalServiceUtils.stableHostId(server)
+        var calls = 0
+        val racing = object : IntegrationsApi {
+            override suspend fun getIntegrations(): retrofit2.Response<com.tortugapower.audiobookplayer.network.IntegrationsResponse> {
+                calls++
+                if (calls == 1) {
+                    // While this list (requested at 1000, without the server) is on its way, the server's save is taken
+                    // at 1500 and another read, at 2000, lists it
+                    clock = 1_500L
+                    sync.onSavedToAccount(hostId)
+                    clock = 2_000L
+                    assertNull(sync.savedServerFor("elsewhere", ExternalServiceType.JELLYFIN))
+                    return retrofit2.Response.success(com.tortugapower.audiobookplayer.network.IntegrationsResponse(emptyList()))
+                }
+                return retrofit2.Response.success(
+                    com.tortugapower.audiobookplayer.network.IntegrationsResponse(
+                        listOf(com.google.gson.Gson().fromJson("""{"hostId":"jf-1","providerName":"jellyfin","url":"https://jf.example.com:8096","headers":{}}""", com.tortugapower.audiobookplayer.network.IntegrationDto::class.java))
+                    )
+                )
+            }
+            override suspend fun putIntegration(body: com.tortugapower.audiobookplayer.network.IntegrationBody) = error("unused")
+            override suspend fun deleteIntegration(body: com.tortugapower.audiobookplayer.network.DeleteIntegrationBody) = error("unused")
+        }
+        sync = IntegrationSync(servers, tasks, account = { account }, api = { racing }, awaitToken = {}, now = { clock })
+
+        sync.catchUp(force = true)
+
+        assertEquals("the save taken after the list was requested keeps it", 1, servers.allServers.first().size)
+    }
+
     @Test fun `another account's list never removes this account's servers`() = runBlocking {
         val sync = sync()
         save()
