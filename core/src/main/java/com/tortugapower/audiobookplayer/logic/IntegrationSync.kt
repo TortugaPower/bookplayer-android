@@ -466,6 +466,8 @@ class IntegrationSync(
         awaitToken()
         // The list is as of the request: a save the account takes while it's on its way may be missing from it
         val requestedAt = now()
+        // Every hostId the account listed, the entries this app can't use too: those are still the account's
+        var listedIds = emptySet<String>()
         val listing = try {
             val response = api().getIntegrations()
             when {
@@ -477,6 +479,7 @@ class IntegrationSync(
                         Log.w(TAG, "The saved media servers came back without their list")
                         Listing.Failed
                     } else {
+                        listedIds = integrations.mapNotNull { it.hostId?.takeIf(String::isNotBlank)?.lowercase() }.toSet()
                         Listing.Loaded(IntegrationPayloads.savedList(integrations))
                     }
                 }
@@ -496,9 +499,11 @@ class IntegrationSync(
         when (listing) {
             is Listing.Loaded -> {
                 // What was confirmed before stays so (a connection this list lacks was removed elsewhere: catchUp acts
-                // on it), and the listed ones are confirmed as of the request
+                // on it), and the listed ones are confirmed as of the request. Listed counts by the account's own
+                // hostIds, so an entry this app can't read (an address it rejects, say) never reads as removed
                 val before = cache.value?.takeIf { it.accountId == current.id }?.confirmed.orEmpty()
-                keep(Cache(current.id, listing.servers, requestedAt, before + listing.servers.associate { it.hostId.lowercase() to requestedAt }))
+                val listedNow = listing.servers.map { it.hostId.lowercase() } + listedIds
+                keep(Cache(current.id, listing.servers, requestedAt, before + listedNow.associateWith { requestedAt }))
             }
             // The API has nothing to offer this account any more; a failed read keeps what was read before
             Listing.Unavailable -> keep(null)

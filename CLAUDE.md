@@ -379,8 +379,9 @@ browserdrop/               # standalone library (no :core/:app deps), package co
     `IntegrationServerSync`), so another device reconnects a streamed book's server with only its password. The
     address, username and custom header **names** go up, never a header's value (often a proxy's credentials), the
     password or the token. Restoring a server with headers (`ConnectionFlowMode.Restore`) first asks for their values
-    with the password (`RestoreCredentialsScreen`, iOS `SavedServerSignInView`), then connects and signs in; a value
-    the account does keep (iOS "Sync value") is prefilled, not asked.
+    with the password (`RestoreCredentialsScreen`, iOS `SavedServerSignInView`), then connects and signs in. iOS sends
+    names only too (it dropped its "Sync value" opt-in), so a value an older iOS build put on the account is wiped by
+    the next save from either app.
     - A connection made or signed into again queues a `put_integration`; one removed queues a `delete_integration`
       (or the save of another account here on the same server). Both ride the preferences lane.
     - The account is the source of truth, as for library items. A catch-up (each root refresh, a sign-in, the app

@@ -478,6 +478,20 @@ class IntegrationSyncTest {
         assertEquals(listOf(SyncTaskFactory.JOB_PUT_INTEGRATION), queued().map { it.jobType })
     }
 
+    @Test fun `a server the account lists in a form this app can't read is kept`() = runBlocking {
+        val sync = sync()
+        save()
+        web.enqueue(json(200, listing))
+        sync.catchUp(force = true)
+        Thread.sleep(5)
+
+        // Saved again elsewhere with an address this app rejects: still the account's
+        web.enqueue(json(200, listing.replace("https://jf.example.com:8096", "https://user:pw@jf.example.com:8096?x=1")))
+        sync.catchUp(force = true)
+
+        assertEquals(1, servers.allServers.first().size)
+    }
+
     @Test fun `a 200 without the list is no answer, so it removes nothing`() = runBlocking {
         val sync = sync()
         save()
