@@ -232,6 +232,31 @@ class IntegrationSyncTest {
         assertTrue(sync.savedServers.first().isEmpty())
     }
 
+    @Test fun `a server removed here and added back while signed out is sent, not removed`() = runBlocking {
+        val sync = sync()
+        val server = save()
+        web.enqueue(json(200, listing))
+        sync.catchUp(force = true)
+
+        servers.deleteServer(server)
+        sync.onServerRemoved(server)
+        // Its DELETE ran
+        tasks.deleteAllTasks()
+
+        // Added back while signed out (no save queued), then the same account signs in again
+        account = null
+        sync.onAccountChanged(null)
+        save()
+        account = account(AccountTier.PRO)
+        sync.onAccountChanged(account!!.id)
+        Thread.sleep(5)
+        web.enqueue(json(200, """{"integrations":[]}"""))
+        sync.catchUp(force = true)
+
+        assertEquals(1, servers.allServers.first().size)
+        assertEquals(listOf(SyncTaskFactory.JOB_PUT_INTEGRATION), queued().map { it.jobType })
+    }
+
     @Test fun `a 500 is retried and leaves the servers here alone`() = runBlocking {
         val server = save()
         web.enqueue(json(500, """{"message":"Internal error"}"""))

@@ -328,7 +328,9 @@ class IntegrationSync(
             SyncTaskFactory.createPutIntegrationTask(syncTasks, hostId, remaining.id)
         } else {
             SyncTaskFactory.createDeleteIntegrationTask(syncTasks, hostId)
-            // Gone from the list read too, or the media-server list would offer it back at once as saved to the account
+            // Gone from the list read too, or the media-server list would offer it back at once as saved to the account. And
+            // no longer confirmed: the same server added back before a save reaches the account is new, to be sent, never
+            // a connection removed elsewhere
             ensureLoaded()
             cache.value?.let { current ->
                 keep(
@@ -336,7 +338,7 @@ class IntegrationSync(
                         current.accountId,
                         current.servers.filterNot { saved -> saved.hostId.equals(hostId, ignoreCase = true) },
                         current.fetchedAt,
-                        current.confirmed,
+                        current.confirmed - hostId.lowercase(),
                     )
                 )
             }
