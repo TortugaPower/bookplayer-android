@@ -77,6 +77,8 @@ class ConnectionFlowViewModelTest {
     private val revoked = mutableListOf<ExternalServerEntity>()
     /** The connections whose save on the BookPlayer API was queued (IntegrationSync.onServerSaved) */
     private val savedToApi = mutableListOf<ExternalServerEntity>()
+    /** The connections whose removal from the BookPlayer API was queued (IntegrationSync.onServerRemoved) */
+    private val removedFromApi = mutableListOf<ExternalServerEntity>()
 
     private object PlainCipher : TokenCipher {
         override fun encrypt(plaintext: String) = plaintext
@@ -184,6 +186,7 @@ class ConnectionFlowViewModelTest {
         ssoAvailableOnDevice = { ssoAvailable },
         revokeStaleToken = { revoked += it },
         onServerSaved = { savedToApi += it },
+        onServerRemoved = { removedFromApi += it },
     )
 
     /** A Jellyfin view model that has already probed a Quick-Connect-enabled server and landed on the method screen. */
@@ -392,6 +395,9 @@ class ConnectionFlowViewModelTest {
         assertEquals("lib-7", rows.single().selectedLibraryId)
         assertEquals(listOf("stale"), revoked.map { it.token })
         assertEquals(id, events.filterIsInstance<ConnectionFlowEvent.SignedIn>().single().server.id)
+        // The address is ABS's identity: the new host is saved to the account and the old one leaves it
+        assertEquals(listOf("https://moved.example.com:8443/abs"), savedToApi.map { it.url })
+        assertEquals(listOf("https://old.example.com:8443/abs"), removedFromApi.map { it.url })
     }
 
     // MARK: - Restore (a connection another device saved)

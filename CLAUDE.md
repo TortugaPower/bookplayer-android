@@ -383,7 +383,9 @@ browserdrop/               # standalone library (no :core/:app deps), package co
     names only too (it dropped its "Sync value" opt-in), so a value an older iOS build put on the account is wiped by
     the next save from either app.
     - A connection made or signed into again queues a `put_integration`; one removed queues a `delete_integration`
-      (or the save of another account here on the same server). Both ride the preferences lane.
+      (or the save of another account here on the same server). Both ride the preferences lane. Signing in again at a
+      new address that is the server's identity (ABS, a Jellyfin without an id) removes the old host too, on every
+      device, as iOS decided.
     - The account is the source of truth, as for library items. A catch-up (each root refresh, a sign-in, the app
       opening hourly, Media Servers opening) reads the list: a connection the account **confirmed** (listed it, or
       took its save: `PutIntegrationProcessor.onSaved`) and no longer lists was removed on another device, so it's

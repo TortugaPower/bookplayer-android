@@ -12,8 +12,10 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.google.gson.Gson
 import com.tortugapower.audiobookplayer.repository.KeystoreTokenCipher
 import com.tortugapower.audiobookplayer.repository.TokenCipher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import java.io.IOException
 
 /**
@@ -61,7 +63,10 @@ class DataStoreSavedIntegrationStore internal constructor(
 
     private val gson = Gson()
 
-    override suspend fun read(): SavedIntegrationStore.Stored? {
+    // The Keystore and the parse stay off the caller's thread, which can be the main one (a screen collecting the list)
+    override suspend fun read(): SavedIntegrationStore.Stored? = withContext(Dispatchers.IO) { readSealed() }
+
+    private suspend fun readSealed(): SavedIntegrationStore.Stored? {
         val sealed = dataStore.data
             .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
             .first()[KEY] ?: return null
@@ -76,7 +81,7 @@ class DataStoreSavedIntegrationStore internal constructor(
         }
     }
 
-    override suspend fun write(stored: SavedIntegrationStore.Stored?) {
+    override suspend fun write(stored: SavedIntegrationStore.Stored?): Unit = withContext(Dispatchers.IO) {
         try {
             dataStore.edit { prefs ->
                 if (stored == null) prefs.remove(KEY) else prefs[KEY] = cipher.encrypt(gson.toJson(stored))
@@ -87,6 +92,7 @@ class DataStoreSavedIntegrationStore internal constructor(
             // A full disk or a Keystore failure: the list stays in memory for this run and is read from the API next time
             Log.w(TAG, "Couldn't keep the media servers: ${e.javaClass.simpleName}")
         }
+        Unit
     }
 
     private companion object {
