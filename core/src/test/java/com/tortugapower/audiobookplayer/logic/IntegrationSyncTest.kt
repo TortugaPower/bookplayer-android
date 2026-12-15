@@ -435,6 +435,24 @@ class IntegrationSyncTest {
         assertEquals(1, servers.allServers.first().size)
     }
 
+    @Test fun `two accounts on one server send nothing while the account's copy is either of them`() = runBlocking {
+        val sync = sync()
+        save(username = "reader", userId = "u1")
+        save(username = "other", userId = "u2")
+        // The copy is the first account's
+        web.enqueue(json(200, listing))
+        sync.catchUp(force = true)
+        web.enqueue(json(200, listing))
+        sync.catchUp(force = true)
+
+        assertTrue(queued().isEmpty())
+
+        // A copy that's neither (changed elsewhere): one save for the hostId
+        web.enqueue(json(200, listing.replace("\"username\":\"reader\"", "\"username\":\"someone-else\"")))
+        sync.catchUp(force = true)
+        assertEquals(listOf(SyncTaskFactory.JOB_PUT_INTEGRATION), queued().map { it.jobType })
+    }
+
     @Test fun `a 200 without the list is no answer, so it removes nothing`() = runBlocking {
         val sync = sync()
         save()

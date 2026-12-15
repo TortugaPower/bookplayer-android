@@ -398,10 +398,13 @@ class IntegrationSync(
                 Log.w(TAG, "Couldn't end a removed server's session: ${e.javaClass.simpleName}")
             }
         }
-        local.filter { it !in removed && IntegrationPayloads.needsUpload(it, listed) }
-            // One save per hostId: two accounts on one server share it
-            .distinctBy { ExternalServiceUtils.stableHostId(it).lowercase() }
-            .forEach { onServerSaved(it) }
+        local.filter { it !in removed }
+            // One save per hostId: two accounts on one server share it, and the account's copy is up to date when it
+            // matches either of them (else each catch-up would send the other, flipping the copy back and forth)
+            .groupBy { ExternalServiceUtils.stableHostId(it).lowercase() }
+            .values
+            .filter { group -> group.all { IntegrationPayloads.needsUpload(it, listed) } }
+            .forEach { group -> onServerSaved(group.first()) }
     }
 
     /**
