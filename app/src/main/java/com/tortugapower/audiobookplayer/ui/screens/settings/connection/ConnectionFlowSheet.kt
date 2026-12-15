@@ -167,7 +167,16 @@ fun ConnectionFlowSheet(
             popExitTransition = { slideOutOfContainer(AnimatedContentTransitionScope.SlideDirection.Right, tween(300)) },
         ) {
             composable("address") {
-                if (state.isRestoreConnecting) {
+                if (state.isRestoreCredentials) {
+                    RestoreCredentialsScreen(
+                        state = state,
+                        onCancel = ::dismiss,
+                        onHeaderChanged = viewModel::onHeaderChanged,
+                        onUsernameChanged = viewModel::onUsernameChanged,
+                        onPasswordChanged = viewModel::onPasswordChanged,
+                        onSignIn = { keyboard?.hide(); viewModel.restoreSignIn() },
+                    )
+                } else if (state.isRestoreConnecting) {
                     RestoreConnectingScreen(state = state, onCancel = ::dismiss)
                 } else AddressScreen(
                     state = state,

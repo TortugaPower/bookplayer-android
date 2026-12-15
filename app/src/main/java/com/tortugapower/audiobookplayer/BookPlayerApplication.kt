@@ -54,7 +54,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.distinctUntilChanged
 import com.tortugapower.audiobookplayer.logic.StorageMonitor
 
@@ -197,6 +196,14 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
             servers = externalServerRepository,
             syncTasks = syncTaskRepository,
             account = { accountRepository.getAccount() },
+            store = com.tortugapower.audiobookplayer.logic.DataStoreSavedIntegrationStore(this),
+            // As a removal by hand does: the session this device held on it ends
+            revoke = { server ->
+                server.token?.let { token ->
+                    com.tortugapower.audiobookplayer.network.ExternalServiceFactory.getService(server.type)
+                        .revokeToken(server.url, token, server.customHeaders)
+                }
+            },
         )
 
         val librarySortStore = LibrarySortStore(DataStorePreferencesStore(this))
@@ -259,7 +266,10 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
         syncRuntime = SyncRuntime(
             this, appScope,
             buildEngine = { onFailure ->
-                PhoneSyncEngine.build(this, syncTaskRepository, accountRepository, externalServerRepository, firstSync, syncPauseReporter, onFailure)
+                PhoneSyncEngine.build(
+                    this, syncTaskRepository, accountRepository, externalServerRepository, firstSync, syncPauseReporter, onFailure,
+                    onIntegrationSaved = integrationSync::onSavedToAccount,
+                )
             },
             onFailed = { io.sentry.Sentry.captureException(it) },
         )
@@ -336,12 +346,12 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
             }
         })
         appScope.launch {
-            // The saved media servers read belong to the account: a sign-out or another account forgets them
+            // The saved media servers read belong to the account: another account's sign-in replaces them, a sign-out
+            // keeps them (as the library stays)
             accountRepository.getAccountFlow()
                 .map { it?.id }
                 .distinctUntilChanged()
-                .drop(1)
-                .collect { integrationSync.clear() }
+                .collect { integrationSync.onAccountChanged(it) }
         }
         appScope.launch {
             PreferencesPullTriggers.onSyncAccountChange(accountRepository.getAccountFlow())

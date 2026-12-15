@@ -713,6 +713,7 @@
     <string name="external_server_sign_in_message">This book streams from your %1$s server at %2$s, saved to your BookPlayer account. Sign in with your password to play it.</string>
     <string name="media_servers_saved_sign_in_again">Saved to your BookPlayer account. Sign in again with your password.</string>
     <string name="media_servers_restore_connecting">Connecting to %1$s…</string>
+    <string name="media_servers_restore_headers_footer">These header values weren\'t synced to your account. Enter them to reach this server.</string>
 
     <!-- Storage full (StorageMonitor): launch gate, banner, refused playback -->
     <string name="storage_full_title">Storage full</string>

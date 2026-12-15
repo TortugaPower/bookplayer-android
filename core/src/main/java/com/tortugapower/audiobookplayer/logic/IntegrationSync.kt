@@ -7,6 +7,7 @@ import com.tortugapower.audiobookplayer.database.entities.AccountEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
 import com.tortugapower.audiobookplayer.database.entities.SyncTaskEntity
+import com.tortugapower.audiobookplayer.database.entities.SyncTaskStatus
 import com.tortugapower.audiobookplayer.network.DeleteIntegrationBody
 import com.tortugapower.audiobookplayer.network.IntegrationBody
 import com.tortugapower.audiobookplayer.network.IntegrationDto
@@ -22,7 +23,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import retrofit2.Response
 
 /**
@@ -44,8 +48,10 @@ object IntegrationPayloads {
     fun providerName(type: ExternalServiceType): String = type.name.lowercase()
 
     /**
-     * PUT's body for [server]: its hostId (the one its external resources carry), address, account and custom headers.
-     * The port is part of the address, so it isn't sent apart. A blank username is an anonymous connection: none.
+     * PUT's body for [server]: its hostId (the one its external resources carry), address, account and its custom
+     * headers by name. A header's value never goes (they're often a proxy's credentials): the device that restores
+     * the server asks for it along with the password, as iOS does for a value not set to sync. The port is part of the
+     * address, so it isn't sent apart. A blank username is an anonymous connection: none.
      */
     fun bodyFor(server: ExternalServerEntity): IntegrationBody = IntegrationBody(
         hostId = ExternalServiceUtils.stableHostId(server),
@@ -53,7 +59,7 @@ object IntegrationPayloads {
         url = server.url,
         port = null,
         username = server.username?.takeIf { it.isNotBlank() },
-        headers = ExternalServiceUtils.sanitizeCustomHeaders(server.customHeaders).orEmpty(),
+        headers = ExternalServiceUtils.sanitizeCustomHeaders(server.customHeaders).orEmpty().mapValues { "" },
     )
 
     /**
@@ -67,7 +73,7 @@ object IntegrationPayloads {
         val parsed = dto.url?.let(ServerAddress::parse) ?: return null
         val url = (if (parsed.port == null && dto.port != null) parsed.withPort(dto.port) else parsed).url ?: return null
         return SavedIntegration(
-            hostId = hostId,
+            hostId = hostIdFor(type, hostId, url),
             type = type,
             url = url,
             username = dto.username?.takeIf { it.isNotBlank() },
@@ -75,16 +81,39 @@ object IntegrationPayloads {
         )
     }
 
-    /** The saved server an item's [hostId] points at, for its provider [type]. Ids compare as the resolver's do. */
-    fun matching(saved: List<SavedIntegration>, hostId: String, type: ExternalServiceType): SavedIntegration? =
-        saved.firstOrNull { it.type == type && it.hostId.equals(hostId, ignoreCase = true) }
+    /**
+     * The hostId a listed server is known by here: the one it was saved under, except an AudiobookShelf one that isn't
+     * an address. AudiobookShelf has no instance id, so its hostId is always its address key; an iOS connection saved
+     * before that was fixed still sends `serverSettings.id`, the constant "server-settings" on every server, which
+     * no item carries and which would put every such server under one id.
+     */
+    private fun hostIdFor(type: ExternalServiceType, hostId: String, url: String): String =
+        if (type == ExternalServiceType.AUDIOBOOKSHELF && !hostId.contains("://")) ExternalServiceUtils.canonicalServerKey(url) else hostId
+
+    /**
+     * The listed servers this app can connect, one per server: two entries for one server (an iOS legacy id next to
+     * the address key) are one here, the first kept.
+     */
+    fun savedList(dtos: List<IntegrationDto>): List<SavedIntegration> =
+        dtos.mapNotNull(::savedFrom).distinctBy { it.type to it.hostId.lowercase() }
+
+    /**
+     * The saved server an item's [hostId] points at, for its provider [type]: by its hostId (ids compare as the
+     * resolver's do), else by its address, as the resolver falls back to (a Jellyfin item imported before the
+     * server's id was known carries the address key, while the server was saved under its id).
+     */
+    fun matching(saved: List<SavedIntegration>, hostId: String, type: ExternalServiceType): SavedIntegration? {
+        val ofType = saved.filter { it.type == type }
+        return ofType.firstOrNull { it.hostId.equals(hostId, ignoreCase = true) }
+            ?: ofType.firstOrNull { ExternalServiceUtils.canonicalServerKey(it.url).equals(hostId, ignoreCase = true) }
+    }
 
     /**
      * Whether the API's copy of [server] is out of date, or missing: what a catch-up sends again. Compared on what
-     * PUT sends; the API returns the headers it was sent, decrypted.
+     * PUT sends; the API returns the headers it was sent. A copy holding a header's value (sent before values stopped
+     * going) is sent again, without it.
      */
     fun needsUpload(server: ExternalServerEntity, listed: List<SavedIntegration>): Boolean {
-        if (!hasReadableHeaders(server)) return false
         val body = bodyFor(server)
         val copy = listed.firstOrNull { it.type == server.type && it.hostId.equals(body.hostId, ignoreCase = true) }
             ?: return true
@@ -92,13 +121,6 @@ object IntegrationPayloads {
             copy.username != body.username ||
             copy.headers != body.headers
     }
-
-    /**
-     * Whether [server]'s stored header values could be read. One that reads as "" is one this device's key no longer
-     * opens: the database came back from a backup onto another phone, and Keystore keys never travel with it. Such a
-     * server is never sent, so the good copy another device saved isn't replaced by blanks.
-     */
-    fun hasReadableHeaders(server: ExternalServerEntity): Boolean = server.customHeaders.orEmpty().values.none { it.isEmpty() }
 
     /**
      * The saved servers not connected on this device, in the order of their addresses: what the media-server list
@@ -142,6 +164,8 @@ object IntegrationPayloads {
 /** Sends a saved connection's current details (`PUT /v1/user/integrations`); see [SyncTaskFactory.createPutIntegrationTask] */
 class PutIntegrationProcessor(
     private val servers: ExternalServerRepository,
+    /** The account took the save of this hostId: [IntegrationSync.onSavedToAccount] */
+    private val onSaved: suspend (hostId: String) -> Unit = {},
     private val api: () -> IntegrationsApi = { NetworkClient.integrationsApi },
 ) : TaskProcessor {
     override fun canHandle(jobType: String): Boolean = jobType == SyncTaskFactory.JOB_PUT_INTEGRATION
@@ -151,9 +175,11 @@ class PutIntegrationProcessor(
         val server = IntegrationTaskPayload.serverFor(servers, payload)
             // Removed since it was queued: its removal is queued too
             ?: return true
-        // Its headers can't be read here: the API's copy stays as it is
-        if (!IntegrationPayloads.hasReadableHeaders(server)) return true
-        return IntegrationPayloads.isDone(api().putIntegration(IntegrationPayloads.bodyFor(server)))
+        val body = IntegrationPayloads.bodyFor(server)
+        val response = api().putIntegration(body)
+        val done = IntegrationPayloads.isDone(response)
+        if (response.isSuccessful) onSaved(body.hostId)
+        return done
     }
 }
 
@@ -205,10 +231,12 @@ internal data class IntegrationTaskPayload(val hostId: String, val serverId: Lon
  *   Both go through the sync queue, so they survive being offline.
  * - [savedServerFor] finds the saved connection an item's hostId points at, for the connect form; [savedServers] is the
  *   last list read, for the media-server list to offer the ones not connected here.
- * - [catchUp] (a sign-in, an upgrade, the app opening) reads the list and sends what the API lacks: connections made
- *   before this existed, or while FREE, or whose saves a lapse wiped.
+ * - [catchUp] (a root refresh, a sign-in, an upgrade, the app opening) reads the list and syncs the connections here
+ *   with it, as a library listing does: the account is the source of truth. A connection the account confirmed (it
+ *   was listed, or its save was taken) and no longer lists was removed on another device, so it's removed here too.
+ *   One it never confirmed is sent: made before this existed, or while signed out or FREE, or whose save a lapse wiped.
  *
- * A failed read is never "nothing saved", and nothing here ever deletes a local connection.
+ * A failed read is never "nothing saved", and removes nothing.
  */
 class IntegrationSync(
     private val servers: ExternalServerRepository,
@@ -219,6 +247,10 @@ class IntegrationSync(
     private val now: () -> Long = System::currentTimeMillis,
     /** Waits between the attempts [savedServerFor] makes: someone is waiting, so it gives up after these */
     private val retryDelaysMs: List<Long> = listOf(1_000L, 3_000L),
+    /** Keeps the list read across launches and sign-outs */
+    private val store: SavedIntegrationStore = SavedIntegrationStore.None,
+    /** Ends the session of a connection removed here because another device removed it (as a removal by hand does) */
+    private val revoke: suspend (ExternalServerEntity) -> Unit = {},
 ) {
     /** What reading the saved connections gave */
     sealed interface Listing {
@@ -231,12 +263,50 @@ class IntegrationSync(
         data object Failed : Listing
     }
 
-    private class Cache(val accountId: String, val servers: List<SavedIntegration>, val fetchedAt: Long)
+    /**
+     * [confirmed]: the hostIds (lowercased) the account is known to hold, with when that was learned: listed by it, or
+     * a save it took. Only those are removed here when a listing lacks them.
+     */
+    private class Cache(
+        val accountId: String,
+        val servers: List<SavedIntegration>,
+        val fetchedAt: Long,
+        val confirmed: Map<String, Long> = emptyMap(),
+    )
 
     private val cache = MutableStateFlow<Cache?>(null)
+    private val loadLock = Mutex()
+    @Volatile private var loaded = false
 
-    /** The connections last read for the account (empty until one is, and after [clear]) */
-    val savedServers: Flow<List<SavedIntegration>> = cache.map { it?.servers.orEmpty() }
+    /**
+     * The connections last read for an account: kept after a sign-out, as the library is, and replaced when another
+     * account signs in ([onAccountChanged]). Empty until one is read.
+     */
+    val savedServers: Flow<List<SavedIntegration>> = flow {
+        ensureLoaded()
+        emitAll(cache.map { it?.servers.orEmpty() })
+    }
+
+    /** Reads what the store kept, once: a kept copy is never fresh, so the next catch-up reads the API */
+    private suspend fun ensureLoaded() {
+        if (loaded) return
+        loadLock.withLock {
+            if (loaded) return
+            val stored = store.read()
+            if (stored != null && cache.value == null) {
+                // Gson skips Kotlin's defaults: a copy kept before confirmations existed has none
+                cache.value = Cache(stored.accountId, stored.servers, fetchedAt = Long.MIN_VALUE, stored.confirmed.orEmpty())
+            }
+            loaded = true
+        }
+    }
+
+    /** Sets the list and keeps it in the store */
+    private suspend fun keep(value: Cache?) {
+        ensureLoaded()
+        cache.value = value
+        store.write(value?.let { SavedIntegrationStore.Stored(it.accountId, it.servers, it.confirmed) })
+    }
 
     /** Queue a save of [server]'s current details: it was connected, or signed into again */
     suspend fun onServerSaved(server: ExternalServerEntity) {
@@ -259,8 +329,16 @@ class IntegrationSync(
         } else {
             SyncTaskFactory.createDeleteIntegrationTask(syncTasks, hostId)
             // Gone from the list read too, or the media-server list would offer it back at once as saved to the account
-            cache.update { current ->
-                current?.let { Cache(it.accountId, it.servers.filterNot { saved -> saved.hostId.equals(hostId, ignoreCase = true) }, it.fetchedAt) }
+            ensureLoaded()
+            cache.value?.let { current ->
+                keep(
+                    Cache(
+                        current.accountId,
+                        current.servers.filterNot { saved -> saved.hostId.equals(hostId, ignoreCase = true) },
+                        current.fetchedAt,
+                        current.confirmed,
+                    )
+                )
             }
         }
     }
@@ -269,11 +347,13 @@ class IntegrationSync(
      * The saved connection that serves items with [hostId], or null when the API has none (or can't say): the caller
      * then offers the full connect form. Read from the list fetched at sign-in when it has it; a miss reads it again,
      * since another device may have saved it since. A failed read is tried again a couple of times first. Someone is
-     * waiting on the answer, so it gives up after [timeoutMs] (a slow network): null, the full connect form.
+     * waiting on the answer, so it gives up after [timeoutMs] (a slow network): null, the full connect form. Signed out,
+     * the list kept from the last account still answers.
      */
     suspend fun savedServerFor(hostId: String, type: ExternalServiceType, timeoutMs: Long = LOOKUP_TIMEOUT_MS): SavedIntegration? {
-        (cached(maxAgeMs = Long.MAX_VALUE) as? Listing.Loaded)
-            ?.let { IntegrationPayloads.matching(it.servers, hostId, type) }
+        ensureLoaded()
+        cache.value?.servers
+            ?.let { IntegrationPayloads.matching(it, hostId, type) }
             ?.let { return it }
         return withTimeoutOrNull(timeoutMs) { readSavedServer(hostId, type) }
     }
@@ -300,34 +380,92 @@ class IntegrationSync(
     suspend fun catchUp(force: Boolean = false, maxAgeMs: Long = CATCH_UP_INTERVAL_MS) {
         val listing = if (force) fetch() else cached(maxAgeMs) ?: fetch()
         val listed = (listing as? Listing.Loaded)?.servers ?: return
-        servers.allServers.first()
-            .filter { IntegrationPayloads.needsUpload(it, listed) }
+        val readAt = cache.value?.fetchedAt ?: return
+        val local = servers.allServers.first()
+        val removed = removedElsewhere(local, listed, readAt)
+        if (removed.isNotEmpty()) {
+            val gone = removed.map { ExternalServiceUtils.stableHostId(it).lowercase() }.toSet()
+            cache.value?.let { keep(Cache(it.accountId, it.servers, it.fetchedAt, it.confirmed - gone)) }
+        }
+        removed.forEach { server ->
+            // Not queued for removal: the account doesn't have it any more
+            servers.deleteServer(server)
+            try {
+                revoke(server)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Couldn't end a removed server's session: ${e.javaClass.simpleName}")
+            }
+        }
+        local.filter { it !in removed && IntegrationPayloads.needsUpload(it, listed) }
             // One save per hostId: two accounts on one server share it
             .distinctBy { ExternalServiceUtils.stableHostId(it).lowercase() }
             .forEach { onServerSaved(it) }
     }
 
-    /** Forgets the list read for the account: a sign-out or another account, so the next one's is read afresh */
-    fun clear() {
-        cache.value = null
+    /**
+     * The connections here that another device removed: the account confirmed them before the list was requested at
+     * [readAt] (a save it took since may be missing from it), the list lacks them, and nothing about them waits in the queue (a
+     * connection made again here, or a removal on its way).
+     */
+    private suspend fun removedElsewhere(local: List<ExternalServerEntity>, listed: List<SavedIntegration>, readAt: Long): List<ExternalServerEntity> {
+        val confirmed = cache.value?.confirmed.orEmpty()
+        val queued = SyncTaskStatus.entries.flatMap { syncTasks.getTasksByStatus(it) }
+            .filter { it.jobType == SyncTaskFactory.JOB_PUT_INTEGRATION || it.jobType == SyncTaskFactory.JOB_DELETE_INTEGRATION }
+            .map { it.taskID.lowercase() }
+            .toSet()
+        return local.filter { server ->
+            val hostId = ExternalServiceUtils.stableHostId(server).lowercase()
+            val confirmedAt = confirmed[hostId] ?: return@filter false
+            confirmedAt < readAt &&
+                hostId !in queued &&
+                listed.none { it.type == server.type && it.hostId.equals(hostId, ignoreCase = true) }
+        }
+    }
+
+    /** The account took a save of [hostId] (the PUT succeeded): it's the account's from now on */
+    suspend fun onSavedToAccount(hostId: String) {
+        val accountId = account()?.id ?: return
+        ensureLoaded()
+        val current = cache.value?.takeIf { it.accountId == accountId }
+        val confirmed = current?.confirmed.orEmpty() + (hostId.lowercase() to now())
+        keep(Cache(accountId, current?.servers.orEmpty(), current?.fetchedAt ?: Long.MIN_VALUE, confirmed))
+    }
+
+    /**
+     * The signed-in account is now [accountId]. Another account than the one the list was read for forgets it, so the
+     * next one's is read afresh; a sign-out (null) keeps it, as the library stays.
+     */
+    suspend fun onAccountChanged(accountId: String?) {
+        if (accountId == null) return
+        ensureLoaded()
+        val current = cache.value ?: return
+        if (current.accountId != accountId) keep(null)
     }
 
     /** The list read for this account within [maxAgeMs], or null */
     private suspend fun cached(maxAgeMs: Long): Listing? {
         val accountId = account()?.id ?: return null
-        return cache.value?.takeIf { it.accountId == accountId && now() - it.fetchedAt <= maxAgeMs }?.let { Listing.Loaded(it.servers) }
+        ensureLoaded()
+        return cache.value
+            ?.takeIf { it.accountId == accountId && it.fetchedAt != Long.MIN_VALUE && now() - it.fetchedAt <= maxAgeMs }
+            ?.let { Listing.Loaded(it.servers) }
     }
 
     /** Reads the list from the API, keeping it for this account when it loads */
     private suspend fun fetch(): Listing {
         val current = account()
-        if (current == null || !canSync(current)) return Listing.Unavailable.also { clear() }
+        // Signed out, or no cloud sync now: nothing to read, and what was kept stays, as the library does
+        if (current == null || !canSync(current)) return Listing.Unavailable
         awaitToken()
+        // The list is as of the request: a save the account takes while it's on its way may be missing from it
+        val requestedAt = now()
         val listing = try {
             val response = api().getIntegrations()
             when {
                 response.isSuccessful ->
-                    Listing.Loaded(response.body()?.integrations.orEmpty().mapNotNull(IntegrationPayloads::savedFrom))
+                    Listing.Loaded(IntegrationPayloads.savedList(response.body()?.integrations.orEmpty()))
                 response.code() == 404 -> Listing.Unavailable
                 else -> {
                     // A coded refusal is about the account (not_subscribed, tier_required), as on /v1/library: the queued
@@ -342,9 +480,14 @@ class IntegrationSync(
             Listing.Failed
         }
         when (listing) {
-            is Listing.Loaded -> cache.value = Cache(current.id, listing.servers, now())
-            // Nothing to offer this account any more; a failed read keeps what was read before
-            Listing.Unavailable -> clear()
+            is Listing.Loaded -> {
+                // What was confirmed before stays so (a connection this list lacks was removed elsewhere: catchUp acts
+                // on it), and the listed ones are confirmed as of the request
+                val before = cache.value?.takeIf { it.accountId == current.id }?.confirmed.orEmpty()
+                keep(Cache(current.id, listing.servers, requestedAt, before + listing.servers.associate { it.hostId.lowercase() to requestedAt }))
+            }
+            // The API has nothing to offer this account any more; a failed read keeps what was read before
+            Listing.Unavailable -> keep(null)
             Listing.Failed -> Unit
         }
         return listing
