@@ -115,14 +115,19 @@ class ConnectionFlowViewModelTest {
 
         val probeCalls = mutableListOf<String>()
 
+        val probeHeaders = mutableListOf<Map<String, String>?>()
+        val connectHeaders = mutableListOf<Map<String, String>?>()
+
         override suspend fun probe(url: String, headers: Map<String, String>?): ProbeResult {
             probeCalls += url
+            probeHeaders += headers
             probeGate?.await()
             return probeResult
         }
 
         override suspend fun connect(url: String, username: String?, password: String?, headers: Map<String, String>?): ConnectionResult {
             connectCalls += Triple(url, username, password)
+            connectHeaders += headers
             return connectResult
         }
 
@@ -470,6 +475,89 @@ class ConnectionFlowViewModelTest {
         assertFalse(vm.uiState.value.isRestoreConnecting)
         assertEquals(CoreR.string.media_servers_error_unexpected_response_with_code, errorResId(vm))
         assertEquals("jf.example.com", vm.uiState.value.hostText)
+    }
+
+    // The account keeps header names only: their values are asked for with the password, before connecting
+
+    private val savedWithHeader = SavedIntegration(
+        "jf-1", ExternalServiceType.JELLYFIN, "https://jf.example.com:8096", "reader",
+        mapOf("CF-Access-Client-Id" to "", "X-Synced" to "kept"),
+    )
+
+    private fun ConnectionFlowViewModel.fillHeader(name: String, value: String) {
+        val row = uiState.value.headers.single { it.key == name }
+        onHeaderChanged(row.id, row.key, value)
+    }
+
+    @Test fun `a restore with headers asks for their values before connecting`() = runTest(dispatcher) {
+        val vm = viewModel(type = ExternalServiceType.JELLYFIN, mode = ConnectionFlowMode.Restore(savedWithHeader))
+
+        val state = vm.uiState.value
+        assertTrue(state.isRestoreCredentials)
+        assertFalse("it can't reach the server without them", state.isRestoreConnecting)
+        // A value the account kept (an iOS one set to sync) isn't asked for
+        assertEquals(setOf("CF-Access-Client-Id"), state.headersToAsk)
+        assertFalse(state.canRestoreSignIn)
+        vm.startRestore()
+        advanceUntilIdle()
+        assertTrue(service.probeCalls.isEmpty())
+
+        vm.fillHeader("CF-Access-Client-Id", "id-1")
+        assertTrue("the password isn't required", vm.uiState.value.canRestoreSignIn)
+    }
+
+    @Test fun `the header values and the password connect and sign in at once`() = runTest(dispatcher) {
+        service.probeResult = ProbeResult.Found(FakeService.pending(url = "https://jf.example.com:8096"))
+        val vm = viewModel(type = ExternalServiceType.JELLYFIN, mode = ConnectionFlowMode.Restore(savedWithHeader))
+        val events = eventsOf(vm)
+
+        vm.fillHeader("CF-Access-Client-Id", "id-1")
+        vm.onPasswordChanged("pw")
+        vm.restoreSignIn()
+        advanceUntilIdle()
+
+        val headers = mapOf("CF-Access-Client-Id" to "id-1", "X-Synced" to "kept")
+        assertEquals(listOf<Map<String, String>?>(headers), service.probeHeaders)
+        assertEquals(Triple("https://jf.example.com:8096", "reader", "pw"), service.connectCalls.single())
+        assertEquals(listOf<Map<String, String>?>(headers), service.connectHeaders)
+        assertEquals(headers, repository.allServers.first().single().customHeaders)
+        assertEquals(1, events.filterIsInstance<ConnectionFlowEvent.SignedIn>().size)
+    }
+
+    @Test fun `without a password, the header values connect and the flow goes on from the server's step`() = runTest(dispatcher) {
+        service.probeResult = ProbeResult.Found(FakeService.pending(url = "https://jf.example.com:8096"))
+        val vm = viewModel(type = ExternalServiceType.JELLYFIN, mode = ConnectionFlowMode.Restore(savedWithHeader))
+        val events = eventsOf(vm)
+
+        vm.fillHeader("CF-Access-Client-Id", "id-1")
+        vm.restoreSignIn()
+        advanceUntilIdle()
+
+        assertEquals(listOf<ConnectionFlowEvent>(ConnectionFlowEvent.NavigateTo(ConnectionFlowStep.PASSWORD)), events)
+        assertFalse(vm.uiState.value.isRestoreCredentials)
+        assertTrue(service.connectCalls.isEmpty())
+    }
+
+    @Test fun `a wrong password stays on the header values screen, and an unreachable server shows the address form`() = runTest(dispatcher) {
+        service.probeResult = ProbeResult.Found(FakeService.pending(url = "https://jf.example.com:8096"))
+        service.connectResult = ConnectionResult.Failure("Invalid username or password")
+        val vm = viewModel(type = ExternalServiceType.JELLYFIN, mode = ConnectionFlowMode.Restore(savedWithHeader))
+        vm.fillHeader("CF-Access-Client-Id", "id-1")
+        vm.onPasswordChanged("wrong")
+        vm.restoreSignIn()
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.isRestoreCredentials)
+        assertNotNull(vm.uiState.value.error)
+        assertTrue(repository.allServers.first().isEmpty())
+
+        vm.clearError()
+        service.probeResult = ProbeResult.Failure(ConnectionError.UnexpectedResponse(404))
+        vm.restoreSignIn()
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isRestoreCredentials)
+        assertEquals(CoreR.string.media_servers_error_unexpected_response_with_code, errorResId(vm))
     }
 
     @Test fun `only a restore connects by itself`() = runTest(dispatcher) {

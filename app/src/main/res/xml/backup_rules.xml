@@ -8,4 +8,6 @@
 <full-backup-content>
     <!-- The library sync's state (SyncStateStore): a restored install must sync like a fresh one -->
     <exclude domain="file" path="datastore/sync_state.preferences_pb"/>
+    <!-- The media servers kept from the account (SavedIntegrationStore): sealed with a Keystore key backups lack -->
+    <exclude domain="file" path="datastore/saved_integrations.preferences_pb"/>
 </full-backup-content>

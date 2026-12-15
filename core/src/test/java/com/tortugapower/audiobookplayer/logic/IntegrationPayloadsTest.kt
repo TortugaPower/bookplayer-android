@@ -32,17 +32,19 @@ class IntegrationPayloadsTest {
 
     private fun putJson(server: ExternalServerEntity) = JsonParser.parseString(gson.toJson(IntegrationPayloads.bodyFor(server))).asJsonObject
 
-    @Test fun `a PUT carries every field, and never the token`() {
+    @Test fun `a PUT carries every field but header values, and never the token`() {
         val json = putJson(server())
 
         assertEquals(
             JsonParser.parseString(
                 """{"hostId":"82f33a82610b4869879615f9c6cb1ece","providerName":"jellyfin",
-                   "url":"https://jf.example.com:8096","username":"reader","headers":{"X-Api-Key":"k1"}}"""
+                   "url":"https://jf.example.com:8096","username":"reader","headers":{"X-Api-Key":""}}"""
             ),
             json,
         )
         assertFalse(gson.toJson(IntegrationPayloads.bodyFor(server())).contains("secret-token"))
+        // A header's value is often a proxy's credentials: the restoring device asks for it
+        assertFalse(gson.toJson(IntegrationPayloads.bodyFor(server())).contains("k1"))
     }
 
     @Test fun `a PUT leaves out a null port and username, and sends empty headers as an object`() {
@@ -60,7 +62,7 @@ class IntegrationPayloadsTest {
         val body = IntegrationPayloads.bodyFor(server(username = " ", headers = mapOf("Authorization" to "x", "CF-Access-Client-Id" to "id")))
 
         assertNull(body.username)
-        assertEquals(mapOf("CF-Access-Client-Id" to "id"), body.headers)
+        assertEquals(mapOf("CF-Access-Client-Id" to ""), body.headers)
     }
 
     @Test fun `the hostId is the one the server's items carry`() {
@@ -119,6 +121,36 @@ class IntegrationPayloadsTest {
         assertNull(IntegrationPayloads.matching(saved, "other", ExternalServiceType.JELLYFIN))
     }
 
+    @Test fun `an AudiobookShelf entry saved under iOS's legacy id is its address, and one server is listed once`() {
+        // An iOS connection saved before ABS servers were identified by address sends serverSettings.id, the constant
+        // "server-settings", and its stored URL with a trailing slash
+        val response = gson.fromJson(
+            """{"integrations":[
+                {"hostId":"https://abs.example.com:8443","providerName":"audiobookshelf","url":"https://abs.example.com:8443","headers":{}},
+                {"hostId":"server-settings","providerName":"audiobookshelf","url":"https://abs.example.com:8443/","headers":{}},
+                {"hostId":"server-settings","providerName":"audiobookshelf","url":"https://other.example.com/","headers":{}}
+            ]}""",
+            IntegrationsResponse::class.java,
+        )
+
+        val saved = IntegrationPayloads.savedList(response.integrations!!)
+
+        assertEquals(listOf("https://abs.example.com:8443", "https://other.example.com"), saved.map { it.hostId })
+        // Restoring it never stores the legacy id, which every new import would stamp on its items
+        assertNull(IntegrationPayloads.stableIdForRestore(saved[1].hostId, null, saved[1].url))
+    }
+
+    @Test fun `a Jellyfin item imported before its server's id was known finds the server saved under the id`() {
+        val saved = listOf(SavedIntegration("de62232491f04dd8b7df28e951f4e825", ExternalServiceType.JELLYFIN, "http://192.168.100.157:8096", null, emptyMap()))
+
+        assertEquals(
+            "de62232491f04dd8b7df28e951f4e825",
+            IntegrationPayloads.matching(saved, "http://192.168.100.157:8096", ExternalServiceType.JELLYFIN)?.hostId,
+        )
+        // A legacy row id ("1") is no server's
+        assertNull(IntegrationPayloads.matching(saved, "1", ExternalServiceType.JELLYFIN))
+    }
+
     @Test fun `a restored connection keeps the hostId its items carry`() {
         // Jellyfin reported its id: kept, whatever the restored one (another id would be another server)
         assertEquals("srv-1", IntegrationPayloads.stableIdForRestore("srv-1", "srv-1", "https://jf.example.com"))
@@ -136,10 +168,12 @@ class IntegrationPayloadsTest {
     @Test fun `a catch-up sends a server the API lacks or has out of date`() {
         val local = server()
         val upToDate = SavedIntegration(
-            "82f33a82610b4869879615f9c6cb1ece", ExternalServiceType.JELLYFIN, "https://jf.example.com:8096/", "reader", mapOf("X-Api-Key" to "k1"),
+            "82f33a82610b4869879615f9c6cb1ece", ExternalServiceType.JELLYFIN, "https://jf.example.com:8096/", "reader", mapOf("X-Api-Key" to ""),
         )
 
         assertFalse(IntegrationPayloads.needsUpload(local, listOf(upToDate)))
+        // A copy still holding the value (sent before values stopped going) is replaced by one without it
+        assertTrue(IntegrationPayloads.needsUpload(local, listOf(upToDate.copy(headers = mapOf("X-Api-Key" to "k1")))))
         assertTrue(IntegrationPayloads.needsUpload(local, emptyList()))
         assertTrue(IntegrationPayloads.needsUpload(local, listOf(upToDate.copy(username = "other"))))
         assertTrue(IntegrationPayloads.needsUpload(local, listOf(upToDate.copy(headers = emptyMap()))))
@@ -160,16 +194,5 @@ class IntegrationPayloadsTest {
             IntegrationPayloads.notConnectedHere(listOf(sameId, sameAddress, otherProvider, elsewhere, first), listOf(server())),
         )
         assertEquals(listOf(first, elsewhere), IntegrationPayloads.notConnectedHere(listOf(elsewhere, first), emptyList()))
-    }
-
-    @Test fun `a server whose header values can't be read here is never sent over the API's copy`() {
-        // A backup restored onto another phone: the Keystore key didn't travel, so the values read as ""
-        val restored = server(headers = mapOf("CF-Access-Client-Id" to ""))
-        val listed = listOf(SavedIntegration("82f33a82610b4869879615f9c6cb1ece", ExternalServiceType.JELLYFIN, "https://jf.example.com:8096", "reader", mapOf("CF-Access-Client-Id" to "abc")))
-
-        assertFalse(IntegrationPayloads.hasReadableHeaders(restored))
-        assertFalse(IntegrationPayloads.needsUpload(restored, listed))
-        assertFalse(IntegrationPayloads.needsUpload(restored, emptyList()))
-        assertTrue(IntegrationPayloads.hasReadableHeaders(server(headers = null)))
     }
 }

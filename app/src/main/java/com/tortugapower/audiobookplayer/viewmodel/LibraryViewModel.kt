@@ -33,7 +33,9 @@ class LibraryViewModel(
     private val syncTaskRepository: com.tortugapower.audiobookplayer.repository.SyncTaskRepository,
     private val firstSync: com.tortugapower.audiobookplayer.logic.FirstSyncGate,
     // Injectable so unit tests can run the row-state derivation on the test dispatcher.
-    private val ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
+    // A root refresh syncs the media servers too (iOS): IntegrationSync.catchUp
+    private val onRootRefresh: suspend () -> Unit = {},
 ) : AndroidViewModel(application) {
     private val appContext: Context get() = getApplication<Application>()
 
@@ -144,6 +146,18 @@ class LibraryViewModel(
         }
         if (SyncTaskFactory.createFetchContentsTask(syncTaskRepository, path, canDelete = true)) {
             SyncStatusManager.markPathAsFetched(pathKey)
+            if (path == null) {
+                // Off the listing's way: the account's servers are read on their own
+                viewModelScope.launch(ioDispatcher) {
+                    try {
+                        onRootRefresh()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        android.util.Log.w("LibraryViewModel", "Couldn't sync the media servers: ${e.javaClass.simpleName}")
+                    }
+                }
+            }
         }
         // After a root refresh (iOS): a missing-items pass that's due runs once the sync lane is empty
         if (path == null) firstSync.schedulePassIfNeeded()
