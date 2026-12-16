@@ -11,6 +11,7 @@ import com.tortugapower.audiobookplayer.network.ExternalServiceFactory
 import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The saved media servers for the Media Servers list. Adding and re-authenticating servers lives in
@@ -69,22 +71,24 @@ class ExternalServerViewModel(
 
     fun deleteServer(server: ExternalServerEntity) {
         viewModelScope.launch {
-            repository.deleteServer(server)
-            // Best-effort: revoke the deleted server's session so the token isn't left usable.
-            server.token?.let { token ->
-                launch {
-                    ExternalServiceFactory.getService(server.type)
-                        .revokeToken(server.url, token, server.customHeaders)
+            // The delete and its queued removal finish together even if Media Servers closes meanwhile: a delete
+            // without its removal would leave the server on the account, and a catch-up would offer it back
+            withContext(NonCancellable) {
+                repository.deleteServer(server)
+                // After the local delete, which decides whether another connection here still has its hostId. A
+                // failure to queue it (a full disk) leaves the API's copy, which the next catch-up doesn't touch:
+                // never a crash.
+                try {
+                    onServerRemoved(server)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("ExternalServerViewModel", "Couldn't queue the server's removal: ${e.javaClass.simpleName}")
                 }
             }
-            // After the local delete, which decides whether another connection here still has its hostId. A failure to
-            // queue it (a full disk) leaves the API's copy, which the next catch-up doesn't touch: never a crash.
-            try {
-                onServerRemoved(server)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                android.util.Log.w("ExternalServerViewModel", "Couldn't queue the server's removal: ${e.javaClass.simpleName}")
+            // Best-effort: revoke the deleted server's session so the token isn't left usable.
+            server.token?.let { token ->
+                ExternalServiceFactory.getService(server.type).revokeToken(server.url, token, server.customHeaders)
             }
         }
     }

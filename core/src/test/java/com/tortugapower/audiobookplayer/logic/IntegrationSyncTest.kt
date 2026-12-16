@@ -415,12 +415,18 @@ class IntegrationSyncTest {
     }
 
     @Test fun `a save the account took while the list was on its way is kept`() = runBlocking {
-        var clock = 1_000L
-        val sync = IntegrationSync(servers, tasks, account = { account }, api = { api }, awaitToken = {}, now = { clock })
+        lateinit var sync: IntegrationSync
         val server = save()
-        // The list requested at 1000, the save taken at 1000 too, before the answer came: the list may lack it
-        sync.onSavedToAccount(ExternalServiceUtils.stableHostId(server))
-        web.enqueue(json(200, emptyListing))
+        val inFlight = object : IntegrationsApi {
+            override suspend fun getIntegrations(): retrofit2.Response<com.tortugapower.audiobookplayer.network.IntegrationsResponse> {
+                // The save is taken in the same millisecond, before the answer came: the list may lack it
+                sync.onSavedToAccount(ExternalServiceUtils.stableHostId(server))
+                return retrofit2.Response.success(com.tortugapower.audiobookplayer.network.IntegrationsResponse(emptyList()))
+            }
+            override suspend fun putIntegration(body: com.tortugapower.audiobookplayer.network.IntegrationBody) = api.putIntegration(body)
+            override suspend fun deleteIntegration(body: com.tortugapower.audiobookplayer.network.DeleteIntegrationBody) = api.deleteIntegration(body)
+        }
+        sync = IntegrationSync(servers, tasks, account = { account }, api = { inFlight }, awaitToken = {}, now = { 1_000L })
         sync.catchUp(force = true)
 
         assertEquals(1, servers.allServers.first().size)
@@ -564,6 +570,50 @@ class IntegrationSyncTest {
         sync.catchUp(force = true)
 
         assertEquals("the save taken after the list was requested keeps it", 1, servers.allServers.first().size)
+    }
+
+    @Test fun `a save taken after a list's request is never stamped before it, even when the clock steps back`() = runBlocking {
+        var clock = 2_000L
+        lateinit var sync: IntegrationSync
+        val server = save()
+        val hostId = ExternalServiceUtils.stableHostId(server)
+        val api = object : IntegrationsApi {
+            override suspend fun getIntegrations(): retrofit2.Response<com.tortugapower.audiobookplayer.network.IntegrationsResponse> {
+                // While this list (requested at 2000, without the server) is on its way, the clock steps back an hour
+                // and the server's save is taken
+                clock = 2_000L - 3_600_000L
+                sync.onSavedToAccount(hostId)
+                return retrofit2.Response.success(com.tortugapower.audiobookplayer.network.IntegrationsResponse(emptyList()))
+            }
+            override suspend fun putIntegration(body: com.tortugapower.audiobookplayer.network.IntegrationBody) = error("unused")
+            override suspend fun deleteIntegration(body: com.tortugapower.audiobookplayer.network.DeleteIntegrationBody) = error("unused")
+        }
+        sync = IntegrationSync(servers, tasks, account = { account }, api = { api }, awaitToken = {}, now = { clock })
+
+        sync.catchUp(force = true)
+
+        assertEquals(1, servers.allServers.first().size)
+    }
+
+    @Test fun `a save the account refused isn't sent again by a catch-up until it changes`() = runBlocking {
+        val sync = sync()
+        val server = save()
+        web.enqueue(json(422, """{"message":"Bad","error":"invalid_request"}"""))
+        val refused = runCatching {
+            PutIntegrationProcessor(servers, onRejected = sync::onRejectedByAccount) { api }
+                .process(task(SyncTaskFactory.JOB_PUT_INTEGRATION, """{"hostId":"jf-1","serverId":${server.id}}"""))
+        }.exceptionOrNull()
+        assertTrue(refused is CodedFailureException)
+
+        web.enqueue(json(200, """{"integrations":[]}"""))
+        sync.catchUp(force = true)
+        assertTrue("the same body would be refused again", queued().isEmpty())
+
+        // Changed here (signed into again under another name): sent
+        servers.updateServer(server.copy(username = "renamed"))
+        web.enqueue(json(200, """{"integrations":[]}"""))
+        sync.catchUp(force = true)
+        assertEquals(listOf(SyncTaskFactory.JOB_PUT_INTEGRATION), queued().map { it.jobType })
     }
 
     @Test fun `another account's list never removes this account's servers`() = runBlocking {

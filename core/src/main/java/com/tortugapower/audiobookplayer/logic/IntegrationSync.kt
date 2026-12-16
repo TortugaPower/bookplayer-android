@@ -157,6 +157,9 @@ object IntegrationPayloads {
      * such route yet (nothing is synced, and the app works on locally). A coded failure (`invalid_request`,
      * `not_subscribed`, `tier_required`) is thrown for the engine's policy. Anything else, a 500 included, retries.
      */
+    /** What a save sends, as one string: a refused save is sent again only once this changes */
+    fun fingerprint(body: IntegrationBody): String = Gson().toJson(body)
+
     fun isDone(response: Response<*>): Boolean {
         response.throwIfCoded()
         return response.isSuccessful || response.code() == 404
@@ -168,6 +171,8 @@ class PutIntegrationProcessor(
     private val servers: ExternalServerRepository,
     /** The account took the save of this hostId: [IntegrationSync.onSavedToAccount] */
     private val onSaved: suspend (hostId: String) -> Unit = {},
+    /** The account refused this save as sent (`invalid_request`): [IntegrationSync.onRejectedByAccount] */
+    private val onRejected: suspend (hostId: String, fingerprint: String) -> Unit = { _, _ -> },
     private val api: () -> IntegrationsApi = { NetworkClient.integrationsApi },
 ) : TaskProcessor {
     override fun canHandle(jobType: String): Boolean = jobType == SyncTaskFactory.JOB_PUT_INTEGRATION
@@ -179,9 +184,19 @@ class PutIntegrationProcessor(
             ?: return true
         val body = IntegrationPayloads.bodyFor(server)
         val response = api().putIntegration(body)
-        val done = IntegrationPayloads.isDone(response)
+        val done = try {
+            IntegrationPayloads.isDone(response)
+        } catch (e: CodedFailureException) {
+            // Dropped by the engine's policy; remembered so a catch-up doesn't send the same body again
+            if (e.failure.code == INVALID_REQUEST) onRejected(body.hostId, IntegrationPayloads.fingerprint(body))
+            throw e
+        }
         if (response.isSuccessful) onSaved(body.hostId)
         return done
+    }
+
+    private companion object {
+        const val INVALID_REQUEST = "invalid_request"
     }
 }
 
@@ -269,12 +284,31 @@ class IntegrationSync(
      * [confirmed]: the hostIds (lowercased) the account is known to hold, with when that was learned: listed by it, or
      * a save it took. Only those are removed here when a listing lacks them.
      */
-    private class Cache(
+    private data class Cache(
         val accountId: String,
         val servers: List<SavedIntegration>,
         val fetchedAt: Long,
         val confirmed: Map<String, Long> = emptyMap(),
+        /** hostId → the [IntegrationPayloads.fingerprint] of a save the API refused (422): not sent again unchanged */
+        val rejected: Map<String, String> = emptyMap(),
     )
+
+    /** The last time stamp handed out: stamps never go back, whatever the wall clock does (an NTP step, a user change) */
+    private var lastStamp = Long.MIN_VALUE
+    private val stampLock = Any()
+
+    /**
+     * A time for ordering confirmations against list requests: the wall clock, but always after the last one, so a
+     * save taken after a request is never stamped before it.
+     */
+    private fun stamp(): Long = synchronized(stampLock) {
+        maxOf(now(), lastStamp + 1).also { lastStamp = it }
+    }
+
+    private fun noteStamps(value: Cache?) {
+        val latest = value?.let { (it.confirmed.values + it.fetchedAt).maxOrNull() } ?: return
+        synchronized(stampLock) { if (latest > lastStamp) lastStamp = latest }
+    }
 
     private val cache = MutableStateFlow<Cache?>(null)
     private val loadLock = Mutex()
@@ -297,7 +331,10 @@ class IntegrationSync(
             val stored = store.read()
             if (stored != null && cache.value == null) {
                 // Gson skips Kotlin's defaults: a copy kept before confirmations existed has none
-                cache.value = Cache(stored.accountId, stored.servers, fetchedAt = Long.MIN_VALUE, stored.confirmed.orEmpty())
+                cache.value = Cache(
+                    stored.accountId, stored.servers, fetchedAt = Long.MIN_VALUE, stored.confirmed.orEmpty(), stored.rejected.orEmpty(),
+                )
+                noteStamps(cache.value)
             }
             loaded = true
         }
@@ -307,7 +344,8 @@ class IntegrationSync(
     private suspend fun keep(value: Cache?) {
         ensureLoaded()
         cache.value = value
-        store.write(value?.let { SavedIntegrationStore.Stored(it.accountId, it.servers, it.confirmed) })
+        noteStamps(value)
+        store.write(value?.let { SavedIntegrationStore.Stored(it.accountId, it.servers, it.confirmed, it.rejected) })
     }
 
     /** Queue a save of [server]'s current details: it was connected, or signed into again */
@@ -336,11 +374,10 @@ class IntegrationSync(
             ensureLoaded()
             cache.value?.let { current ->
                 keep(
-                    Cache(
-                        current.accountId,
-                        current.servers.filterNot { saved -> saved.hostId.equals(hostId, ignoreCase = true) },
-                        current.fetchedAt,
-                        current.confirmed - hostId.lowercase(),
+                    current.copy(
+                        servers = current.servers.filterNot { saved -> saved.hostId.equals(hostId, ignoreCase = true) },
+                        confirmed = current.confirmed - hostId.lowercase(),
+                        rejected = current.rejected - hostId.lowercase(),
                     )
                 )
             }
@@ -394,7 +431,7 @@ class IntegrationSync(
             val gone = removed.map { ExternalServiceUtils.stableHostId(it).lowercase() }.toSet()
             withContext(NonCancellable) {
                 removed.forEach { servers.deleteServer(it) }
-                cache.value?.let { keep(Cache(it.accountId, it.servers, it.fetchedAt, it.confirmed - gone)) }
+                cache.value?.let { keep(it.copy(confirmed = it.confirmed - gone)) }
             }
         }
         // Ending their sessions is a request each, best-effort, so it comes last
@@ -407,12 +444,18 @@ class IntegrationSync(
                 Log.w(TAG, "Couldn't end a removed server's session: ${e.javaClass.simpleName}")
             }
         }
+        val rejectedNow = cache.value?.rejected.orEmpty()
         local.filter { it !in removed }
             // One save per hostId: two accounts on one server share it, and the account's copy is up to date when it
             // matches either of them (else each catch-up would send the other, flipping the copy back and forth)
             .groupBy { ExternalServiceUtils.stableHostId(it).lowercase() }
             .values
             .filter { group -> group.all { IntegrationPayloads.needsUpload(it, listed) } }
+            // A save the account refused as it is would be refused again: sent once it changes
+            .filterNot { group ->
+                val sent = group.first()
+                rejectedNow[ExternalServiceUtils.stableHostId(sent).lowercase()] == IntegrationPayloads.fingerprint(IntegrationPayloads.bodyFor(sent))
+            }
             .forEach { group -> onServerSaved(group.first()) }
     }
 
@@ -441,8 +484,21 @@ class IntegrationSync(
         val accountId = account()?.id ?: return
         ensureLoaded()
         val current = cache.value?.takeIf { it.accountId == accountId }
-        val confirmed = current?.confirmed.orEmpty() + (hostId.lowercase() to now())
-        keep(Cache(accountId, current?.servers.orEmpty(), current?.fetchedAt ?: Long.MIN_VALUE, confirmed))
+        val confirmed = current?.confirmed.orEmpty() + (hostId.lowercase() to stamp())
+        keep(
+            Cache(
+                accountId, current?.servers.orEmpty(), current?.fetchedAt ?: Long.MIN_VALUE, confirmed,
+                current?.rejected.orEmpty() - hostId.lowercase(),
+            )
+        )
+    }
+
+    /** The account refused a save of [hostId] as sent ([fingerprint]): catch-ups don't send it again until it changes */
+    suspend fun onRejectedByAccount(hostId: String, fingerprint: String) {
+        val accountId = account()?.id ?: return
+        ensureLoaded()
+        val current = cache.value?.takeIf { it.accountId == accountId } ?: Cache(accountId, emptyList(), Long.MIN_VALUE)
+        keep(current.copy(rejected = current.rejected + (hostId.lowercase() to fingerprint)))
     }
 
     /**
@@ -461,7 +517,7 @@ class IntegrationSync(
         val accountId = account()?.id ?: return null
         ensureLoaded()
         return cache.value
-            ?.takeIf { it.accountId == accountId && it.fetchedAt != Long.MIN_VALUE && now() - it.fetchedAt <= maxAgeMs }
+            ?.takeIf { it.accountId == accountId && it.fetchedAt != Long.MIN_VALUE && kotlin.math.abs(now() - it.fetchedAt) <= maxAgeMs }
             ?.let { Listing.Loaded(it.servers) }
     }
 
@@ -472,7 +528,7 @@ class IntegrationSync(
         if (current == null || !canSync(current)) return Listing.Unavailable
         awaitToken()
         // The list is as of the request: a save the account takes while it's on its way may be missing from it
-        val requestedAt = now()
+        val requestedAt = stamp()
         // Every hostId the account listed, the entries this app can't use too: those are still the account's
         var listedIds = emptySet<String>()
         val listing = try {
@@ -510,7 +566,8 @@ class IntegrationSync(
                 // hostIds, so an entry this app can't read (an address it rejects, say) never reads as removed
                 val before = cache.value?.takeIf { it.accountId == current.id }?.confirmed.orEmpty()
                 val listedNow = listing.servers.map { it.hostId.lowercase() } + listedIds
-                keep(Cache(current.id, listing.servers, requestedAt, before + listedNow.associateWith { requestedAt }))
+                val rejected = cache.value?.takeIf { it.accountId == current.id }?.rejected.orEmpty()
+                keep(Cache(current.id, listing.servers, requestedAt, before + listedNow.associateWith { requestedAt }, rejected))
             }
             // The API has nothing to offer this account any more; a failed read keeps what was read before
             Listing.Unavailable -> keep(null)

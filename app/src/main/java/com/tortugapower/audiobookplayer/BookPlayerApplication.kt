@@ -269,6 +269,7 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
                 PhoneSyncEngine.build(
                     this, syncTaskRepository, accountRepository, externalServerRepository, firstSync, syncPauseReporter, onFailure,
                     onIntegrationSaved = integrationSync::onSavedToAccount,
+                    onIntegrationRejected = integrationSync::onRejectedByAccount,
                 )
             },
             onFailed = { io.sentry.Sentry.captureException(it) },

@@ -31,6 +31,8 @@ interface SavedIntegrationStore {
         val accountId: String,
         val servers: List<SavedIntegration>,
         val confirmed: Map<String, Long>? = emptyMap(),
+        /** Saves the account refused, by hostId (Gson leaves it null in a copy kept before it existed) */
+        val rejected: Map<String, String>? = emptyMap(),
     )
 
     suspend fun read(): Stored?
