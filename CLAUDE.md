@@ -375,6 +375,38 @@ browserdrop/               # standalone library (no :core/:app deps), package co
       (`Title-1`, `ImportArchiveUtils.uniqueDirectory`). The name must also be free in the library: a
       streamed volume of that title has no folder on disk, and the paths would collide.
     - Zips the user imports keep their folders, and an untagged folder stays a FOLDER.
+  - **Connected servers are kept on the BookPlayer API** (`/v1/user/integrations`, PRO/LITE; `IntegrationSync`, iOS
+    `IntegrationServerSync` from TortugaPower/BookPlayer#1730, which every client matches), so another device
+    reconnects a streamed book's server with only its password. The address (no credentials, query or fragment) and
+    username go up with the custom header **names**, each with an empty value: never a header's value (often a proxy's
+    credentials), the password or the token. AudiobookShelf has no id: its hostId is always its address, a stored id is
+    ignored, and an account entry under the old `server-settings` id is never offered.
+    - A connection made or signed into again queues a `put_integration`; one removed by hand queues a
+      `delete_integration` (or the save of another account here on the same server), which removes it on every device.
+      Both ride the preferences lane, one task per host, which reads what's saved under it when it runs (a save with nothing
+      saved under its host any more sends nothing). A sign-in at a
+      new address queues only the new host: the old one stays on the account until removed by hand.
+    - Each server has a `uuid` (`ExternalServerEntity.uuid`: lowercase v4, made at first connect as library uuids are;
+      servers saved before got one in `MIGRATION_15_16`), sent with every save. The account keeps the first uuid it got
+      for a hostId: a save answered with another adopts it on every row of that host (uuids compare case-insensitively),
+      and a `uuid_conflict` gets a new uuid and is sent once more (a second one is dropped). A restore takes the
+      account's uuid when it lands on the restored hostId; a second account on a server takes the host's; a sign-in at
+      a new address gets a new one, since its old entry keeps the old. Items carry the hostId, never the uuid.
+    - Once per signed-in account (`onAccountState`; forgotten on sign-out and on a lapse), every server here goes up,
+      except the hosts the account was already seen to list.
+    - The account check (`checkAccount`, on a library root refresh, at most every 5 minutes, after that send, with a
+      server here and nothing in the sync or preferences lane, looked at again once the list is in; the refresh's own
+      listing makes it owed, run when the engine reports the sync lane empty): a host the account lists is
+      **confirmed** (kept in `SavedIntegrationStore`, encrypted, out of backups; cleared on sign-out). A confirmed host
+      two checks in a row miss was removed on another device: removed here quietly, nothing queued and its session left
+      alone, so a mistaken removal costs only the password. A host never confirmed is sent, once per launch. A failed
+      read or a 404 changes nothing.
+    - Media Servers offers the account's servers not connected here (by hostId or address) while sync is active; in
+      edit mode one can be removed from the account. Every removal there asks first, and says when it
+      reaches the account and the other devices. A streamed book whose server isn't here looks its hostId up on the
+      account (`MissingServerPrompt`: a GET every time, 5 s) and asks to sign in to it: header values and the password
+      first when it has headers (`RestoreCredentialsScreen`, iOS `SavedServerSignInView`), then it plays if it's still
+      the book loaded.
   - **Hardcover connects by signing in (OAuth), one account at a time** (iOS `HardcoverOAuth` /
     `HardcoverService`; spec: the "Hardcover OAuth & Progress Sync" doc). Authorization code + PKCE with a
     public client (`HardcoverOAuth`, client id injected from `BuildConfig.HARDCOVER_CLIENT_ID`; empty hides

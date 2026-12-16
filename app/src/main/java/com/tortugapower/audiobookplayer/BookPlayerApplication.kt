@@ -54,6 +54,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.tortugapower.audiobookplayer.logic.StorageMonitor
 
 class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.Provider, SyncRuntimeHost {
@@ -78,6 +79,10 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
 
     /** The Library tab's synced layout and display toggles. Set in [onCreate]. */
     lateinit var libraryDisplayPreferences: LibraryDisplayPreferences
+        private set
+
+    /** The media-server connections kept on the BookPlayer API, for another device to reconnect. Set in [onCreate]. */
+    lateinit var integrationSync: com.tortugapower.audiobookplayer.logic.IntegrationSync
         private set
 
     /** The process's one sync engine. Set in [onCreate]. */
@@ -186,6 +191,14 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
             },
         )
 
+        val externalServerRepository = com.tortugapower.audiobookplayer.repository.ExternalServerRepository(database.externalServerDao())
+        integrationSync = com.tortugapower.audiobookplayer.logic.IntegrationSync(
+            servers = externalServerRepository,
+            syncTasks = syncTaskRepository,
+            account = { accountRepository.getAccount() },
+            store = com.tortugapower.audiobookplayer.logic.DataStoreSavedIntegrationStore(this),
+        )
+
         val librarySortStore = LibrarySortStore(DataStorePreferencesStore(this))
         librarySortManager = LibrarySortManager(
             syncingLibraryRepository,
@@ -246,7 +259,10 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
         syncRuntime = SyncRuntime(
             this, appScope,
             buildEngine = { onFailure ->
-                PhoneSyncEngine.build(this, syncTaskRepository, accountRepository, firstSync, syncPauseReporter, onFailure)
+                PhoneSyncEngine.build(
+                    this, syncTaskRepository, accountRepository, externalServerRepository, firstSync, syncPauseReporter, onFailure,
+                    onSyncLaneDrained = { appScope.launch(Dispatchers.IO) { integrationSync.onSyncLaneDrained() } },
+                )
             },
             onFailed = { io.sentry.Sentry.captureException(it) },
         )
@@ -320,6 +336,14 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
                 }
             }
         })
+        appScope.launch {
+            // Media-server sync follows the account and its sync access: a sign-out forgets the confirmed servers, and
+            // sync turning on sends this device's servers once for the account
+            accountRepository.getAccountFlow()
+                .map { it?.id to com.tortugapower.audiobookplayer.logic.TaskAccessPolicy.canAccessSyncService(it?.tier) }
+                .distinctUntilChanged()
+                .collect { (id, syncActive) -> integrationSync.onAccountState(id, syncActive) }
+        }
         appScope.launch {
             PreferencesPullTriggers.onSyncAccountChange(accountRepository.getAccountFlow())
                 .collect {

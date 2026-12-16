@@ -708,6 +708,15 @@
     <string name="external_server_missing_message">This book streams from your %1$s server. Connect it on this device to play the book.</string>
     <string name="external_server_missing_message_address">This book streams from your %1$s server at %2$s. Add that server on this device to play the book.</string>
     <string name="external_server_missing_connect">Connect</string>
+    <string name="external_server_checking_account">Checking your BookPlayer account…</string>
+    <string name="external_server_sign_in_title">Sign in to %1$s</string>
+    <string name="external_server_sign_in_message">This book streams from your %1$s server at %2$s, saved to your BookPlayer account. Sign in with your password to play it.</string>
+    <string name="media_servers_saved_sign_in_again">Saved to your BookPlayer account. Sign in again with your password.</string>
+    <string name="media_servers_restore_connecting">Connecting to %1$s…</string>
+    <string name="media_servers_restore_headers_footer">These header values weren\'t synced to your account. Enter them to reach this server.</string>
+    <string name="media_servers_remove_title">Remove %1$s?</string>
+    <string name="media_servers_remove_synced_message">It\'s also removed from your BookPlayer account and your other devices. Connecting to it again there takes its password and any header values.</string>
+    <string name="media_servers_remove_message">Connecting to it again takes its password and any header values.</string>
 
     <!-- Storage full (StorageMonitor): launch gate, banner, refused playback -->
     <string name="storage_full_title">Storage full</string>

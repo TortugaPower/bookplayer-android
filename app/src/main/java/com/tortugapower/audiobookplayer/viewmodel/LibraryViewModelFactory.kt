@@ -20,11 +20,14 @@ class LibraryViewModelFactory(
     private val repository: LibraryRepository,
     private val syncTaskRepository: SyncTaskRepository,
     private val firstSync: com.tortugapower.audiobookplayer.logic.FirstSyncGate,
+    private val onRootRefresh: suspend () -> Unit = {
+        com.tortugapower.audiobookplayer.BookPlayerApplication.instance.integrationSync.checkAccount()
+    },
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(LibraryViewModel::class.java)) {
             @Suppress("UNCHECKED_CAST")
-            return LibraryViewModel(application, repository, syncTaskRepository, firstSync) as T
+            return LibraryViewModel(application, repository, syncTaskRepository, firstSync, onRootRefresh = onRootRefresh) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")
     }

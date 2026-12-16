@@ -459,6 +459,15 @@
     <string name="external_server_missing_message">يتم بث هذا الكتاب من خادم %1$s الخاص بك. اتصل به على هذا الجهاز لتشغيل الكتاب.</string>
     <string name="external_server_missing_message_address">يتم بث هذا الكتاب من خادم %1$s الخاص بك على العنوان %2$s. أضف هذا الخادم على هذا الجهاز لتشغيل الكتاب.</string>
     <string name="external_server_missing_connect">اتصال</string>
+    <string name="external_server_checking_account">جارٍ التحقق من حساب BookPlayer الخاص بك…</string>
+    <string name="external_server_sign_in_title">تسجيل الدخول إلى %1$s</string>
+    <string name="external_server_sign_in_message">يتم بث هذا الكتاب من خادم %1$s الخاص بك على العنوان %2$s، المحفوظ في حساب BookPlayer الخاص بك. سجّل الدخول بكلمة المرور لتشغيله.</string>
+    <string name="media_servers_saved_sign_in_again">محفوظ في حساب BookPlayer الخاص بك. سجّل الدخول مرة أخرى بكلمة المرور.</string>
+    <string name="media_servers_restore_connecting">جارٍ الاتصال بـ %1$s…</string>
+    <string name="media_servers_restore_headers_footer">لم تتم مزامنة قيم الرؤوس هذه مع حسابك. أدخلها للوصول إلى هذا الخادم.</string>
+    <string name="media_servers_remove_title">إزالة %1$s؟</string>
+    <string name="media_servers_remove_synced_message">ستتم إزالته أيضًا من حساب BookPlayer الخاص بك ومن أجهزتك الأخرى. ستحتاج إلى كلمة المرور وقيم الرؤوس لإعادة الاتصال به عليها.</string>
+    <string name="media_servers_remove_message">ستحتاج إلى كلمة المرور وقيم الرؤوس لإعادة الاتصال به.</string>
     <plurals name="library_move_name_taken">
         <item quantity="zero">لم يتم نقل %1$d عنصر: توجد بالفعل عناصر بالأسماء نفسها في الوجهة.</item>
         <item quantity="one">لم يتم نقل %1$d عنصر: يوجد بالفعل عنصر بالاسم نفسه في الوجهة.</item>

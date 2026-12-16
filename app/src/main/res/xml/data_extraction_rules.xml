@@ -4,11 +4,14 @@
    for details.
 -->
 <data-extraction-rules>
-    <!-- The library sync's state (SyncStateStore): a restored install must sync like a fresh one -->
+    <!-- The library sync's state (SyncStateStore): a restored install must sync like a fresh one. The media servers
+         kept from the account (SavedIntegrationStore) are sealed with a Keystore key backups lack. -->
     <cloud-backup>
         <exclude domain="file" path="datastore/sync_state.preferences_pb"/>
+        <exclude domain="file" path="datastore/saved_integrations.preferences_pb"/>
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="datastore/sync_state.preferences_pb"/>
+        <exclude domain="file" path="datastore/saved_integrations.preferences_pb"/>
     </device-transfer>
 </data-extraction-rules>

@@ -19,16 +19,20 @@ import androidx.compose.ui.unit.dp
 import com.tortugapower.audiobookplayer.R
 import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
+import com.tortugapower.audiobookplayer.logic.SavedIntegration
+import com.tortugapower.audiobookplayer.logic.ServerAddress
 import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import com.tortugapower.audiobookplayer.ui.screens.settings.connection.ConnectionFlowSheet
 import com.tortugapower.audiobookplayer.viewmodel.ConnectionFlowMode
 import com.tortugapower.audiobookplayer.viewmodel.ExternalServerViewModel
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 /**
  * The saved media servers, one section per integration, each with an add button. Adding a server
  * runs the connection flow ([ConnectionFlowSheet]); on success the sheet has already hidden itself
- * and the new server's library opens through [onServerClick].
+ * and the new server's library opens through [onServerClick]. Below a section's servers come the ones
+ * saved to the user's BookPlayer account but not connected here: tapping one asks only for its password.
  *
  * @param initialAddServerType opens the add-server flow for that integration as soon as the screen
  *   appears — the "connect your server" prompt deep-links here for a synced-down book whose server
@@ -41,11 +45,22 @@ fun MediaServersScreen(
     onBack: () -> Unit,
     onServerClick: (ExternalServerEntity) -> Unit,
     initialAddServerType: ExternalServiceType? = null,
+    /**
+     * A server was connected here (added, or signed in to from the account's list). True when that was handled (the
+     * book a prompt sent the user here for plays), so its library doesn't open.
+     */
+    onServerConnected: suspend (ExternalServerEntity) -> Boolean = { false },
 ) {
+    val scope = rememberCoroutineScope()
     val servers by viewModel.servers.collectAsState()
+    val savedElsewhere by viewModel.savedElsewhere.collectAsState()
     var addServerType by remember { mutableStateOf<ExternalServiceType?>(null) }
+    var restoring by remember { mutableStateOf<SavedIntegration?>(null) }
     var showServerInfo by remember { mutableStateOf<ExternalServerEntity?>(null) }
     var isEditing by remember { mutableStateOf(false) }
+    // A removal waits for the user's yes: with sync on, it takes the server off every device
+    var removing by remember { mutableStateOf<ServerRemoval?>(null) }
+    val removalReachesAccount by viewModel.removalReachesAccount.collectAsState()
 
     LaunchedEffect(initialAddServerType) {
         if (initialAddServerType != null) addServerType = initialAddServerType
@@ -86,11 +101,14 @@ fun MediaServersScreen(
                     ServerTypeSection(
                         type = type,
                         servers = servers.filter { it.type == type },
+                        saved = savedElsewhere.filter { it.type == type },
                         isEditing = isEditing,
                         onAddClick = { addServerType = type },
-                        onDeleteClick = { viewModel.deleteServer(it) },
+                        onDeleteClick = { removing = ServerRemoval.Connected(it) },
                         onServerClick = onServerClick,
-                        onInfoClick = { showServerInfo = it }
+                        onInfoClick = { showServerInfo = it },
+                        onSavedClick = { restoring = it },
+                        onSavedRemove = { removing = ServerRemoval.Saved(it) },
                     )
                 }
             }
@@ -104,10 +122,42 @@ fun MediaServersScreen(
             server = live,
             onDismiss = { showServerInfo = null },
             onRename = { name -> viewModel.renameServer(live, name) },
-            onLogout = {
-                viewModel.deleteServer(live)
-                showServerInfo = null
-            }
+            onLogout = { removing = ServerRemoval.Connected(live) }
+        )
+    }
+
+    removing?.let { removal ->
+        RemoveServerDialog(
+            name = when (removal) {
+                is ServerRemoval.Connected -> removal.server.name
+                is ServerRemoval.Saved -> ServerAddress.parse(removal.saved.url)?.displayAddress ?: removal.saved.url
+            },
+            // Only a server on the account is offered as saved, so removing one always reaches it
+            reachesAccount = removal is ServerRemoval.Saved || removalReachesAccount,
+            onConfirm = {
+                when (removal) {
+                    is ServerRemoval.Connected -> {
+                        viewModel.deleteServer(removal.server)
+                        if (showServerInfo?.id == removal.server.id) showServerInfo = null
+                    }
+                    is ServerRemoval.Saved -> viewModel.removeSaved(removal.saved)
+                }
+                removing = null
+            },
+            onDismiss = { removing = null },
+        )
+    }
+
+    restoring?.let { saved ->
+        ConnectionFlowSheet(
+            type = saved.type,
+            mode = ConnectionFlowMode.Restore(saved),
+            externalServerRepository = externalServerRepository,
+            onDismiss = { restoring = null },
+            onSignedIn = { server ->
+                restoring = null
+                scope.launch { if (!onServerConnected(server)) onServerClick(server) }
+            },
         )
     }
 
@@ -120,7 +170,7 @@ fun MediaServersScreen(
             onSignedIn = { server ->
                 // The sheet has finished hiding by now, so presenting the library can't race it.
                 addServerType = null
-                onServerClick(server)
+                scope.launch { if (!onServerConnected(server)) onServerClick(server) }
             },
         )
     }
@@ -134,7 +184,10 @@ fun ServerTypeSection(
     onAddClick: () -> Unit,
     onDeleteClick: (ExternalServerEntity) -> Unit,
     onServerClick: (ExternalServerEntity) -> Unit,
-    onInfoClick: (ExternalServerEntity) -> Unit
+    onInfoClick: (ExternalServerEntity) -> Unit,
+    saved: List<SavedIntegration> = emptyList(),
+    onSavedClick: (SavedIntegration) -> Unit = {},
+    onSavedRemove: (SavedIntegration) -> Unit = {},
 ) {
     Column {
         Row(
@@ -158,7 +211,7 @@ fun ServerTypeSection(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        if (servers.isEmpty()) {
+        if (servers.isEmpty() && saved.isEmpty()) {
             Text(
                 text = stringResource(id = R.string.media_servers_no_servers_added),
                 style = MaterialTheme.typography.bodyMedium,
@@ -174,6 +227,14 @@ fun ServerTypeSection(
                         onDeleteClick = { onDeleteClick(server) },
                         onClick = { onServerClick(server) },
                         onInfoClick = { onInfoClick(server) }
+                    )
+                }
+                saved.forEach { entry ->
+                    SavedServerItem(
+                        saved = entry,
+                        isEditing = isEditing,
+                        onClick = { onSavedClick(entry) },
+                        onRemoveClick = { onSavedRemove(entry) },
                     )
                 }
             }
@@ -226,6 +287,62 @@ fun ServerItem(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                 )
             }
+        }
+    }
+}
+
+/**
+ * A server saved to the user's BookPlayer account but not connected here: signing in asks only for its password.
+ * Removed in edit mode, it leaves the account, and so every device.
+ */
+@Composable
+private fun SavedServerItem(saved: SavedIntegration, isEditing: Boolean, onClick: () -> Unit, onRemoveClick: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClickLabel = stringResource(id = R.string.media_servers_add_server_sign_in_button), onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (isEditing) {
+                IconButton(onClick = onRemoveClick) {
+                    Icon(Icons.Default.RemoveCircle, contentDescription = stringResource(id = R.string.media_servers_delete_button_description), tint = MaterialTheme.colorScheme.error)
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    // The API keeps no name: the address names it until the server reports one at sign-in
+                    text = ServerAddress.parse(saved.url)?.displayAddress ?: saved.url,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = saved.username ?: stringResource(id = R.string.media_servers_anonymous_username),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = stringResource(id = R.string.media_servers_saved_sign_in_again),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            Spacer(modifier = Modifier.width(16.dp))
+
+            // Decorative: the row's text says it needs a sign-in
+            Icon(
+                Icons.Default.Lock,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+            )
         }
     }
 }
@@ -419,5 +536,38 @@ private fun RenameConnectionDialog(currentName: String, onDismiss: () -> Unit, o
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(id = R.string.common_cancel)) }
         }
+    )
+}
+
+/** A removal the user is asked to confirm: a server connected here, or one saved only to the account */
+private sealed interface ServerRemoval {
+    data class Connected(val server: ExternalServerEntity) : ServerRemoval
+    data class Saved(val saved: SavedIntegration) : ServerRemoval
+}
+
+/**
+ * Asks before a server is removed. With sync on, the removal leaves the BookPlayer account too, and with it every
+ * other device, which then needs the password and header values to connect again.
+ */
+@Composable
+private fun RemoveServerDialog(name: String, reachesAccount: Boolean, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.media_servers_remove_title, name)) },
+        text = {
+            Text(
+                stringResource(
+                    if (reachesAccount) R.string.media_servers_remove_synced_message else R.string.media_servers_remove_message
+                )
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(stringResource(R.string.common_remove), color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+        },
     )
 }

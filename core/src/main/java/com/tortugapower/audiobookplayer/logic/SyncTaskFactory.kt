@@ -66,6 +66,9 @@ object SyncTaskFactory {
     const val JOB_EXTERNAL_UPDATE = "external_update"
     const val JOB_UPLOAD_PREFERENCE = "upload_preference"
     const val JOB_FETCH_PREFERENCES = "fetch_preferences"
+    // A media-server connection saved on, or removed from, the BookPlayer API (IntegrationSync)
+    const val JOB_PUT_INTEGRATION = "put_integration"
+    const val JOB_DELETE_INTEGRATION = "delete_integration"
 
     // Jobs this build no longer runs: SyncTaskRetirement converts or drops what an older build queued
     // 1.2's stream-to-cloud pipe
@@ -443,6 +446,26 @@ object SyncTaskFactory {
     }
 
     const val PREFERENCES_TASK_ID = "all_preferences"
+
+    /**
+     * Save the connection with [hostId] on the API (IntegrationSync), in the preferences lane: the account's settings,
+     * which an account pause holds and a lapse or sign-out wipes. The payload names the server, never its details:
+     * the processor reads the saved row when it runs, so the task table never holds the custom headers' values (the
+     * servers table keeps them encrypted), and a later change goes up with it. One task per server: a queued one
+     * already sends the latest details, and a queued removal of it is superseded.
+     */
+    suspend fun createPutIntegrationTask(repository: SyncTaskRepository, hostId: String, serverId: Long) {
+        repository.getPendingTaskByTypeAndTaskId(JOB_DELETE_INTEGRATION, hostId)?.let { repository.deleteTask(it) }
+        if (repository.getPendingTaskByTypeAndTaskId(JOB_PUT_INTEGRATION, hostId) != null) return
+        enqueue(repository, QUEUE_PREFERENCES, JOB_PUT_INTEGRATION, hostId, mapOf("hostId" to hostId, "serverId" to serverId))
+    }
+
+    /** Remove the connection with [hostId] from the API (IntegrationSync); supersedes a queued save of it */
+    suspend fun createDeleteIntegrationTask(repository: SyncTaskRepository, hostId: String) {
+        repository.getPendingTaskByTypeAndTaskId(JOB_PUT_INTEGRATION, hostId)?.let { repository.deleteTask(it) }
+        if (repository.getPendingTaskByTypeAndTaskId(JOB_DELETE_INTEGRATION, hostId) != null) return
+        enqueue(repository, QUEUE_PREFERENCES, JOB_DELETE_INTEGRATION, hostId, mapOf("hostId" to hostId))
+    }
 
     private suspend fun enqueue(
         repository: SyncTaskRepository,

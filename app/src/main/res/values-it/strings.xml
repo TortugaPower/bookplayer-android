@@ -447,6 +447,15 @@
     <string name="external_server_missing_message">Questo libro viene riprodotto in streaming dal tuo server %1$s. Connettilo su questo dispositivo per riprodurre il libro.</string>
     <string name="external_server_missing_message_address">Questo libro viene riprodotto in streaming dal tuo server %1$s all\'indirizzo %2$s. Aggiungi quel server su questo dispositivo per riprodurre il libro.</string>
     <string name="external_server_missing_connect">Connetti</string>
+    <string name="external_server_checking_account">Verifica del tuo account BookPlayer…</string>
+    <string name="external_server_sign_in_title">Accedi a %1$s</string>
+    <string name="external_server_sign_in_message">Questo libro viene riprodotto in streaming dal tuo server %1$s all\'indirizzo %2$s, salvato nel tuo account BookPlayer. Accedi con la tua password per riprodurlo.</string>
+    <string name="media_servers_saved_sign_in_again">Salvato nel tuo account BookPlayer. Accedi di nuovo con la tua password.</string>
+    <string name="media_servers_restore_connecting">Connessione a %1$s…</string>
+    <string name="media_servers_restore_headers_footer">Questi valori degli header non sono stati sincronizzati con il tuo account. Inseriscili per raggiungere questo server.</string>
+    <string name="media_servers_remove_title">Rimuovere %1$s?</string>
+    <string name="media_servers_remove_synced_message">Verrà rimosso anche dal tuo account BookPlayer e dagli altri tuoi dispositivi. Per ricollegarlo lì serviranno la sua password e i valori degli header.</string>
+    <string name="media_servers_remove_message">Per ricollegarlo serviranno la sua password e i valori degli header.</string>
     <plurals name="library_move_name_taken">
         <item quantity="one">%1$d elemento non è stato spostato: nella destinazione ce n\'è già uno con lo stesso nome.</item>
         <item quantity="other">%1$d elementi non sono stati spostati: nella destinazione ce ne sono già altri con gli stessi nomi.</item>

@@ -26,4 +26,12 @@ class PlayerErrorAlertTest {
         assertTrue(PlaybackManager.shouldAlertPlayerError(lastLoadUserInitiated = true, playRequested = false))
         assertTrue(PlaybackManager.shouldAlertPlayerError(lastLoadUserInitiated = true, playRequested = true))
     }
+
+    @Test fun `playing a book whose silent load failed loads it again, as a library tap does`() {
+        // A streamed book re-loaded after a sync while its server isn't here: the play shows the sign-in prompt,
+        // not the generic error of its stale links
+        assertTrue(PlaybackManager.playReloads(silentLoadFailed = true, hasItem = true))
+        assertFalse(PlaybackManager.playReloads(silentLoadFailed = false, hasItem = true))
+        assertFalse(PlaybackManager.playReloads(silentLoadFailed = true, hasItem = false))
+    }
 }
