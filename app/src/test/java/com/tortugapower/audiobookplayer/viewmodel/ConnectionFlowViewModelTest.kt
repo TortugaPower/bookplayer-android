@@ -392,6 +392,9 @@ class ConnectionFlowViewModelTest {
         assertEquals("lib-7", rows.single().selectedLibraryId)
         assertEquals(listOf("stale"), revoked.map { it.token })
         assertEquals(id, events.filterIsInstance<ConnectionFlowEvent.SignedIn>().single().server.id)
+        // Only the new host is sent: the old one stays on the account until it's removed by hand, since another
+        // device may still reach the server there
+        assertEquals(listOf("https://moved.example.com:8443/abs"), savedToApi.map { it.url })
     }
 
     // MARK: - Restore (a connection another device saved)

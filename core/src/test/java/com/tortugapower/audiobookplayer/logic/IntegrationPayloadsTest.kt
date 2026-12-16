@@ -121,23 +121,21 @@ class IntegrationPayloadsTest {
         assertNull(IntegrationPayloads.matching(saved, "other", ExternalServiceType.JELLYFIN))
     }
 
-    @Test fun `an AudiobookShelf entry saved under iOS's legacy id is its address, and one server is listed once`() {
-        // An iOS connection saved before ABS servers were identified by address sends serverSettings.id, the constant
-        // "server-settings", and its stored URL with a trailing slash
+    @Test fun `an entry under AudiobookShelf's legacy id is never offered or looked up`() {
+        // Older builds saved serverSettings.id, the constant "server-settings" on every AudiobookShelf server
         val response = gson.fromJson(
             """{"integrations":[
                 {"hostId":"https://abs.example.com:8443","providerName":"audiobookshelf","url":"https://abs.example.com:8443","headers":{}},
-                {"hostId":"server-settings","providerName":"audiobookshelf","url":"https://abs.example.com:8443/","headers":{}},
-                {"hostId":"server-settings","providerName":"audiobookshelf","url":"https://other.example.com/","headers":{}}
+                {"hostId":"server-settings","providerName":"audiobookshelf","url":"https://other.example.com/","headers":{}},
+                {"hostId":"SERVER-SETTINGS","providerName":"audiobookshelf","url":"https://third.example.com/","headers":{}}
             ]}""",
             IntegrationsResponse::class.java,
         )
 
         val saved = IntegrationPayloads.savedList(response.integrations!!)
 
-        assertEquals(listOf("https://abs.example.com:8443", "https://other.example.com"), saved.map { it.hostId })
-        // Restoring it never stores the legacy id, which every new import would stamp on its items
-        assertNull(IntegrationPayloads.stableIdForRestore(saved[1].hostId, null, saved[1].url))
+        assertEquals(listOf("https://abs.example.com:8443"), saved.map { it.hostId })
+        assertNull(IntegrationPayloads.matching(saved, "https://other.example.com", ExternalServiceType.AUDIOBOOKSHELF))
     }
 
     @Test fun `a Jellyfin item imported before its server's id was known finds the server saved under the id`() {
@@ -152,32 +150,26 @@ class IntegrationPayloadsTest {
     }
 
     @Test fun `a restored connection keeps the hostId its items carry`() {
+        val jf = ExternalServiceType.JELLYFIN
         // Jellyfin reported its id: kept, whatever the restored one (another id would be another server)
-        assertEquals("srv-1", IntegrationPayloads.stableIdForRestore("srv-1", "srv-1", "https://jf.example.com"))
-        assertEquals("srv-2", IntegrationPayloads.stableIdForRestore("srv-1", "srv-2", "https://jf.example.com"))
+        assertEquals("srv-1", IntegrationPayloads.stableIdForRestore(jf, "srv-1", "srv-1", "https://jf.example.com"))
+        assertEquals("srv-2", IntegrationPayloads.stableIdForRestore(jf, "srv-1", "srv-2", "https://jf.example.com"))
         // It reported none: the restored id is pinned, unless the address gives it already
-        assertEquals("srv-1", IntegrationPayloads.stableIdForRestore("srv-1", null, "https://jf.example.com"))
-        assertNull(IntegrationPayloads.stableIdForRestore("https://abs.example.com", null, "https://abs.example.com/"))
-        // AudiobookShelf reached at a corrected address: its items still carry the saved one
-        assertEquals(
-            "https://abs.example.com",
-            IntegrationPayloads.stableIdForRestore("https://abs.example.com", null, "https://abs.example.com:443/abs"),
-        )
+        assertEquals("srv-1", IntegrationPayloads.stableIdForRestore(jf, "srv-1", null, "https://jf.example.com"))
+        assertNull(IntegrationPayloads.stableIdForRestore(jf, "https://jf.example.com", null, "https://jf.example.com/"))
+        // AudiobookShelf has no id: none is ever taken from the account's entry
+        val abs = ExternalServiceType.AUDIOBOOKSHELF
+        assertNull(IntegrationPayloads.stableIdForRestore(abs, "https://abs.example.com", null, "https://abs.example.com:443/abs"))
+        assertNull(IntegrationPayloads.stableIdForRestore(abs, "server-settings", null, "https://abs.example.com"))
     }
 
-    @Test fun `a catch-up sends a server the API lacks or has out of date`() {
-        val local = server()
-        val upToDate = SavedIntegration(
-            "82f33a82610b4869879615f9c6cb1ece", ExternalServiceType.JELLYFIN, "https://jf.example.com:8096/", "reader", mapOf("X-Api-Key" to ""),
+    @Test fun `a save sends the address without credentials, query, fragment or a trailing slash`() {
+        assertEquals("https://abs.example.com:8443/abs", IntegrationPayloads.sentUrl("https://me:pw@abs.example.com:8443/abs/?x=1#top"))
+        assertEquals("https://jf.example.com", IntegrationPayloads.sentUrl("https://jf.example.com/"))
+        assertEquals(
+            "https://abs.example.com:8443/abs",
+            IntegrationPayloads.bodyFor(server().copy(url = "https://abs.example.com:8443/abs/")).url,
         )
-
-        assertFalse(IntegrationPayloads.needsUpload(local, listOf(upToDate)))
-        // A copy still holding the value (sent before values stopped going) is replaced by one without it
-        assertTrue(IntegrationPayloads.needsUpload(local, listOf(upToDate.copy(headers = mapOf("X-Api-Key" to "k1")))))
-        assertTrue(IntegrationPayloads.needsUpload(local, emptyList()))
-        assertTrue(IntegrationPayloads.needsUpload(local, listOf(upToDate.copy(username = "other"))))
-        assertTrue(IntegrationPayloads.needsUpload(local, listOf(upToDate.copy(headers = emptyMap()))))
-        assertTrue(IntegrationPayloads.needsUpload(local, listOf(upToDate.copy(url = "https://jf2.example.com"))))
     }
 
     @Test fun `the saved servers offered are the ones not connected here, by hostId or address`() {

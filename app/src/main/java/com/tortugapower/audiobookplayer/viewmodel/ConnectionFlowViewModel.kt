@@ -549,6 +549,9 @@ class ConnectionFlowViewModel(
         // Through the sync queue, so it reaches the API once online; the password never goes with it. The connection
         // is made whatever happens to that.
         try {
+            // Only this host: signed into again at a new address (or a Jellyfin that reported its id for the first
+            // time), the old host stays on the account until it's removed by hand, since another device may still
+            // reach the server there (iOS)
             onServerSaved(saved.server)
         } catch (e: CancellationException) {
             throw e

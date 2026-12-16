@@ -267,7 +267,7 @@ fun MainScreen() {
             showMediaServersFlow = true
         },
         // The book the user tried to play plays, as they asked
-        onSignedIn = { prompt -> promptScope.launch { PlaybackManager.playAfterServerConnected(context, prompt) } },
+        onSignedIn = { prompt -> promptScope.launch { PlaybackManager.playAfterServerConnected(context, prompt, promptAgain = true) } },
     )
 
     // Cold-start readiness (first local library load) is handled by MainActivity holding the OS splash

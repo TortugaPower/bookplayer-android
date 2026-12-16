@@ -11,6 +11,7 @@ import com.tortugapower.audiobookplayer.network.ExternalServiceFactory
 import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The saved media servers for the Media Servers list. Adding and re-authenticating servers lives in
@@ -30,8 +32,10 @@ class ExternalServerViewModel(
     private val onServerRemoved: suspend (ExternalServerEntity) -> Unit = {},
     /** The servers saved to the account (IntegrationSync.savedServers) */
     savedServers: Flow<List<SavedIntegration>> = flowOf(emptyList()),
-    /** Reads them again when the last read is old: the list was just opened */
+    /** Reads them: the list was just opened (IntegrationSync.refreshSaved) */
     refreshSaved: suspend () -> Unit = {},
+    /** Removes a server saved to the account and not connected here from the account (IntegrationSync.removeSaved) */
+    private val onSavedRemoved: suspend (SavedIntegration) -> Unit = {},
 ) : ViewModel() {
     val servers: StateFlow<List<ExternalServerEntity>> = repository.allServers.stateIn(
         scope = viewModelScope,
@@ -67,24 +71,42 @@ class ExternalServerViewModel(
         viewModelScope.launch { repository.updateServer(server.copy(name = trimmed)) }
     }
 
-    fun deleteServer(server: ExternalServerEntity) {
+    /** A server saved to the account, not connected here, removed from the account: from every device */
+    fun removeSaved(entry: SavedIntegration) {
         viewModelScope.launch {
-            repository.deleteServer(server)
-            // Best-effort: revoke the deleted server's session so the token isn't left usable.
-            server.token?.let { token ->
-                launch {
-                    ExternalServiceFactory.getService(server.type)
-                        .revokeToken(server.url, token, server.customHeaders)
+            // Queued even if Media Servers closes meanwhile, as a delete is
+            withContext(NonCancellable) {
+                try {
+                    onSavedRemoved(entry)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("ExternalServerViewModel", "Couldn't queue the saved server's removal: ${e.javaClass.simpleName}")
                 }
             }
-            // After the local delete, which decides whether another connection here still has its hostId. A failure to
-            // queue it (a full disk) leaves the API's copy, which the next catch-up doesn't touch: never a crash.
-            try {
-                onServerRemoved(server)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                android.util.Log.w("ExternalServerViewModel", "Couldn't queue the server's removal: ${e.javaClass.simpleName}")
+        }
+    }
+
+    fun deleteServer(server: ExternalServerEntity) {
+        viewModelScope.launch {
+            // The delete and its queued removal finish together even if Media Servers closes meanwhile: a delete
+            // without its removal would leave the server on the account, and a catch-up would offer it back
+            withContext(NonCancellable) {
+                repository.deleteServer(server)
+                // After the local delete, which decides whether another connection here still has its hostId. A
+                // failure to queue it (a full disk) leaves the API's copy, which the next catch-up doesn't touch:
+                // never a crash.
+                try {
+                    onServerRemoved(server)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("ExternalServerViewModel", "Couldn't queue the server's removal: ${e.javaClass.simpleName}")
+                }
+            }
+            // Best-effort: revoke the deleted server's session so the token isn't left usable.
+            server.token?.let { token ->
+                ExternalServiceFactory.getService(server.type).revokeToken(server.url, token, server.customHeaders)
             }
         }
     }
@@ -100,12 +122,10 @@ class ExternalServerViewModelFactory(private val repository: ExternalServerRepos
                 onServerRemoved = integrations::onServerRemoved,
                 savedServers = integrations.savedServers,
                 // Another device may have saved one since the app was opened
-                refreshSaved = { integrations.catchUp(maxAgeMs = SAVED_SERVERS_MAX_AGE_MS) },
+                refreshSaved = integrations::refreshSaved,
+                onSavedRemoved = integrations::removeSaved,
             ) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")
     }
 }
-
-/** How old the saved servers read may be when the media-server list opens */
-private const val SAVED_SERVERS_MAX_AGE_MS = 5 * 60 * 1_000L

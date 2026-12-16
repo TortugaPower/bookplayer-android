@@ -376,24 +376,29 @@ browserdrop/               # standalone library (no :core/:app deps), package co
       streamed volume of that title has no folder on disk, and the paths would collide.
     - Zips the user imports keep their folders, and an untagged folder stays a FOLDER.
   - **Connected servers are kept on the BookPlayer API** (`/v1/user/integrations`, PRO/LITE; `IntegrationSync`, iOS
-    `IntegrationServerSync`), so another device reconnects a streamed book's server with only its password. The
-    address, username and custom header **names** go up, never a header's value (often a proxy's credentials), the
-    password or the token. Restoring a server with headers (`ConnectionFlowMode.Restore`) first asks for their values
-    with the password (`RestoreCredentialsScreen`, iOS `SavedServerSignInView`), then connects and signs in; a value
-    the account does keep (iOS "Sync value") is prefilled, not asked.
-    - A connection made or signed into again queues a `put_integration`; one removed queues a `delete_integration`
-      (or the save of another account here on the same server). Both ride the preferences lane.
-    - The account is the source of truth, as for library items. A catch-up (each root refresh, a sign-in, the app
-      opening hourly, Media Servers opening) reads the list: a connection the account **confirmed** (listed it, or
-      took its save: `PutIntegrationProcessor.onSaved`) and no longer lists was removed on another device, so it's
-      removed here too, its session revoked, and no DELETE sent. One never confirmed (made while signed out or FREE,
-      before this existed, or whose save a lapse wiped) is sent instead. A connection with a save or removal still
-      queued, or confirmed after the list was requested, is left alone. A failed read, a 404 or no account removes
-      nothing.
-    - The list read is kept on the device (`SavedIntegrationStore`, encrypted, out of backups) with the
-      confirmations: a sign-out keeps it, as the library stays; another account's sign-in replaces it. Media Servers
-      offers its servers not connected here ("sign in again with your password"), and a streamed book whose server
-      isn't here asks to sign in to it (`MissingServerPrompt`), then plays.
+    `IntegrationServerSync` from TortugaPower/BookPlayer#1730, which every client matches), so another device
+    reconnects a streamed book's server with only its password. The address (no credentials, query or fragment) and
+    username go up with the custom header **names**, each with an empty value: never a header's value (often a proxy's
+    credentials), the password or the token. AudiobookShelf has no id: its hostId is always its address, a stored id is
+    ignored, and an account entry under the old `server-settings` id is never offered.
+    - A connection made or signed into again queues a `put_integration`; one removed by hand queues a
+      `delete_integration` (or the save of another account here on the same server), which removes it on every device.
+      Both ride the preferences lane, one task per host, which reads what's saved under it when it runs. A sign-in at a
+      new address queues only the new host: the old one stays on the account until removed by hand.
+    - Once per signed-in account (`onAccountState`; forgotten on sign-out and on a lapse), every server here goes up,
+      except the hosts the account was already seen to list.
+    - The account check (`checkAccount`, on a library root refresh, at most every 5 minutes, after that send, with a
+      server here and nothing in the sync or preferences lane, looked at again once the list is in; the refresh's own
+      listing makes it owed, run when the engine reports the sync lane empty): a host the account lists is
+      **confirmed** (kept in `SavedIntegrationStore`, encrypted, out of backups; cleared on sign-out). A confirmed host
+      two checks in a row miss was removed on another device: removed here quietly, nothing queued and its session left
+      alone, so a mistaken removal costs only the password. A host never confirmed is sent, once per launch. A failed
+      read or a 404 changes nothing.
+    - Media Servers offers the account's servers not connected here (by hostId or address) while sync is active; in
+      edit mode one can be removed from the account. A streamed book whose server isn't here looks its hostId up on the
+      account (`MissingServerPrompt`: a GET every time, 5 s) and asks to sign in to it: header values and the password
+      first when it has headers (`RestoreCredentialsScreen`, iOS `SavedServerSignInView`), then it plays if it's still
+      the book loaded.
   - **Hardcover connects by signing in (OAuth), one account at a time** (iOS `HardcoverOAuth` /
     `HardcoverService`; spec: the "Hardcover OAuth & Progress Sync" doc). Authorization code + PKCE with a
     public client (`HardcoverOAuth`, client id injected from `BuildConfig.HARDCOVER_CLIENT_ID`; empty hides

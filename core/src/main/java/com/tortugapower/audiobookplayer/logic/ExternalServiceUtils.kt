@@ -94,7 +94,9 @@ object ExternalServiceUtils {
      * THE hostId contract (iOS follows it): `hostId := stableId ?: canonicalServerKey(url)`.
      */
     fun stableHostId(server: ExternalServerEntity): String =
-        server.stableId ?: canonicalServerKey(server.url)
+        // AudiobookShelf has no id of its own: one an older build stored (`serverSettings.id`, the same on every
+        // server) is ignored, so its address is always its hostId
+        server.stableId?.takeIf { server.type != ExternalServiceType.AUDIOBOOKSHELF } ?: canonicalServerKey(server.url)
 
     /**
      * The saved server that can serve [resource], by the stable hostId contract. Candidates are
