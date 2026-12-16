@@ -17,7 +17,9 @@ import com.tortugapower.audiobookplayer.network.throwIfCoded
 import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import com.tortugapower.audiobookplayer.repository.SyncTaskRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -386,12 +388,17 @@ class IntegrationSync(
         val local = servers.allServers.first()
         val removed = removedElsewhere(local, listed, readAt)
         if (removed.isNotEmpty()) {
+            // Not queued for removal: the account doesn't have them any more. The rows go first, then their
+            // confirmations, and both finish even if the caller's screen closes meanwhile: a row left here without its
+            // confirmation would read as never sent, and the next catch-up would put it back on the account
             val gone = removed.map { ExternalServiceUtils.stableHostId(it).lowercase() }.toSet()
-            cache.value?.let { keep(Cache(it.accountId, it.servers, it.fetchedAt, it.confirmed - gone)) }
+            withContext(NonCancellable) {
+                removed.forEach { servers.deleteServer(it) }
+                cache.value?.let { keep(Cache(it.accountId, it.servers, it.fetchedAt, it.confirmed - gone)) }
+            }
         }
+        // Ending their sessions is a request each, best-effort, so it comes last
         removed.forEach { server ->
-            // Not queued for removal: the account doesn't have it any more
-            servers.deleteServer(server)
             try {
                 revoke(server)
             } catch (e: CancellationException) {

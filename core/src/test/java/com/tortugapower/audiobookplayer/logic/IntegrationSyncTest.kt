@@ -492,6 +492,29 @@ class IntegrationSyncTest {
         assertEquals(1, servers.allServers.first().size)
     }
 
+    @Test fun `a catch-up stopped while it ends sessions never puts a removed server back`() = runBlocking {
+        save()
+        save(url = "https://jf2.example.com:8096", stableId = "jf-2")
+        val sync = IntegrationSync(
+            servers, tasks, account = { account }, api = { api }, awaitToken = {}, retryDelaysMs = listOf(0L, 0L),
+            // The screen that started it closes while the first session is being ended
+            revoke = { throw kotlinx.coroutines.CancellationException("screen closed") },
+        )
+        val both = listing.replace("]}", """,{"hostId":"jf-2","providerName":"jellyfin","url":"https://jf2.example.com:8096","port":null,"username":"reader","headers":{"X-Api-Key":""}}]}""")
+        web.enqueue(json(200, both))
+        sync.catchUp(force = true)
+        Thread.sleep(5)
+
+        // Both removed on another device
+        web.enqueue(json(200, """{"integrations":[]}"""))
+        runCatching { sync.catchUp(force = true) }
+        web.enqueue(json(200, """{"integrations":[]}"""))
+        sync.catchUp(force = true)
+
+        assertTrue(servers.allServers.first().isEmpty())
+        assertTrue("nothing is sent back to the account", queued().isEmpty())
+    }
+
     @Test fun `a 200 without the list is no answer, so it removes nothing`() = runBlocking {
         val sync = sync()
         save()
