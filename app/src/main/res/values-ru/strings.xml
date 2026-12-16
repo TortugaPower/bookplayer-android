@@ -459,6 +459,9 @@
     <string name="media_servers_saved_sign_in_again">Сохранено в вашем аккаунте BookPlayer. Войдите снова с паролем.</string>
     <string name="media_servers_restore_connecting">Подключение к %1$s…</string>
     <string name="media_servers_restore_headers_footer">Значения этих заголовков не синхронизированы с вашим аккаунтом. Введите их, чтобы подключиться к этому серверу.</string>
+    <string name="media_servers_remove_title">Удалить %1$s?</string>
+    <string name="media_servers_remove_synced_message">Сервер также будет удалён из вашего аккаунта BookPlayer и с других ваших устройств. Чтобы снова подключиться к нему там, понадобятся пароль и значения заголовков.</string>
+    <string name="media_servers_remove_message">Чтобы снова подключиться к нему, понадобятся пароль и значения заголовков.</string>
     <plurals name="library_move_name_taken">
         <item quantity="one">%1$d элемент не перемещён: там уже есть элемент с таким же именем.</item>
         <item quantity="few">%1$d элемента не перемещены: там уже есть элементы с такими же именами.</item>

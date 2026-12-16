@@ -318,6 +318,9 @@ class IntegrationSync(
     /** The account's servers, as last read for Media Servers: empty while sync isn't active */
     private val saved = MutableStateFlow<List<SavedIntegration>>(emptyList())
     val savedServers: Flow<List<SavedIntegration>> = saved
+    private val syncing = MutableStateFlow(false)
+    /** Whether connections go to the account (a signed-in PRO or LITE account): removing one removes it everywhere */
+    val syncActive: Flow<Boolean> = syncing
 
     // This launch only, as on iOS
     /** Confirmed hosts the last check found missing: removed if the next one does too */
@@ -348,6 +351,7 @@ class IntegrationSync(
      * seen to list: after a lapse, one of those may have been removed on another device meanwhile.
      */
     suspend fun onAccountState(accountId: String?, syncActive: Boolean) {
+        syncing.value = accountId != null && syncActive
         val toSend = stateLock.withLock {
             var current = loadedState()
             if (accountId == null || current.accountId != accountId) {

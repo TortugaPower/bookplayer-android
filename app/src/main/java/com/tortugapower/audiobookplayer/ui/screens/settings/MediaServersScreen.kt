@@ -58,6 +58,9 @@ fun MediaServersScreen(
     var restoring by remember { mutableStateOf<SavedIntegration?>(null) }
     var showServerInfo by remember { mutableStateOf<ExternalServerEntity?>(null) }
     var isEditing by remember { mutableStateOf(false) }
+    // A removal waits for the user's yes: with sync on, it takes the server off every device
+    var removing by remember { mutableStateOf<ServerRemoval?>(null) }
+    val removalReachesAccount by viewModel.removalReachesAccount.collectAsState()
 
     LaunchedEffect(initialAddServerType) {
         if (initialAddServerType != null) addServerType = initialAddServerType
@@ -101,11 +104,11 @@ fun MediaServersScreen(
                         saved = savedElsewhere.filter { it.type == type },
                         isEditing = isEditing,
                         onAddClick = { addServerType = type },
-                        onDeleteClick = { viewModel.deleteServer(it) },
+                        onDeleteClick = { removing = ServerRemoval.Connected(it) },
                         onServerClick = onServerClick,
                         onInfoClick = { showServerInfo = it },
                         onSavedClick = { restoring = it },
-                        onSavedRemove = { viewModel.removeSaved(it) },
+                        onSavedRemove = { removing = ServerRemoval.Saved(it) },
                     )
                 }
             }
@@ -119,10 +122,29 @@ fun MediaServersScreen(
             server = live,
             onDismiss = { showServerInfo = null },
             onRename = { name -> viewModel.renameServer(live, name) },
-            onLogout = {
-                viewModel.deleteServer(live)
-                showServerInfo = null
-            }
+            onLogout = { removing = ServerRemoval.Connected(live) }
+        )
+    }
+
+    removing?.let { removal ->
+        RemoveServerDialog(
+            name = when (removal) {
+                is ServerRemoval.Connected -> removal.server.name
+                is ServerRemoval.Saved -> ServerAddress.parse(removal.saved.url)?.displayAddress ?: removal.saved.url
+            },
+            // Only a server on the account is offered as saved, so removing one always reaches it
+            reachesAccount = removal is ServerRemoval.Saved || removalReachesAccount,
+            onConfirm = {
+                when (removal) {
+                    is ServerRemoval.Connected -> {
+                        viewModel.deleteServer(removal.server)
+                        if (showServerInfo?.id == removal.server.id) showServerInfo = null
+                    }
+                    is ServerRemoval.Saved -> viewModel.removeSaved(removal.saved)
+                }
+                removing = null
+            },
+            onDismiss = { removing = null },
         )
     }
 
@@ -514,5 +536,38 @@ private fun RenameConnectionDialog(currentName: String, onDismiss: () -> Unit, o
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(id = R.string.common_cancel)) }
         }
+    )
+}
+
+/** A removal the user is asked to confirm: a server connected here, or one saved only to the account */
+private sealed interface ServerRemoval {
+    data class Connected(val server: ExternalServerEntity) : ServerRemoval
+    data class Saved(val saved: SavedIntegration) : ServerRemoval
+}
+
+/**
+ * Asks before a server is removed. With sync on, the removal leaves the BookPlayer account too, and with it every
+ * other device, which then needs the password and header values to connect again.
+ */
+@Composable
+private fun RemoveServerDialog(name: String, reachesAccount: Boolean, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.media_servers_remove_title, name)) },
+        text = {
+            Text(
+                stringResource(
+                    if (reachesAccount) R.string.media_servers_remove_synced_message else R.string.media_servers_remove_message
+                )
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(stringResource(R.string.common_remove), color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+        },
     )
 }

@@ -401,7 +401,8 @@ browserdrop/               # standalone library (no :core/:app deps), package co
       alone, so a mistaken removal costs only the password. A host never confirmed is sent, once per launch. A failed
       read or a 404 changes nothing.
     - Media Servers offers the account's servers not connected here (by hostId or address) while sync is active; in
-      edit mode one can be removed from the account. A streamed book whose server isn't here looks its hostId up on the
+      edit mode one can be removed from the account. Every removal there asks first, and says when it
+      reaches the account and the other devices. A streamed book whose server isn't here looks its hostId up on the
       account (`MissingServerPrompt`: a GET every time, 5 s) and asks to sign in to it: header values and the password
       first when it has headers (`RestoreCredentialsScreen`, iOS `SavedServerSignInView`), then it plays if it's still
       the book loaded.

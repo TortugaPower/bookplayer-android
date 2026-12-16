@@ -451,6 +451,9 @@
     <string name="media_servers_saved_sign_in_again">BookPlayer アカウントに保存されています。パスワードで再度サインインしてください。</string>
     <string name="media_servers_restore_connecting">%1$s に接続しています…</string>
     <string name="media_servers_restore_headers_footer">これらのヘッダーの値はアカウントに同期されていません。このサーバーに接続するには入力してください。</string>
+    <string name="media_servers_remove_title">%1$s を削除しますか？</string>
+    <string name="media_servers_remove_synced_message">BookPlayer アカウントと他のデバイスからも削除されます。それらのデバイスで再接続するには、パスワードとヘッダーの値が必要です。</string>
+    <string name="media_servers_remove_message">再接続するには、パスワードとヘッダーの値が必要です。</string>
     <plurals name="library_move_name_taken">
         <item quantity="other">%1$d個のアイテムを移動できませんでした。移動先に同じ名前のアイテムが既にあります。</item>
     </plurals>

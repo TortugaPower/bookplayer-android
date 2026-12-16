@@ -451,6 +451,9 @@
     <string name="media_servers_saved_sign_in_again">已保存到您的 BookPlayer 账户。请使用密码重新登录。</string>
     <string name="media_servers_restore_connecting">正在连接 %1$s…</string>
     <string name="media_servers_restore_headers_footer">这些请求头的值未同步到您的账户。请输入它们以访问此服务器。</string>
+    <string name="media_servers_remove_title">移除 %1$s？</string>
+    <string name="media_servers_remove_synced_message">它也会从您的 BookPlayer 账户和您的其他设备中移除。在那些设备上重新连接需要其密码和请求头的值。</string>
+    <string name="media_servers_remove_message">重新连接需要其密码和请求头的值。</string>
     <plurals name="library_move_name_taken">
         <item quantity="other">%1$d 个项目未移动：目标位置已存在同名项目。</item>
     </plurals>

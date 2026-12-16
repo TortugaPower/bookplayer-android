@@ -722,6 +722,19 @@ class IntegrationSyncTest {
         assertTrue(sync.savedServers.first().isEmpty())
     }
 
+    @Test fun `a removal reaches the account only while sync is active`() = runBlocking {
+        val sync = sync()
+        assertFalse(sync.syncActive.first())
+
+        sync.onAccountState("acct-1", syncActive = true)
+        assertTrue(sync.syncActive.first())
+        sync.onAccountState("acct-1", syncActive = false)
+        assertFalse("a lapse", sync.syncActive.first())
+        sync.onAccountState("acct-1", syncActive = true)
+        sync.onAccountState(null, syncActive = true)
+        assertFalse("signed out", sync.syncActive.first())
+    }
+
     @Test fun `removing a saved server from Media Servers queues its removal and stops offering it`() = runBlocking {
         val sync = sync()
         web.enqueue(json(200, listing))

@@ -453,6 +453,9 @@
     <string name="media_servers_saved_sign_in_again">आपके BookPlayer खाते में सहेजा गया। अपने पासवर्ड से फिर से साइन इन करें।</string>
     <string name="media_servers_restore_connecting">%1$s से कनेक्ट हो रहा है…</string>
     <string name="media_servers_restore_headers_footer">ये हेडर मान आपके खाते में सिंक नहीं किए गए थे। इस सर्वर तक पहुँचने के लिए इन्हें दर्ज करें।</string>
+    <string name="media_servers_remove_title">%1$s हटाएं?</string>
+    <string name="media_servers_remove_synced_message">इसे आपके BookPlayer खाते और आपके अन्य डिवाइस से भी हटा दिया जाएगा। वहाँ फिर से कनेक्ट करने के लिए इसका पासवर्ड और हेडर मान चाहिए होंगे।</string>
+    <string name="media_servers_remove_message">फिर से कनेक्ट करने के लिए इसका पासवर्ड और हेडर मान चाहिए होंगे।</string>
     <plurals name="library_move_name_taken">
         <item quantity="one">%1$d वस्तु स्थानांतरित नहीं की गई: उसी नाम वाली एक वस्तु वहाँ पहले से मौजूद है।</item>
         <item quantity="other">%1$d वस्तुएं स्थानांतरित नहीं की गईं: उन्हीं नामों वाली वस्तुएं वहाँ पहले से मौजूद हैं।</item>
