@@ -20,7 +20,9 @@ import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import com.tortugapower.audiobookplayer.repository.RoomSyncTaskRepository
 import com.tortugapower.audiobookplayer.repository.TokenCipher
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
@@ -591,6 +593,34 @@ class IntegrationSyncTest {
         // Owed once: a later drain without a refresh reads nothing
         sync.onSyncLaneDrained()
         assertEquals(1, web.requestCount)
+    }
+
+    @Test fun `two checks that overlap count one miss, not two`() = runBlocking {
+        save()
+        store.stored = SavedIntegrationStore.Stored("acct-1", confirmed = listOf("jf-1"), initialSentFor = "acct-1")
+        // The first check waits on its first read of what's kept, past the interval already: the second starts then
+        val reading = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val slowStore = object : SavedIntegrationStore {
+            override suspend fun read(): SavedIntegrationStore.Stored? {
+                reading.await()
+                return store.read()
+            }
+            override suspend fun write(stored: SavedIntegrationStore.Stored?) = store.write(stored)
+        }
+        val sync = IntegrationSync(servers, tasks, { account }, { api }, {}, { clock }, slowStore)
+        clock = IntegrationSync.CHECK_INTERVAL_MS
+        web.enqueue(json(200, emptyListing))
+        web.enqueue(json(200, emptyListing))
+
+        val first = launch { sync.checkAccount() }
+        val second = launch { sync.checkAccount() }
+        yield()
+        reading.complete(Unit)
+        first.join()
+        second.join()
+
+        assertEquals(1, web.requestCount)
+        assertEquals("one miss keeps it", 1, servers.allServers.first().size)
     }
 
     @Test fun `a check stops when something was queued while the list was on its way`() = runBlocking {

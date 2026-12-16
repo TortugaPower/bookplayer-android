@@ -308,6 +308,11 @@ class IntegrationSync(
 
     /** One change at a time: every update reads, changes and writes the state */
     private val stateLock = Mutex()
+    /**
+     * One account check at a time: two that overlapped would both pass the interval before either recorded its time,
+     * and one empty list would count as both misses
+     */
+    private val checkLock = Mutex()
     private var state: State? = null
 
     /** The account's servers, as last read for Media Servers: empty while sync isn't active */
@@ -431,9 +436,18 @@ class IntegrationSync(
      * sync active, after the one-time send, with a server saved here, and with nothing in the sync queue (a save or a
      * removal on its way would make the list out of date). The queue is looked at again once the list is in. The
      * refresh has just queued its own listing, so a busy queue owes the check, run when the sync lane empties
-     * ([onSyncLaneDrained]).
+     * ([onSyncLaneDrained]). One that starts while another runs does nothing: that one covers it.
      */
     suspend fun checkAccount() {
+        if (!checkLock.tryLock()) return
+        try {
+            checkAccountNow()
+        } finally {
+            checkLock.unlock()
+        }
+    }
+
+    private suspend fun checkAccountNow() {
         val current = account() ?: return
         if (!canSync(current)) return
         val last = lastCheckAt
