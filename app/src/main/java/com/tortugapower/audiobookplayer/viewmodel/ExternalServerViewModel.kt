@@ -36,7 +36,11 @@ class ExternalServerViewModel(
     refreshSaved: suspend () -> Unit = {},
     /** Removes a server saved to the account and not connected here from the account (IntegrationSync.removeSaved) */
     private val onSavedRemoved: suspend (SavedIntegration) -> Unit = {},
+    /** Whether connections go to the account (IntegrationSync.syncActive): a removal then reaches every device */
+    syncActive: Flow<Boolean> = flowOf(false),
 ) : ViewModel() {
+    val removalReachesAccount: StateFlow<Boolean> = syncActive.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     val servers: StateFlow<List<ExternalServerEntity>> = repository.allServers.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -124,6 +128,7 @@ class ExternalServerViewModelFactory(private val repository: ExternalServerRepos
                 // Another device may have saved one since the app was opened
                 refreshSaved = integrations::refreshSaved,
                 onSavedRemoved = integrations::removeSaved,
+                syncActive = integrations.syncActive,
             ) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")

@@ -445,6 +445,15 @@
     <string name="external_server_missing_message">此书从您的 %1$s 服务器串流播放。请在此设备上连接该服务器以播放此书。</string>
     <string name="external_server_missing_message_address">此书从您位于 %2$s 的 %1$s 服务器串流播放。请在此设备上添加该服务器以播放此书。</string>
     <string name="external_server_missing_connect">连接</string>
+    <string name="external_server_checking_account">正在检查您的 BookPlayer 账户…</string>
+    <string name="external_server_sign_in_title">登录 %1$s</string>
+    <string name="external_server_sign_in_message">此书从您保存在 BookPlayer 账户中、位于 %2$s 的 %1$s 服务器串流播放。请使用密码登录以播放。</string>
+    <string name="media_servers_saved_sign_in_again">已保存到您的 BookPlayer 账户。请使用密码重新登录。</string>
+    <string name="media_servers_restore_connecting">正在连接 %1$s…</string>
+    <string name="media_servers_restore_headers_footer">这些请求头的值未同步到您的账户。请输入它们以访问此服务器。</string>
+    <string name="media_servers_remove_title">移除 %1$s？</string>
+    <string name="media_servers_remove_synced_message">它也会从您的 BookPlayer 账户和您的其他设备中移除。在那些设备上重新连接需要其密码和请求头的值。</string>
+    <string name="media_servers_remove_message">重新连接需要其密码和请求头的值。</string>
     <plurals name="library_move_name_taken">
         <item quantity="other">%1$d 个项目未移动：目标位置已存在同名项目。</item>
     </plurals>

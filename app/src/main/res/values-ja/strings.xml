@@ -445,6 +445,15 @@
     <string name="external_server_missing_message">この本は %1$s サーバーからストリーミングされます。本を再生するには、このデバイスでサーバーに接続してください。</string>
     <string name="external_server_missing_message_address">この本は %2$s の %1$s サーバーからストリーミングされます。本を再生するには、このデバイスにそのサーバーを追加してください。</string>
     <string name="external_server_missing_connect">接続</string>
+    <string name="external_server_checking_account">BookPlayer アカウントを確認しています…</string>
+    <string name="external_server_sign_in_title">%1$s にサインイン</string>
+    <string name="external_server_sign_in_message">この本は、BookPlayer アカウントに保存されている %2$s の %1$s サーバーからストリーミングされます。再生するには、パスワードでサインインしてください。</string>
+    <string name="media_servers_saved_sign_in_again">BookPlayer アカウントに保存されています。パスワードで再度サインインしてください。</string>
+    <string name="media_servers_restore_connecting">%1$s に接続しています…</string>
+    <string name="media_servers_restore_headers_footer">これらのヘッダーの値はアカウントに同期されていません。このサーバーに接続するには入力してください。</string>
+    <string name="media_servers_remove_title">%1$s を削除しますか？</string>
+    <string name="media_servers_remove_synced_message">BookPlayer アカウントと他のデバイスからも削除されます。それらのデバイスで再接続するには、パスワードとヘッダーの値が必要です。</string>
+    <string name="media_servers_remove_message">再接続するには、パスワードとヘッダーの値が必要です。</string>
     <plurals name="library_move_name_taken">
         <item quantity="other">%1$d個のアイテムを移動できませんでした。移動先に同じ名前のアイテムが既にあります。</item>
     </plurals>

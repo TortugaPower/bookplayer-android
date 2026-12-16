@@ -182,7 +182,10 @@ object IntegrationPayloads {
 
 /**
  * Sends what's saved here under a hostId (`PUT /v1/user/integrations`), read when it runs; see
- * [SyncTaskFactory.createPutIntegrationTask]. Nothing saved under it any more: the host is removed instead.
+ * [SyncTaskFactory.createPutIntegrationTask]. Nothing saved under it any more: the task is done, and the host stays on
+ * the account. Only a removal by hand removes one ([DeleteIntegrationProcessor]; its task supersedes a queued save):
+ * a host that's gone here because the server's hostId changed (signed in again at a new address, or a Jellyfin server
+ * reporting its id) stays, since another device may still reach the server there.
  */
 class PutIntegrationProcessor(
     private val servers: ExternalServerRepository,
@@ -192,8 +195,7 @@ class PutIntegrationProcessor(
 
     override suspend fun process(task: SyncTaskEntity): Boolean {
         val payload = IntegrationTaskPayload.read(task) ?: return true // malformed → drop
-        val server = IntegrationTaskPayload.serverFor(servers, payload)
-            ?: return IntegrationPayloads.isDone(api().deleteIntegration(DeleteIntegrationBody(payload.hostId)))
+        val server = IntegrationTaskPayload.serverFor(servers, payload) ?: return true
         return try {
             send(server)
         } catch (e: CodedFailureException) {
@@ -308,11 +310,19 @@ class IntegrationSync(
 
     /** One change at a time: every update reads, changes and writes the state */
     private val stateLock = Mutex()
+    /**
+     * One account check at a time: two that overlapped would both pass the interval before either recorded its time,
+     * and one empty list would count as both misses
+     */
+    private val checkLock = Mutex()
     private var state: State? = null
 
     /** The account's servers, as last read for Media Servers: empty while sync isn't active */
     private val saved = MutableStateFlow<List<SavedIntegration>>(emptyList())
     val savedServers: Flow<List<SavedIntegration>> = saved
+    private val syncing = MutableStateFlow(false)
+    /** Whether connections go to the account (a signed-in PRO or LITE account): removing one removes it everywhere */
+    val syncActive: Flow<Boolean> = syncing
 
     // This launch only, as on iOS
     /** Confirmed hosts the last check found missing: removed if the next one does too */
@@ -343,6 +353,7 @@ class IntegrationSync(
      * seen to list: after a lapse, one of those may have been removed on another device meanwhile.
      */
     suspend fun onAccountState(accountId: String?, syncActive: Boolean) {
+        syncing.value = accountId != null && syncActive
         val toSend = stateLock.withLock {
             var current = loadedState()
             if (accountId == null || current.accountId != accountId) {
@@ -431,9 +442,18 @@ class IntegrationSync(
      * sync active, after the one-time send, with a server saved here, and with nothing in the sync queue (a save or a
      * removal on its way would make the list out of date). The queue is looked at again once the list is in. The
      * refresh has just queued its own listing, so a busy queue owes the check, run when the sync lane empties
-     * ([onSyncLaneDrained]).
+     * ([onSyncLaneDrained]). One that starts while another runs does nothing: that one covers it.
      */
     suspend fun checkAccount() {
+        if (!checkLock.tryLock()) return
+        try {
+            checkAccountNow()
+        } finally {
+            checkLock.unlock()
+        }
+    }
+
+    private suspend fun checkAccountNow() {
         val current = account() ?: return
         if (!canSync(current)) return
         val last = lastCheckAt

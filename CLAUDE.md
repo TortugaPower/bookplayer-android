@@ -383,7 +383,8 @@ browserdrop/               # standalone library (no :core/:app deps), package co
     ignored, and an account entry under the old `server-settings` id is never offered.
     - A connection made or signed into again queues a `put_integration`; one removed by hand queues a
       `delete_integration` (or the save of another account here on the same server), which removes it on every device.
-      Both ride the preferences lane, one task per host, which reads what's saved under it when it runs. A sign-in at a
+      Both ride the preferences lane, one task per host, which reads what's saved under it when it runs (a save with nothing
+      saved under its host any more sends nothing). A sign-in at a
       new address queues only the new host: the old one stays on the account until removed by hand.
     - Each server has a `uuid` (`ExternalServerEntity.uuid`: lowercase v4, made at first connect as library uuids are;
       servers saved before got one in `MIGRATION_15_16`), sent with every save. The account keeps the first uuid it got
@@ -401,7 +402,8 @@ browserdrop/               # standalone library (no :core/:app deps), package co
       alone, so a mistaken removal costs only the password. A host never confirmed is sent, once per launch. A failed
       read or a 404 changes nothing.
     - Media Servers offers the account's servers not connected here (by hostId or address) while sync is active; in
-      edit mode one can be removed from the account. A streamed book whose server isn't here looks its hostId up on the
+      edit mode one can be removed from the account. Every removal there asks first, and says when it
+      reaches the account and the other devices. A streamed book whose server isn't here looks its hostId up on the
       account (`MissingServerPrompt`: a GET every time, 5 s) and asks to sign in to it: header values and the password
       first when it has headers (`RestoreCredentialsScreen`, iOS `SavedServerSignInView`), then it plays if it's still
       the book loaded.

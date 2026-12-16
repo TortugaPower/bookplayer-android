@@ -20,7 +20,9 @@ import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import com.tortugapower.audiobookplayer.repository.RoomSyncTaskRepository
 import com.tortugapower.audiobookplayer.repository.TokenCipher
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
@@ -211,16 +213,15 @@ class IntegrationSyncTest {
         )
     }
 
-    @Test fun `a save for a host with nothing saved here any more removes it`() = runBlocking {
-        web.enqueue(json(200, """{"success":true}"""))
+    @Test fun `a save for a host with nothing saved here any more sends nothing, so the host stays on the account`() = runBlocking {
+        // The server was signed in to again at a new address before its queued save ran: the old host stays
+        val moved = save(type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://moved.example.com", stableId = null)
 
         val done = PutIntegrationProcessor(servers) { api }
-            .process(task(SyncTaskFactory.JOB_PUT_INTEGRATION, """{"hostId":"jf-1","serverId":3}"""))
+            .process(task(SyncTaskFactory.JOB_PUT_INTEGRATION, """{"hostId":"https://old.example.com","serverId":${moved.id}}"""))
 
         assertTrue(done)
-        val request = web.takeRequest(1, TimeUnit.SECONDS)!!
-        assertEquals("DELETE", request.method)
-        assertEquals("""{"hostId":"jf-1"}""", request.body.readUtf8())
+        assertEquals(0, web.requestCount)
     }
 
     @Test fun `a 422 is dropped, never retried or parked`() = runBlocking {
@@ -593,6 +594,34 @@ class IntegrationSyncTest {
         assertEquals(1, web.requestCount)
     }
 
+    @Test fun `two checks that overlap count one miss, not two`() = runBlocking {
+        save()
+        store.stored = SavedIntegrationStore.Stored("acct-1", confirmed = listOf("jf-1"), initialSentFor = "acct-1")
+        // The first check waits on its first read of what's kept, past the interval already: the second starts then
+        val reading = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val slowStore = object : SavedIntegrationStore {
+            override suspend fun read(): SavedIntegrationStore.Stored? {
+                reading.await()
+                return store.read()
+            }
+            override suspend fun write(stored: SavedIntegrationStore.Stored?) = store.write(stored)
+        }
+        val sync = IntegrationSync(servers, tasks, { account }, { api }, {}, { clock }, slowStore)
+        clock = IntegrationSync.CHECK_INTERVAL_MS
+        web.enqueue(json(200, emptyListing))
+        web.enqueue(json(200, emptyListing))
+
+        val first = launch { sync.checkAccount() }
+        val second = launch { sync.checkAccount() }
+        yield()
+        reading.complete(Unit)
+        first.join()
+        second.join()
+
+        assertEquals(1, web.requestCount)
+        assertEquals("one miss keeps it", 1, servers.allServers.first().size)
+    }
+
     @Test fun `a check stops when something was queued while the list was on its way`() = runBlocking {
         val server = save()
         store.stored = SavedIntegrationStore.Stored("acct-1", confirmed = listOf("jf-1"), initialSentFor = "acct-1")
@@ -690,6 +719,19 @@ class IntegrationSyncTest {
         // Sync off: nothing offered, so removing one always reaches the API
         sync.onAccountState("acct-1", syncActive = false)
         assertTrue(sync.savedServers.first().isEmpty())
+    }
+
+    @Test fun `a removal reaches the account only while sync is active`() = runBlocking {
+        val sync = sync()
+        assertFalse(sync.syncActive.first())
+
+        sync.onAccountState("acct-1", syncActive = true)
+        assertTrue(sync.syncActive.first())
+        sync.onAccountState("acct-1", syncActive = false)
+        assertFalse("a lapse", sync.syncActive.first())
+        sync.onAccountState("acct-1", syncActive = true)
+        sync.onAccountState(null, syncActive = true)
+        assertFalse("signed out", sync.syncActive.first())
     }
 
     @Test fun `removing a saved server from Media Servers queues its removal and stops offering it`() = runBlocking {
