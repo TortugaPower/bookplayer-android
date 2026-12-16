@@ -36,6 +36,8 @@ data class SavedIntegration(
     val url: String,
     val username: String?,
     val headers: Map<String, String>,
+    /** The uuid the account keeps for it, lowercase; a restore stores the connection under it */
+    val uuid: String? = null,
 )
 
 /** The wire shapes of `/v1/user/integrations` and what they mean here: pure, so they're pinned by unit tests. */
@@ -51,6 +53,7 @@ object IntegrationPayloads {
      * apart. A blank username is an anonymous connection: none.
      */
     fun bodyFor(server: ExternalServerEntity): IntegrationBody = IntegrationBody(
+        uuid = server.uuid.lowercase(),
         hostId = ExternalServiceUtils.stableHostId(server),
         providerName = providerName(server.type),
         url = sentUrl(server.url),
@@ -92,7 +95,29 @@ object IntegrationPayloads {
             url = url,
             username = dto.username?.takeIf { it.isNotBlank() },
             headers = dto.headers.orEmpty(),
+            uuid = validUuid(dto.uuid),
         )
+    }
+
+    /** The error a save gets for a uuid another of the account's servers has: nothing was saved */
+    const val UUID_CONFLICT = "uuid_conflict"
+
+    /** [raw] as a lowercase uuid, or null when it isn't one */
+    fun validUuid(raw: String?): String? = raw?.trim()?.takeIf {
+        it.length == 36 && runCatching { java.util.UUID.fromString(it) }.isSuccess
+    }?.lowercase()
+
+    /** A new server uuid: random v4, lowercase, as library items get */
+    fun newUuid(): String = java.util.UUID.randomUUID().toString()
+
+    /**
+     * Gives every row saved here under [hostId] the [uuid] (two accounts on one server share the host, and the
+     * account keeps one uuid for it). Uuids compare case-insensitively: a row that has it already is left alone.
+     */
+    suspend fun setUuid(servers: ExternalServerRepository, hostId: String, uuid: String) {
+        servers.allServers.first()
+            .filter { ExternalServiceUtils.stableHostId(it).equals(hostId, ignoreCase = true) && !it.uuid.equals(uuid, ignoreCase = true) }
+            .forEach { servers.updateServer(it.copy(uuid = uuid.lowercase())) }
     }
 
     /**
@@ -169,7 +194,29 @@ class PutIntegrationProcessor(
         val payload = IntegrationTaskPayload.read(task) ?: return true // malformed → drop
         val server = IntegrationTaskPayload.serverFor(servers, payload)
             ?: return IntegrationPayloads.isDone(api().deleteIntegration(DeleteIntegrationBody(payload.hostId)))
-        return IntegrationPayloads.isDone(api().putIntegration(IntegrationPayloads.bodyFor(server)))
+        return try {
+            send(server)
+        } catch (e: CodedFailureException) {
+            if (e.failure.code != IntegrationPayloads.UUID_CONFLICT) throw e
+            // The uuid is another of the account's servers' (only a bug gets here): a new one, sent once more. A
+            // second conflict is thrown, and the engine drops it
+            val hostId = ExternalServiceUtils.stableHostId(server)
+            val fresh = IntegrationPayloads.newUuid()
+            IntegrationPayloads.setUuid(servers, hostId, fresh)
+            send(server.copy(uuid = fresh))
+        }
+    }
+
+    /** PUTs [server]; the account keeps the first uuid it got for the host, so an answer with another is adopted */
+    private suspend fun send(server: ExternalServerEntity): Boolean {
+        val response = api().putIntegration(IntegrationPayloads.bodyFor(server))
+        val done = IntegrationPayloads.isDone(response)
+        if (response.isSuccessful) {
+            IntegrationPayloads.validUuid(response.body()?.integration?.uuid)
+                ?.takeIf { !it.equals(server.uuid, ignoreCase = true) }
+                ?.let { IntegrationPayloads.setUuid(servers, ExternalServiceUtils.stableHostId(server), it) }
+        }
+        return done
     }
 }
 

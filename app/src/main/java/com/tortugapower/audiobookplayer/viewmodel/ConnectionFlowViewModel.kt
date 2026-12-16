@@ -544,6 +544,7 @@ class ConnectionFlowViewModel(
                 userId = result.userId,
                 replacingId = (mode as? ConnectionFlowMode.Reauth)?.server?.id,
                 restoredHostId = (mode as? ConnectionFlowMode.Restore)?.saved?.hostId,
+                restoredUuid = (mode as? ConnectionFlowMode.Restore)?.saved?.uuid,
             )
         )
         // Through the sync queue, so it reaches the API once online; the password never goes with it. The connection

@@ -27,8 +27,10 @@ class IntegrationPayloadsTest {
         stableId: String? = "82f33a82610b4869879615f9c6cb1ece",
     ) = ExternalServerEntity(
         id = 7, name = "Home", type = type, url = url, username = username, token = "secret-token",
-        customHeaders = headers, stableId = stableId, userId = "u1",
+        customHeaders = headers, stableId = stableId, userId = "u1", uuid = UUID,
     )
+
+    private val UUID = "5f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f"
 
     private fun putJson(server: ExternalServerEntity) = JsonParser.parseString(gson.toJson(IntegrationPayloads.bodyFor(server))).asJsonObject
 
@@ -37,7 +39,7 @@ class IntegrationPayloadsTest {
 
         assertEquals(
             JsonParser.parseString(
-                """{"hostId":"82f33a82610b4869879615f9c6cb1ece","providerName":"jellyfin",
+                """{"uuid":"5f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f","hostId":"82f33a82610b4869879615f9c6cb1ece","providerName":"jellyfin",
                    "url":"https://jf.example.com:8096","username":"reader","headers":{"X-Api-Key":""}}"""
             ),
             json,
@@ -51,7 +53,10 @@ class IntegrationPayloadsTest {
         val json = putJson(server(type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://abs.example.com", username = null, headers = null, stableId = null))
 
         assertEquals(
-            JsonParser.parseString("""{"hostId":"https://abs.example.com","providerName":"audiobookshelf","url":"https://abs.example.com","headers":{}}"""),
+            JsonParser.parseString(
+                """{"uuid":"5f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f","hostId":"https://abs.example.com","providerName":"audiobookshelf",
+                   "url":"https://abs.example.com","headers":{}}"""
+            ),
             json,
         )
         assertFalse(json.has("port"))
@@ -73,10 +78,11 @@ class IntegrationPayloadsTest {
     @Test fun `a GET decodes, with nulls and empty headers`() {
         val response = gson.fromJson(
             """{"integrations":[
-                {"hostId":"https://abs.example.com","providerName":"audiobookshelf","url":"https://abs.example.com",
-                 "port":13378,"username":null,"headers":{},"updatedAt":"2026-12-11T10:00:00.000Z"},
-                {"hostId":"82f33a82610b4869879615f9c6cb1ece","providerName":"jellyfin","url":"https://jf.example.com:8096",
-                 "port":null,"username":"reader","headers":{"CF-Access-Client-Id":"id"},"updatedAt":"2026-12-11T10:00:00Z"}
+                {"uuid":"5F0C1D2E-3A4B-4C5D-8E6F-7A8B9C0D1E2F","hostId":"https://abs.example.com","providerName":"audiobookshelf",
+                 "url":"https://abs.example.com","port":13378,"username":null,"headers":{},"updatedAt":"2026-12-11T10:00:00.000Z"},
+                {"uuid":null,"hostId":"82f33a82610b4869879615f9c6cb1ece","providerName":"jellyfin","url":"https://jf.example.com:8096",
+                 "port":null,"username":"reader","headers":{"CF-Access-Client-Id":""},"updatedAt":"2026-12-11T10:00:00Z"},
+                {"uuid":"not-a-uuid","hostId":"jf-2","providerName":"jellyfin","url":"https://jf2.example.com","headers":{}}
             ]}""",
             IntegrationsResponse::class.java,
         )
@@ -84,12 +90,14 @@ class IntegrationPayloadsTest {
 
         assertEquals(
             listOf(
-                // A port kept apart goes into the address that has none
-                SavedIntegration("https://abs.example.com", ExternalServiceType.AUDIOBOOKSHELF, "https://abs.example.com:13378", null, emptyMap()),
+                // A port kept apart goes into the address that has none; the uuid is kept lowercase
+                SavedIntegration("https://abs.example.com", ExternalServiceType.AUDIOBOOKSHELF, "https://abs.example.com:13378", null, emptyMap(), UUID),
                 SavedIntegration(
                     "82f33a82610b4869879615f9c6cb1ece", ExternalServiceType.JELLYFIN, "https://jf.example.com:8096",
-                    "reader", mapOf("CF-Access-Client-Id" to "id"),
+                    "reader", mapOf("CF-Access-Client-Id" to ""),
                 ),
+                // One that isn't a uuid is none: a restore makes its own, and the account answers with its uuid
+                SavedIntegration("jf-2", ExternalServiceType.JELLYFIN, "https://jf2.example.com", null, emptyMap()),
             ),
             saved,
         )

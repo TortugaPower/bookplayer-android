@@ -32,6 +32,8 @@ interface IntegrationsApi {
  * as null: a PUT replaces the whole server, so an omitted port or username clears it there.
  */
 data class IntegrationBody(
+    /** The server's uuid here ([com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity.uuid]) */
+    @SerializedName("uuid") val uuid: String?,
     /** The id the server's external resources carry ([com.tortugapower.audiobookplayer.logic.ExternalServiceUtils.stableHostId]) */
     @SerializedName("hostId") val hostId: String,
     /** The provider name external resources carry: `jellyfin`, `audiobookshelf` */
@@ -47,6 +49,8 @@ data class DeleteIntegrationBody(@SerializedName("hostId") val hostId: String)
 
 /** A saved server as the API lists it */
 data class IntegrationDto(
+    /** The uuid the account keeps for this hostId: the first one it got */
+    @SerializedName("uuid") val uuid: String? = null,
     @SerializedName("hostId") val hostId: String? = null,
     @SerializedName("providerName") val providerName: String? = null,
     @SerializedName("url") val url: String? = null,

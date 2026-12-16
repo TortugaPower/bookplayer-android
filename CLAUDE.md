@@ -385,6 +385,12 @@ browserdrop/               # standalone library (no :core/:app deps), package co
       `delete_integration` (or the save of another account here on the same server), which removes it on every device.
       Both ride the preferences lane, one task per host, which reads what's saved under it when it runs. A sign-in at a
       new address queues only the new host: the old one stays on the account until removed by hand.
+    - Each server has a `uuid` (`ExternalServerEntity.uuid`: lowercase v4, made at first connect as library uuids are;
+      servers saved before got one in `MIGRATION_15_16`), sent with every save. The account keeps the first uuid it got
+      for a hostId: a save answered with another adopts it on every row of that host (uuids compare case-insensitively),
+      and a `uuid_conflict` gets a new uuid and is sent once more (a second one is dropped). A restore takes the
+      account's uuid when it lands on the restored hostId; a second account on a server takes the host's; a sign-in at
+      a new address gets a new one, since its old entry keeps the old. Items carry the hostId, never the uuid.
     - Once per signed-in account (`onAccountState`; forgotten on sign-out and on a lapse), every server here goes up,
       except the hosts the account was already seen to list.
     - The account check (`checkAccount`, on a library root refresh, at most every 5 minutes, after that send, with a
