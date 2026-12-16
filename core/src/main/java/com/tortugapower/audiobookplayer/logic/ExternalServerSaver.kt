@@ -27,6 +27,8 @@ object ExternalServerSaver {
          * resolve to the new row ([IntegrationPayloads.stableIdForRestore]).
          */
         val restoredHostId: String? = null,
+        /** The uuid the account keeps for [restoredHostId]: the restored connection is stored under it */
+        val restoredUuid: String? = null,
     )
 
     data class Result(
@@ -77,18 +79,41 @@ object ExternalServerSaver {
             userId = signIn.userId ?: existing?.userId,
         )
 
+        val saved = server.copy(uuid = uuidFor(repository, signIn, server, existing))
         val result = if (existing != null) {
-            repository.updateServer(server)
+            repository.updateServer(saved)
             val stale = existing.takeIf {
                 signIn.type == ExternalServiceType.AUDIOBOOKSHELF && it.token != null && it.token != signIn.token
             }
-            Result(server, stale)
+            Result(saved, stale)
         } else {
-            val id = repository.saveServer(server)
-            Result(server.copy(id = id), null)
+            val id = repository.saveServer(saved)
+            Result(saved.copy(id = id), null)
         }
         // Playback streams with the new token right away (a play waiting on this sign-in starts at once)
         PlaybackManager.registerServer(result.server)
         return result
+    }
+
+    /**
+     * The uuid [server] is saved under (IntegrationSync): the account's, for a restore that kept the restored hostId;
+     * else the one this server already has here (its row, or another account's row on the same host); else a new one.
+     * A server whose hostId changed (signed in again at a new address) gets a new one: its old entry stays on the
+     * account with the old uuid, which a save under the new hostId would conflict with.
+     */
+    private suspend fun uuidFor(
+        repository: ExternalServerRepository,
+        signIn: SignIn,
+        server: ExternalServerEntity,
+        existing: ExternalServerEntity?,
+    ): String {
+        val hostId = ExternalServiceUtils.stableHostId(server)
+        fun sameHost(row: ExternalServerEntity) = ExternalServiceUtils.stableHostId(row).equals(hostId, ignoreCase = true)
+        IntegrationPayloads.validUuid(signIn.restoredUuid)
+            ?.takeIf { signIn.restoredHostId.equals(hostId, ignoreCase = true) }
+            ?.let { return it }
+        existing?.takeIf(::sameHost)?.let { return it.uuid }
+        repository.allServers.first().firstOrNull { it.id != existing?.id && sameHost(it) }?.let { return it.uuid }
+        return IntegrationPayloads.newUuid()
     }
 }

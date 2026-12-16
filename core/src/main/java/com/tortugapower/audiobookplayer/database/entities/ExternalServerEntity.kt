@@ -1,5 +1,6 @@
 package com.tortugapower.audiobookplayer.database.entities
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -28,5 +29,10 @@ data class ExternalServerEntity(
     // identity a re-auth matches on so the same account replaces its row while a second account on
     // the same server stays separate (iOS keys its store on url + userID). Null for rows saved
     // before the column existed; those fall back to matching on username. Not a credential.
-    val userId: String? = null
+    val userId: String? = null,
+    // The server's own id on the BookPlayer account (IntegrationSync): a lowercase v4 uuid made here at first connect,
+    // as library item uuids are, and sent with every save. The account keeps the first one it got for a hostId, so a
+    // save answered with another adopts it. Items don't carry it (they carry the hostId). Not a credential.
+    @ColumnInfo(defaultValue = "")
+    val uuid: String = java.util.UUID.randomUUID().toString(),
 )

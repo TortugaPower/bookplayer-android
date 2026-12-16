@@ -205,7 +205,8 @@ class IntegrationSyncTest {
         assertEquals("PUT", request.method)
         assertEquals("/v1/user/integrations", request.path)
         assertEquals(
-            """{"hostId":"jf-1","providerName":"jellyfin","url":"https://jf.example.com:8096","username":"reader","headers":{"X-Api-Key":""}}""",
+            """{"uuid":"${server.uuid}","hostId":"jf-1","providerName":"jellyfin","url":"https://jf.example.com:8096","username":"reader",""" +
+                """"headers":{"X-Api-Key":""}}""",
             request.body.readUtf8(),
         )
     }
@@ -289,6 +290,147 @@ class IntegrationSyncTest {
         save()
         assertTrue(DeleteIntegrationProcessor(servers) { api }.process(task(SyncTaskFactory.JOB_DELETE_INTEGRATION, """{"hostId":"jf-1"}""")))
         assertEquals(1, web.requestCount)
+    }
+
+    // MARK: - The server's uuid
+
+    private val accountUuid = "0b6a5e2c-9d41-4f8e-a3c7-5e1d2f9b8a70"
+
+    private suspend fun uuids(): Map<String?, String> = servers.allServers.first().associate { it.userId to it.uuid }
+
+    @Test fun `a save answered with another uuid adopts it, for every account here on the host`() = runBlocking {
+        val first = save(userId = "u1")
+        save(userId = "u2", username = "other")
+        val elsewhere = save(url = "https://other.example.com", stableId = "jf-9", userId = "u3")
+        // Another device connected the server first: the account keeps its uuid
+        web.enqueue(json(200, """{"integration":{"uuid":"${accountUuid.uppercase()}","hostId":"jf-1"}}"""))
+
+        assertTrue(
+            PutIntegrationProcessor(servers) { api }
+                .process(task(SyncTaskFactory.JOB_PUT_INTEGRATION, """{"hostId":"jf-1","serverId":${first.id}}"""))
+        )
+
+        assertEquals(mapOf("u1" to accountUuid, "u2" to accountUuid, "u3" to elsewhere.uuid), uuids())
+    }
+
+    @Test fun `uuids compare without case, so the same one in capitals isn't adopted`() = runBlocking {
+        val server = save()
+        servers.updateServer(server.copy(uuid = accountUuid.uppercase()))
+        web.enqueue(json(200, """{"integration":{"uuid":"$accountUuid","hostId":"jf-1"}}"""))
+
+        PutIntegrationProcessor(servers) { api }
+            .process(task(SyncTaskFactory.JOB_PUT_INTEGRATION, """{"hostId":"jf-1","serverId":${server.id}}"""))
+
+        assertEquals(accountUuid.uppercase(), servers.allServers.first().single().uuid)
+        assertTrue(web.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8().contains("\"uuid\":\"$accountUuid\""))
+    }
+
+    @Test fun `a uuid conflict gets a new uuid and the save goes once more`() = runBlocking {
+        val server = save()
+        web.enqueue(json(409, """{"message":"uuid already used","error":"uuid_conflict"}"""))
+        web.enqueue(json(200, """{"integration":{"hostId":"jf-1"}}"""))
+
+        assertTrue(
+            PutIntegrationProcessor(servers) { api }
+                .process(task(SyncTaskFactory.JOB_PUT_INTEGRATION, """{"hostId":"jf-1","serverId":${server.id}}"""))
+        )
+
+        val uuidSent = Regex("\"uuid\":\"([^\"]+)\"")
+        val first = uuidSent.find(web.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8())!!.groupValues[1]
+        val second = uuidSent.find(web.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8())!!.groupValues[1]
+        assertEquals(server.uuid, first)
+        val kept = servers.allServers.first().single().uuid
+        assertEquals("the new one is kept here and sent", kept, second)
+        assertFalse(kept.equals(server.uuid, ignoreCase = true))
+        assertNotNull(IntegrationPayloads.validUuid(kept))
+    }
+
+    @Test fun `a second uuid conflict is dropped, not sent forever`() = runBlocking {
+        val server = save()
+        web.enqueue(json(409, """{"message":"uuid already used","error":"uuid_conflict"}"""))
+        web.enqueue(json(409, """{"message":"uuid already used","error":"uuid_conflict"}"""))
+
+        try {
+            PutIntegrationProcessor(servers) { api }
+                .process(task(SyncTaskFactory.JOB_PUT_INTEGRATION, """{"hostId":"jf-1","serverId":${server.id}}"""))
+            fail("the second conflict is thrown")
+        } catch (e: CodedFailureException) {
+            assertSame(SyncFailureAction.Drop, SyncFailurePolicy.action(e, SyncTaskFactory.JOB_PUT_INTEGRATION, parkingEnabled = true))
+        }
+        assertEquals(2, web.requestCount)
+    }
+
+    private fun signIn(
+        type: ExternalServiceType = ExternalServiceType.JELLYFIN,
+        url: String = "https://jf.example.com:8096",
+        stableId: String? = "jf-1",
+        userId: String = "u1",
+        restoredHostId: String? = null,
+        restoredUuid: String? = null,
+        replacingId: Long? = null,
+    ) = ExternalServerSaver.SignIn(
+        type = type, name = "Home", url = url, username = "reader", token = "tok", headers = null, stableId = stableId,
+        userId = userId, replacingId = replacingId, restoredHostId = restoredHostId, restoredUuid = restoredUuid,
+    )
+
+    @Test fun `a restored server is stored under the account's uuid and hostId`() = runBlocking {
+        val result = ExternalServerSaver.save(servers, signIn(stableId = null, restoredHostId = "jf-1", restoredUuid = accountUuid.uppercase()))
+
+        assertEquals(accountUuid, result.server.uuid)
+        assertEquals("jf-1", ExternalServiceUtils.stableHostId(result.server))
+        assertEquals(accountUuid, servers.allServers.first().single().uuid)
+    }
+
+    @Test fun `a restore that lands on another host makes its own uuid`() = runBlocking {
+        // The user corrected the AudiobookShelf address on the way in: the old entry keeps its uuid on the account
+        val result = ExternalServerSaver.save(
+            servers,
+            signIn(
+                type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://abs.example.com/abs", stableId = null,
+                restoredHostId = "https://abs.example.com", restoredUuid = accountUuid,
+            ),
+        )
+
+        assertFalse(result.server.uuid.equals(accountUuid, ignoreCase = true))
+        assertNotNull(IntegrationPayloads.validUuid(result.server.uuid))
+    }
+
+    @Test fun `a second account on a server takes the host's uuid, and signing in again keeps it`() = runBlocking {
+        val first = ExternalServerSaver.save(servers, signIn(userId = "u1")).server
+        val second = ExternalServerSaver.save(servers, signIn(userId = "u2")).server
+        val again = ExternalServerSaver.save(servers, signIn(userId = "u1")).server
+
+        assertEquals(first.uuid, second.uuid)
+        assertEquals(first.uuid, again.uuid)
+        assertEquals(first.id, again.id)
+    }
+
+    @Test fun `signing in again at a new address gets a new uuid`() = runBlocking {
+        val before = ExternalServerSaver.save(
+            servers, signIn(type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://old.example.com", stableId = null),
+        ).server
+
+        val after = ExternalServerSaver.save(
+            servers,
+            signIn(type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://moved.example.com", stableId = null, replacingId = before.id),
+        ).server
+
+        assertEquals(before.id, after.id)
+        assertFalse(after.uuid.equals(before.uuid, ignoreCase = true))
+    }
+
+    @Test fun `the account's empty header values never replace the ones here, nor its token`() = runBlocking {
+        val server = save()
+        val sync = sync()
+        ready(sync)
+
+        check(sync, listing)
+        check(sync, listing)
+
+        val here = servers.allServers.first().single()
+        assertEquals(mapOf("X-Api-Key" to "k1"), here.customHeaders)
+        assertEquals("tok", here.token)
+        assertEquals(server.uuid, here.uuid)
     }
 
     // MARK: - Sending the servers saved before
