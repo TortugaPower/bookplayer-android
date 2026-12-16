@@ -17,10 +17,12 @@ import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import com.tortugapower.audiobookplayer.repository.SyncTaskRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import retrofit2.Response
 
 /**
@@ -82,6 +84,7 @@ object IntegrationPayloads {
      * PUT sends; the API returns the headers it was sent, decrypted.
      */
     fun needsUpload(server: ExternalServerEntity, listed: List<SavedIntegration>): Boolean {
+        if (!hasReadableHeaders(server)) return false
         val body = bodyFor(server)
         val copy = listed.firstOrNull { it.type == server.type && it.hostId.equals(body.hostId, ignoreCase = true) }
             ?: return true
@@ -89,6 +92,13 @@ object IntegrationPayloads {
             copy.username != body.username ||
             copy.headers != body.headers
     }
+
+    /**
+     * Whether [server]'s stored header values could be read. One that reads as "" is one this device's key no longer
+     * opens: the database came back from a backup onto another phone, and Keystore keys never travel with it. Such a
+     * server is never sent, so the good copy another device saved isn't replaced by blanks.
+     */
+    fun hasReadableHeaders(server: ExternalServerEntity): Boolean = server.customHeaders.orEmpty().values.none { it.isEmpty() }
 
     /**
      * The saved servers not connected on this device, in the order of their addresses: what the media-server list
@@ -141,6 +151,8 @@ class PutIntegrationProcessor(
         val server = IntegrationTaskPayload.serverFor(servers, payload)
             // Removed since it was queued: its removal is queued too
             ?: return true
+        // Its headers can't be read here: the API's copy stays as it is
+        if (!IntegrationPayloads.hasReadableHeaders(server)) return true
         return IntegrationPayloads.isDone(api().putIntegration(IntegrationPayloads.bodyFor(server)))
     }
 }
@@ -246,18 +258,28 @@ class IntegrationSync(
             SyncTaskFactory.createPutIntegrationTask(syncTasks, hostId, remaining.id)
         } else {
             SyncTaskFactory.createDeleteIntegrationTask(syncTasks, hostId)
+            // Gone from the list read too, or the media-server list would offer it back at once as saved to the account
+            cache.update { current ->
+                current?.let { Cache(it.accountId, it.servers.filterNot { saved -> saved.hostId.equals(hostId, ignoreCase = true) }, it.fetchedAt) }
+            }
         }
     }
 
     /**
      * The saved connection that serves items with [hostId], or null when the API has none (or can't say): the caller
      * then offers the full connect form. Read from the list fetched at sign-in when it has it; a miss reads it again,
-     * since another device may have saved it since. A failed read is tried again a couple of times first.
+     * since another device may have saved it since. A failed read is tried again a couple of times first. Someone is
+     * waiting on the answer, so it gives up after [timeoutMs] (a slow network): null, the full connect form.
      */
-    suspend fun savedServerFor(hostId: String, type: ExternalServiceType): SavedIntegration? {
+    suspend fun savedServerFor(hostId: String, type: ExternalServiceType, timeoutMs: Long = LOOKUP_TIMEOUT_MS): SavedIntegration? {
         (cached(maxAgeMs = Long.MAX_VALUE) as? Listing.Loaded)
             ?.let { IntegrationPayloads.matching(it.servers, hostId, type) }
             ?.let { return it }
+        return withTimeoutOrNull(timeoutMs) { readSavedServer(hostId, type) }
+    }
+
+    /** [savedServerFor]'s read: retried while the API can't answer, a couple of times */
+    private suspend fun readSavedServer(hostId: String, type: ExternalServiceType): SavedIntegration? {
         var attempt = 0
         while (true) {
             when (val listing = fetch()) {
@@ -342,5 +364,8 @@ class IntegrationSync(
     companion object {
         private const val TAG = "IntegrationSync"
         const val CATCH_UP_INTERVAL_MS = 60 * 60 * 1_000L
+
+        /** How long [savedServerFor] may take, as a media-server stream lookup (MediaServerStreams) */
+        const val LOOKUP_TIMEOUT_MS = 5_000L
     }
 }

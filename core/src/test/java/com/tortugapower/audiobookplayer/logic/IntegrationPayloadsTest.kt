@@ -161,4 +161,15 @@ class IntegrationPayloadsTest {
         )
         assertEquals(listOf(first, elsewhere), IntegrationPayloads.notConnectedHere(listOf(elsewhere, first), emptyList()))
     }
+
+    @Test fun `a server whose header values can't be read here is never sent over the API's copy`() {
+        // A backup restored onto another phone: the Keystore key didn't travel, so the values read as ""
+        val restored = server(headers = mapOf("CF-Access-Client-Id" to ""))
+        val listed = listOf(SavedIntegration("82f33a82610b4869879615f9c6cb1ece", ExternalServiceType.JELLYFIN, "https://jf.example.com:8096", "reader", mapOf("CF-Access-Client-Id" to "abc")))
+
+        assertFalse(IntegrationPayloads.hasReadableHeaders(restored))
+        assertFalse(IntegrationPayloads.needsUpload(restored, listed))
+        assertFalse(IntegrationPayloads.needsUpload(restored, emptyList()))
+        assertTrue(IntegrationPayloads.hasReadableHeaders(server(headers = null)))
+    }
 }

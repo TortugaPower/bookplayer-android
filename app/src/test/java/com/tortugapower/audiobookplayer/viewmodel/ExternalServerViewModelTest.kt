@@ -23,6 +23,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -126,5 +127,15 @@ class ExternalServerViewModelTest {
         assertEquals(listOf(restorable), vm.savedElsewhere.value)
         // On Dispatchers.IO
         withTimeout(5_000) { while (refreshed == 0) kotlinx.coroutines.yield() }
+    }
+
+    @Test fun `a failure to queue the removal never crashes the delete`() = runTest(dispatcher) {
+        val server = saved().copy(token = null).also { repository.updateServer(it) }
+        val vm = ExternalServerViewModel(repository, onServerRemoved = { throw android.database.sqlite.SQLiteFullException("disk full") })
+
+        vm.deleteServer(server)
+        advanceUntilIdle()
+
+        assertTrue(repository.allServers.first().isEmpty())
     }
 }
