@@ -213,16 +213,15 @@ class IntegrationSyncTest {
         )
     }
 
-    @Test fun `a save for a host with nothing saved here any more removes it`() = runBlocking {
-        web.enqueue(json(200, """{"success":true}"""))
+    @Test fun `a save for a host with nothing saved here any more sends nothing, so the host stays on the account`() = runBlocking {
+        // The server was signed in to again at a new address before its queued save ran: the old host stays
+        val moved = save(type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://moved.example.com", stableId = null)
 
         val done = PutIntegrationProcessor(servers) { api }
-            .process(task(SyncTaskFactory.JOB_PUT_INTEGRATION, """{"hostId":"jf-1","serverId":3}"""))
+            .process(task(SyncTaskFactory.JOB_PUT_INTEGRATION, """{"hostId":"https://old.example.com","serverId":${moved.id}}"""))
 
         assertTrue(done)
-        val request = web.takeRequest(1, TimeUnit.SECONDS)!!
-        assertEquals("DELETE", request.method)
-        assertEquals("""{"hostId":"jf-1"}""", request.body.readUtf8())
+        assertEquals(0, web.requestCount)
     }
 
     @Test fun `a 422 is dropped, never retried or parked`() = runBlocking {

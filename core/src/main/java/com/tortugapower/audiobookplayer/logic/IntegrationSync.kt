@@ -182,7 +182,10 @@ object IntegrationPayloads {
 
 /**
  * Sends what's saved here under a hostId (`PUT /v1/user/integrations`), read when it runs; see
- * [SyncTaskFactory.createPutIntegrationTask]. Nothing saved under it any more: the host is removed instead.
+ * [SyncTaskFactory.createPutIntegrationTask]. Nothing saved under it any more: the task is done, and the host stays on
+ * the account. Only a removal by hand removes one ([DeleteIntegrationProcessor]; its task supersedes a queued save):
+ * a host that's gone here because the server's hostId changed (signed in again at a new address, or a Jellyfin server
+ * reporting its id) stays, since another device may still reach the server there.
  */
 class PutIntegrationProcessor(
     private val servers: ExternalServerRepository,
@@ -192,8 +195,7 @@ class PutIntegrationProcessor(
 
     override suspend fun process(task: SyncTaskEntity): Boolean {
         val payload = IntegrationTaskPayload.read(task) ?: return true // malformed → drop
-        val server = IntegrationTaskPayload.serverFor(servers, payload)
-            ?: return IntegrationPayloads.isDone(api().deleteIntegration(DeleteIntegrationBody(payload.hostId)))
+        val server = IntegrationTaskPayload.serverFor(servers, payload) ?: return true
         return try {
             send(server)
         } catch (e: CodedFailureException) {
