@@ -19,20 +19,15 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 
 /**
- * The media-server connections last read from the account's `/v1/user/integrations`, kept on the device so they stay
- * offered after a sign-out, as the library does: they're replaced only when another account signs in.
+ * What media-server sync (IntegrationSync) keeps across launches: whose it is, the hosts the account was seen to list,
+ * and the account the one-time send of this device's servers ran for.
  */
 interface SavedIntegrationStore {
-    /**
-     * The account they were read for and the connections, or null when none were kept. [confirmed]: the hostIds the
-     * account is known to hold, with when that was learned (IntegrationSync removes only those when it lacks them).
-     */
+    /** Gson leaves a field null when a kept copy lacks it */
     data class Stored(
-        val accountId: String,
-        val servers: List<SavedIntegration>,
-        val confirmed: Map<String, Long>? = emptyMap(),
-        /** Saves the account refused, by hostId (Gson leaves it null in a copy kept before it existed) */
-        val rejected: Map<String, String>? = emptyMap(),
+        val accountId: String?,
+        val confirmed: List<String>? = emptyList(),
+        val initialSentFor: String? = null,
     )
 
     suspend fun read(): Stored?
@@ -54,8 +49,8 @@ private val Context.savedIntegrationsDataStore: DataStore<Preferences> by prefer
 
 /**
  * Its own file, out of backups. The whole value is encrypted with the Keystore key the media-server credentials use,
- * since custom header values can be secrets. Unreadable (a restore elsewhere, where the key isn't), it reads as nothing
- * kept, and the next read from the API fills it again.
+ * since it names the user's servers. Unreadable (a restore elsewhere, where the key isn't), it reads as nothing kept:
+ * no host confirmed, and the one-time send runs again.
  */
 class DataStoreSavedIntegrationStore internal constructor(
     private val dataStore: DataStore<Preferences>,
@@ -75,8 +70,6 @@ class DataStoreSavedIntegrationStore internal constructor(
         val json = cipher.decrypt(sealed).takeIf { it.isNotEmpty() } ?: return null
         return try {
             gson.fromJson(json, SavedIntegrationStore.Stored::class.java)
-                // Gson skips Kotlin's null checks: a value missing a field is read as nothing kept
-                ?.takeIf { stored -> stored.accountId != null && stored.servers != null }
         } catch (e: Exception) {
             Log.w(TAG, "Couldn't read the kept media servers: ${e.javaClass.simpleName}")
             null
@@ -91,7 +84,7 @@ class DataStoreSavedIntegrationStore internal constructor(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            // A full disk or a Keystore failure: the list stays in memory for this run and is read from the API next time
+            // A full disk or a Keystore failure: what's in memory holds for this run
             Log.w(TAG, "Couldn't keep the media servers: ${e.javaClass.simpleName}")
         }
         Unit

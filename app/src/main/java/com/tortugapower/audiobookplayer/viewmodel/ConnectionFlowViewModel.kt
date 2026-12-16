@@ -155,8 +155,6 @@ class ConnectionFlowViewModel(
     },
     /** Queues the save of a connection made or signed into again on the BookPlayer API (IntegrationSync.onServerSaved) */
     private val onServerSaved: suspend (ExternalServerEntity) -> Unit = {},
-    /** Queues the removal of a connection's old host from the BookPlayer API (IntegrationSync.onServerRemoved) */
-    private val onServerRemoved: suspend (ExternalServerEntity) -> Unit = {},
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(initialState(type, mode))
@@ -551,15 +549,10 @@ class ConnectionFlowViewModel(
         // Through the sync queue, so it reaches the API once online; the password never goes with it. The connection
         // is made whatever happens to that.
         try {
+            // Only this host: signed into again at a new address (or a Jellyfin that reported its id for the first
+            // time), the old host stays on the account until it's removed by hand, since another device may still
+            // reach the server there (iOS)
             onServerSaved(saved.server)
-            // Signed into again at a new address that is the server's identity (ABS, a Jellyfin without an id): the
-            // old host leaves the account, on every device, as on iOS; the new one is the saved connection now
-            val replaced = (mode as? ConnectionFlowMode.Reauth)?.server
-            if (replaced != null &&
-                !ExternalServiceUtils.stableHostId(replaced).equals(ExternalServiceUtils.stableHostId(saved.server), ignoreCase = true)
-            ) {
-                onServerRemoved(replaced)
-            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -644,7 +637,6 @@ class ConnectionFlowViewModelFactory(
                 type, mode, repository,
                 ssoAvailableOnDevice = ssoAvailableOnDevice,
                 onServerSaved = integrations::onServerSaved,
-                onServerRemoved = integrations::onServerRemoved,
             ) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")

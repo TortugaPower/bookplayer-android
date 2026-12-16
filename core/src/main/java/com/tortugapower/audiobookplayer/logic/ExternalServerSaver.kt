@@ -72,7 +72,7 @@ object ExternalServerSaver {
             // Re-auth keeps the user's library choice, same as iOS.
             selectedLibraryId = existing?.selectedLibraryId,
             stableId = signIn.restoredHostId
-                ?.let { IntegrationPayloads.stableIdForRestore(it, reportedStableId, signIn.url) }
+                ?.let { IntegrationPayloads.stableIdForRestore(signIn.type, it, reportedStableId, signIn.url) }
                 ?: reportedStableId,
             userId = signIn.userId ?: existing?.userId,
         )

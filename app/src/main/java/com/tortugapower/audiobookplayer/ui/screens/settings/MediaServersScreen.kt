@@ -105,6 +105,7 @@ fun MediaServersScreen(
                         onServerClick = onServerClick,
                         onInfoClick = { showServerInfo = it },
                         onSavedClick = { restoring = it },
+                        onSavedRemove = { viewModel.removeSaved(it) },
                     )
                 }
             }
@@ -164,6 +165,7 @@ fun ServerTypeSection(
     onInfoClick: (ExternalServerEntity) -> Unit,
     saved: List<SavedIntegration> = emptyList(),
     onSavedClick: (SavedIntegration) -> Unit = {},
+    onSavedRemove: (SavedIntegration) -> Unit = {},
 ) {
     Column {
         Row(
@@ -206,7 +208,12 @@ fun ServerTypeSection(
                     )
                 }
                 saved.forEach { entry ->
-                    SavedServerItem(saved = entry, onClick = { onSavedClick(entry) })
+                    SavedServerItem(
+                        saved = entry,
+                        isEditing = isEditing,
+                        onClick = { onSavedClick(entry) },
+                        onRemoveClick = { onSavedRemove(entry) },
+                    )
                 }
             }
         }
@@ -262,9 +269,12 @@ fun ServerItem(
     }
 }
 
-/** A server saved to the user's BookPlayer account but not connected here: signing in asks only for its password */
+/**
+ * A server saved to the user's BookPlayer account but not connected here: signing in asks only for its password.
+ * Removed in edit mode, it leaves the account, and so every device.
+ */
 @Composable
-private fun SavedServerItem(saved: SavedIntegration, onClick: () -> Unit) {
+private fun SavedServerItem(saved: SavedIntegration, isEditing: Boolean, onClick: () -> Unit, onRemoveClick: () -> Unit) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
         shape = RoundedCornerShape(16.dp),
@@ -276,6 +286,12 @@ private fun SavedServerItem(saved: SavedIntegration, onClick: () -> Unit) {
             modifier = Modifier.padding(16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (isEditing) {
+                IconButton(onClick = onRemoveClick) {
+                    Icon(Icons.Default.RemoveCircle, contentDescription = stringResource(id = R.string.media_servers_delete_button_description), tint = MaterialTheme.colorScheme.error)
+                }
+            }
+
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     // The API keeps no name: the address names it until the server reports one at sign-in

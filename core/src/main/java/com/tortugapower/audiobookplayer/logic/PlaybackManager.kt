@@ -1344,9 +1344,10 @@ object PlaybackManager {
 
     /**
      * Plays the item [missing] was prompted for, now that a server was connected from the prompt: the play the user
-     * asked for before. Only when the server connected is the one the item streams from; false otherwise (or when the
-     * item is gone), and nothing plays. [promptAgain]: still not the item's server (a restored Jellyfin answering with
-     * another id), the prompt shows again, so the play the user asked for never ends in nothing.
+     * asked for before. Only while it's still the item loaded (iOS: something else played meanwhile wins), and when the
+     * server connected is the one the item streams from; false otherwise (or when the item is gone), and nothing plays.
+     * [promptAgain]: still not the item's server (a restored Jellyfin answering with another id), the prompt shows
+     * again, so the play the user asked for never ends in nothing.
      */
     suspend fun playAfterServerConnected(
         context: Context,
@@ -1354,6 +1355,7 @@ object PlaybackManager {
         promptAgain: Boolean = false,
     ): Boolean {
         val uuid = missing.itemUuid ?: return false
+        if (_currentItem.value?.uuid != uuid) return false
         val item = withContext(Dispatchers.IO) { getRepository(context).getItemById(uuid) } ?: return false
         val stillMissing = missingExternalServerPrompt(context, item, File(context.filesDir, "Processed"))
         if (stillMissing != null) {

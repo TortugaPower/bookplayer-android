@@ -197,13 +197,6 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
             syncTasks = syncTaskRepository,
             account = { accountRepository.getAccount() },
             store = com.tortugapower.audiobookplayer.logic.DataStoreSavedIntegrationStore(this),
-            // As a removal by hand does: the session this device held on it ends
-            revoke = { server ->
-                server.token?.let { token ->
-                    com.tortugapower.audiobookplayer.network.ExternalServiceFactory.getService(server.type)
-                        .revokeToken(server.url, token, server.customHeaders)
-                }
-            },
         )
 
         val librarySortStore = LibrarySortStore(DataStorePreferencesStore(this))
@@ -268,8 +261,6 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
             buildEngine = { onFailure ->
                 PhoneSyncEngine.build(
                     this, syncTaskRepository, accountRepository, externalServerRepository, firstSync, syncPauseReporter, onFailure,
-                    onIntegrationSaved = integrationSync::onSavedToAccount,
-                    onIntegrationRejected = integrationSync::onRejectedByAccount,
                 )
             },
             onFailed = { io.sentry.Sentry.captureException(it) },
@@ -332,8 +323,6 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 forcePreferencesPull()
-                // Connections the API lacks go up (made before it kept them, or while FREE): at most once an hour
-                appScope.launch(Dispatchers.IO) { integrationSync.catchUp() }
                 appScope.launch(Dispatchers.IO) { parkedTaskRetry.onForeground(StorageMonitor.isCritical) }
                 // An engine that failed is built again (only here, not for every new task)
                 syncRuntime.onAppOpened()
@@ -347,19 +336,17 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
             }
         })
         appScope.launch {
-            // The saved media servers read belong to the account: another account's sign-in replaces them, a sign-out
-            // keeps them (as the library stays)
+            // Media-server sync follows the account and its sync access: a sign-out forgets the confirmed servers, and
+            // sync turning on sends this device's servers once for the account
             accountRepository.getAccountFlow()
-                .map { it?.id }
+                .map { it?.id to com.tortugapower.audiobookplayer.logic.TaskAccessPolicy.canAccessSyncService(it?.tier) }
                 .distinctUntilChanged()
-                .collect { integrationSync.onAccountChanged(it) }
+                .collect { (id, syncActive) -> integrationSync.onAccountState(id, syncActive) }
         }
         appScope.launch {
             PreferencesPullTriggers.onSyncAccountChange(accountRepository.getAccountFlow())
                 .collect {
                     forcePreferencesPull()
-                    // The account's saved connections, read now for a streamed item's reconnect, and ours sent up
-                    launch(Dispatchers.IO) { integrationSync.catchUp(force = true) }
                     // A sign-in (or a subscription) starts this device's first sync right away, whatever
                     // screen is showing (iOS runs it when sync turns on)
                     firstSync.request()

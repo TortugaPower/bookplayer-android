@@ -32,8 +32,10 @@ class ExternalServerViewModel(
     private val onServerRemoved: suspend (ExternalServerEntity) -> Unit = {},
     /** The servers saved to the account (IntegrationSync.savedServers) */
     savedServers: Flow<List<SavedIntegration>> = flowOf(emptyList()),
-    /** Reads them again when the last read is old: the list was just opened */
+    /** Reads them: the list was just opened (IntegrationSync.refreshSaved) */
     refreshSaved: suspend () -> Unit = {},
+    /** Removes a server saved to the account and not connected here from the account (IntegrationSync.removeSaved) */
+    private val onSavedRemoved: suspend (SavedIntegration) -> Unit = {},
 ) : ViewModel() {
     val servers: StateFlow<List<ExternalServerEntity>> = repository.allServers.stateIn(
         scope = viewModelScope,
@@ -67,6 +69,22 @@ class ExternalServerViewModel(
         val trimmed = name.trim()
         if (trimmed.isEmpty() || trimmed == server.name) return
         viewModelScope.launch { repository.updateServer(server.copy(name = trimmed)) }
+    }
+
+    /** A server saved to the account, not connected here, removed from the account: from every device */
+    fun removeSaved(entry: SavedIntegration) {
+        viewModelScope.launch {
+            // Queued even if Media Servers closes meanwhile, as a delete is
+            withContext(NonCancellable) {
+                try {
+                    onSavedRemoved(entry)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("ExternalServerViewModel", "Couldn't queue the saved server's removal: ${e.javaClass.simpleName}")
+                }
+            }
+        }
     }
 
     fun deleteServer(server: ExternalServerEntity) {
@@ -104,7 +122,8 @@ class ExternalServerViewModelFactory(private val repository: ExternalServerRepos
                 onServerRemoved = integrations::onServerRemoved,
                 savedServers = integrations.savedServers,
                 // Another device may have saved one since the app was opened
-                refreshSaved = { integrations.catchUp(maxAgeMs = SAVED_SERVERS_MAX_AGE_MS) },
+                refreshSaved = integrations::refreshSaved,
+                onSavedRemoved = integrations::removeSaved,
             ) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")
@@ -112,4 +131,3 @@ class ExternalServerViewModelFactory(private val repository: ExternalServerRepos
 }
 
 /** How old the saved servers read may be when the media-server list opens */
-private const val SAVED_SERVERS_MAX_AGE_MS = 5 * 60 * 1_000L

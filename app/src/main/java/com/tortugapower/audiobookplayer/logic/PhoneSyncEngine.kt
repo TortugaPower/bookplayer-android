@@ -15,9 +15,6 @@ internal object PhoneSyncEngine {
         firstSync: FirstSyncCoordinator,
         syncPauseReporter: SyncPauseReporter,
         onFailure: (Throwable) -> Unit,
-        /** The account took a media server's save: IntegrationSync.onSavedToAccount */
-        onIntegrationSaved: suspend (hostId: String) -> Unit = {},
-        onIntegrationRejected: suspend (hostId: String, fingerprint: String) -> Unit = { _, _ -> },
     ): TaskConcurrencyManager {
         val processors = listOf(
             FetchContentsProcessor(
@@ -43,7 +40,7 @@ internal object PhoneSyncEngine {
             ExternalUpdateProcessor(context),
             PreferenceUploadProcessor(),
             PreferenceFetchProcessor(context, repository),
-            PutIntegrationProcessor(externalServers, onSaved = onIntegrationSaved, onRejected = onIntegrationRejected),
+            PutIntegrationProcessor(externalServers),
             DeleteIntegrationProcessor(externalServers),
         )
         return TaskConcurrencyManager(

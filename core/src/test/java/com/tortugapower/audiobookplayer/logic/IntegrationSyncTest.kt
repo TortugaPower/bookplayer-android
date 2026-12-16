@@ -11,7 +11,11 @@ import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
 import com.tortugapower.audiobookplayer.database.entities.SyncTaskEntity
 import com.tortugapower.audiobookplayer.database.entities.SyncTaskStatus
+import com.tortugapower.audiobookplayer.network.DeleteIntegrationBody
+import com.tortugapower.audiobookplayer.network.IntegrationBody
+import com.tortugapower.audiobookplayer.network.IntegrationResponse
 import com.tortugapower.audiobookplayer.network.IntegrationsApi
+import com.tortugapower.audiobookplayer.network.IntegrationsResponse
 import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import com.tortugapower.audiobookplayer.repository.RoomSyncTaskRepository
 import com.tortugapower.audiobookplayer.repository.TokenCipher
@@ -34,10 +38,10 @@ import org.robolectric.RobolectricTestRunner
 import java.util.concurrent.TimeUnit
 
 /**
- * Saved media-server connections on the BookPlayer API, end to end against a MockWebServer and a real in-memory Room:
- * what's queued when a connection is made or removed, what the processors send and how each answer is taken (a 422 is
- * dropped, a 500 retried, a 404 means the API doesn't have the feature), and how a new device finds the connection
- * an item's hostId points at.
+ * Saved media-server connections on the BookPlayer API, end to end against a MockWebServer and a real in-memory Room,
+ * as iOS ships them (TortugaPower/BookPlayer#1730): what's queued when a connection is made or removed, what the
+ * processors send and how each answer is taken, the one-time send of this device's servers, the account check that
+ * keeps them in step with the account, and how a new device finds the connection an item's hostId points at.
  */
 @RunWith(RobolectricTestRunner::class)
 class IntegrationSyncTest {
@@ -49,10 +53,21 @@ class IntegrationSyncTest {
     private lateinit var web: MockWebServer
     private lateinit var api: IntegrationsApi
     private var account: AccountEntity? = account(AccountTier.PRO)
+    private var clock = 0L
+    private val store = MemoryStore()
 
     private object PlainCipher : TokenCipher {
         override fun encrypt(plaintext: String) = plaintext
         override fun decrypt(stored: String) = stored
+    }
+
+    /** What the device keeps across launches, in memory: a second IntegrationSync over it is the next launch */
+    private class MemoryStore : SavedIntegrationStore {
+        var stored: SavedIntegrationStore.Stored? = null
+        override suspend fun read() = stored
+        override suspend fun write(stored: SavedIntegrationStore.Stored?) {
+            this.stored = stored
+        }
     }
 
     private fun account(tier: AccountTier, id: String = "acct-1") =
@@ -75,13 +90,14 @@ class IntegrationSyncTest {
         db.close()
     }
 
-    private fun sync(retryDelaysMs: List<Long> = listOf(0L, 0L)) = IntegrationSync(
+    private fun sync(api: IntegrationsApi = this.api) = IntegrationSync(
         servers = servers,
         syncTasks = tasks,
         account = { account },
         api = { api },
         awaitToken = {},
-        retryDelaysMs = retryDelaysMs,
+        now = { clock },
+        store = store,
     )
 
     private suspend fun save(
@@ -104,6 +120,20 @@ class IntegrationSyncTest {
 
     private val listing = """{"integrations":[{"hostId":"jf-1","providerName":"jellyfin","url":"https://jf.example.com:8096",
         "port":null,"username":"reader","headers":{"X-Api-Key":""},"updatedAt":"2026-12-11T10:00:00Z"}]}"""
+    private val emptyListing = """{"integrations":[]}"""
+
+    /** Sync turned on for the account (the one-time send ran) and the queue it filled has gone out */
+    private suspend fun ready(sync: IntegrationSync) {
+        sync.onAccountState(account!!.id, syncActive = true)
+        tasks.deleteAllTasks()
+    }
+
+    /** An account check, past the interval since the last one, answered with [body] */
+    private suspend fun check(sync: IntegrationSync, body: String) {
+        clock += IntegrationSync.CHECK_INTERVAL_MS
+        web.enqueue(json(200, body))
+        sync.checkAccount()
+    }
 
     // MARK: - Queueing
 
@@ -126,6 +156,7 @@ class IntegrationSyncTest {
         val server = save()
 
         sync().onServerSaved(server)
+        sync().onAccountState(account!!.id, syncActive = false)
         servers.deleteServer(server)
         sync().onServerRemoved(server)
 
@@ -179,15 +210,19 @@ class IntegrationSyncTest {
         )
     }
 
-    @Test fun `a save for a server removed since sends nothing`() = runBlocking {
+    @Test fun `a save for a host with nothing saved here any more removes it`() = runBlocking {
+        web.enqueue(json(200, """{"success":true}"""))
+
         val done = PutIntegrationProcessor(servers) { api }
             .process(task(SyncTaskFactory.JOB_PUT_INTEGRATION, """{"hostId":"jf-1","serverId":3}"""))
 
         assertTrue(done)
-        assertEquals(0, web.requestCount)
+        val request = web.takeRequest(1, TimeUnit.SECONDS)!!
+        assertEquals("DELETE", request.method)
+        assertEquals("""{"hostId":"jf-1"}""", request.body.readUtf8())
     }
 
-    @Test fun `a 422 is dropped, never retried`() = runBlocking {
+    @Test fun `a 422 is dropped, never retried or parked`() = runBlocking {
         val server = save()
         web.enqueue(json(422, """{"message":"url must be a valid http(s) URL","error":"invalid_request"}"""))
 
@@ -216,45 +251,6 @@ class IntegrationSyncTest {
         } catch (e: CodedFailureException) {
             assertSame(SyncFailureAction.VerifyAccount, SyncFailurePolicy.action(e, SyncTaskFactory.JOB_PUT_INTEGRATION, parkingEnabled = true))
         }
-    }
-
-    @Test fun `a removed server leaves the account's list at once`() = runBlocking {
-        val sync = sync()
-        val server = save()
-        web.enqueue(json(200, listing))
-        sync.catchUp(force = true)
-        assertEquals(listOf("jf-1"), sync.savedServers.first().map { it.hostId })
-
-        servers.deleteServer(server)
-        sync.onServerRemoved(server)
-
-        // Not offered back as "saved to your account" while its DELETE waits in the queue
-        assertTrue(sync.savedServers.first().isEmpty())
-    }
-
-    @Test fun `a server removed here and added back while signed out is sent, not removed`() = runBlocking {
-        val sync = sync()
-        val server = save()
-        web.enqueue(json(200, listing))
-        sync.catchUp(force = true)
-
-        servers.deleteServer(server)
-        sync.onServerRemoved(server)
-        // Its DELETE ran
-        tasks.deleteAllTasks()
-
-        // Added back while signed out (no save queued), then the same account signs in again
-        account = null
-        sync.onAccountChanged(null)
-        save()
-        account = account(AccountTier.PRO)
-        sync.onAccountChanged(account!!.id)
-        Thread.sleep(5)
-        web.enqueue(json(200, """{"integrations":[]}"""))
-        sync.catchUp(force = true)
-
-        assertEquals(1, servers.allServers.first().size)
-        assertEquals(listOf(SyncTaskFactory.JOB_PUT_INTEGRATION), queued().map { it.jobType })
     }
 
     @Test fun `a 500 is retried and leaves the servers here alone`() = runBlocking {
@@ -295,420 +291,273 @@ class IntegrationSyncTest {
         assertEquals(1, web.requestCount)
     }
 
+    // MARK: - Sending the servers saved before
+
+    @Test fun `sync turning on sends this device's servers once for the account`() = runBlocking {
+        save()
+        save(type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://abs.example.com", stableId = null)
+
+        sync().onAccountState("acct-1", syncActive = true)
+        assertEquals(setOf("jf-1", "https://abs.example.com"), queued().map { it.taskID }.toSet())
+
+        tasks.deleteAllTasks()
+        // The next launch: sent already
+        sync().onAccountState("acct-1", syncActive = true)
+        assertTrue(queued().isEmpty())
+    }
+
+    @Test fun `the one-time send leaves out the hosts the account was already seen to list`() = runBlocking {
+        save()
+        save(type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://abs.example.com", stableId = null)
+        store.stored = SavedIntegrationStore.Stored("acct-1", confirmed = listOf("jf-1"), initialSentFor = null)
+
+        sync().onAccountState("acct-1", syncActive = true)
+
+        // After a lapse, a confirmed one may have been removed on another device: sent again, it would come back
+        assertEquals(listOf("https://abs.example.com"), queued().map { it.taskID })
+    }
+
+    @Test fun `a lapse sends them again on the return, and a sign-out forgets the confirmed hosts too`() = runBlocking {
+        save()
+        val sync = sync()
+        ready(sync)
+        check(sync, listing)
+        assertEquals(listOf("jf-1"), store.stored?.confirmed)
+
+        sync.onAccountState("acct-1", syncActive = false)
+        assertNull(store.stored?.initialSentFor)
+        assertEquals("a lapse keeps the confirmed hosts", listOf("jf-1"), store.stored?.confirmed)
+        sync.onAccountState("acct-1", syncActive = true)
+        assertTrue("confirmed: not sent again", queued().isEmpty())
+
+        sync.onAccountState(null, syncActive = false)
+        assertEquals(emptyList<String>(), store.stored?.confirmed)
+
+        sync.onAccountState("acct-1", syncActive = true)
+        assertEquals(listOf("jf-1"), queued().map { it.taskID })
+    }
+
+    // MARK: - The account check
+
+    @Test fun `a server the account lists is confirmed, and kept across launches`() = runBlocking {
+        save()
+        val sync = sync()
+        ready(sync)
+
+        check(sync, listing)
+
+        assertEquals(listOf("jf-1"), store.stored?.confirmed)
+        assertTrue(queued().isEmpty())
+        assertEquals(listOf("jf-1"), sync.savedServers.first().map { it.hostId })
+    }
+
+    @Test fun `a confirmed server is removed here only once two checks in a row miss it, quietly`() = runBlocking {
+        save()
+        val sync = sync()
+        ready(sync)
+        check(sync, listing)
+
+        check(sync, emptyListing)
+        assertEquals("one miss keeps it", 1, servers.allServers.first().size)
+        assertEquals(listOf("jf-1"), store.stored?.confirmed)
+
+        check(sync, emptyListing)
+        assertTrue("removed on another device", servers.allServers.first().isEmpty())
+        // Nothing for the API (it's gone there already), and no longer confirmed
+        assertTrue(queued().isEmpty())
+        assertEquals(emptyList<String>(), store.stored?.confirmed)
+    }
+
+    @Test fun `a server listed again between two misses is kept`() = runBlocking {
+        save()
+        val sync = sync()
+        ready(sync)
+        check(sync, listing)
+
+        check(sync, emptyListing)
+        check(sync, listing)
+        check(sync, emptyListing)
+
+        assertEquals(1, servers.allServers.first().size)
+    }
+
+    @Test fun `a server the account never confirmed is sent, once per launch, never removed`() = runBlocking {
+        save()
+        val sync = sync()
+        ready(sync)
+
+        check(sync, emptyListing)
+        assertEquals(listOf(SyncTaskFactory.JOB_PUT_INTEGRATION), queued().map { it.jobType })
+
+        // The API refused it (the task dropped): not sent on every check
+        tasks.deleteAllTasks()
+        check(sync, emptyListing)
+        check(sync, emptyListing)
+        assertTrue(queued().isEmpty())
+        assertEquals(1, servers.allServers.first().size)
+
+        // The next launch sends it again
+        check(sync(), emptyListing)
+        assertEquals(listOf(SyncTaskFactory.JOB_PUT_INTEGRATION), queued().map { it.jobType })
+    }
+
+    @Test fun `the check waits for the one-time send, a server here and an empty queue, and runs at most every 5 minutes`() = runBlocking {
+        val sync = sync()
+        clock = IntegrationSync.CHECK_INTERVAL_MS
+        sync.checkAccount()
+        assertEquals("not before the one-time send", 0, web.requestCount)
+
+        ready(sync)
+        sync.checkAccount()
+        assertEquals("not without a server here", 0, web.requestCount)
+
+        val server = save()
+        sync.onServerSaved(server)
+        sync.checkAccount()
+        assertEquals("not with the queue busy", 0, web.requestCount)
+
+        tasks.deleteAllTasks()
+        web.enqueue(json(200, listing))
+        sync.checkAccount()
+        assertEquals(1, web.requestCount)
+
+        clock += IntegrationSync.CHECK_INTERVAL_MS - 1
+        sync.checkAccount()
+        assertEquals("within 5 minutes", 1, web.requestCount)
+    }
+
+    @Test fun `a check stops when something was queued while the list was on its way`() = runBlocking {
+        val server = save()
+        store.stored = SavedIntegrationStore.Stored("acct-1", confirmed = listOf("jf-1"), initialSentFor = "acct-1")
+        lateinit var sync: IntegrationSync
+        var queueDuringRead = true
+        val busy = object : IntegrationsApi {
+            override suspend fun getIntegrations(): retrofit2.Response<IntegrationsResponse> {
+                if (queueDuringRead) sync.onServerSaved(server)
+                return retrofit2.Response.success(IntegrationsResponse(emptyList()))
+            }
+            override suspend fun putIntegration(body: IntegrationBody): retrofit2.Response<IntegrationResponse> = error("unused")
+            override suspend fun deleteIntegration(body: DeleteIntegrationBody): retrofit2.Response<Unit> = error("unused")
+        }
+        sync = sync(api = busy)
+
+        clock += IntegrationSync.CHECK_INTERVAL_MS
+        sync.checkAccount()
+        tasks.deleteAllTasks()
+        queueDuringRead = false
+        clock += IntegrationSync.CHECK_INTERVAL_MS
+        sync.checkAccount()
+
+        // The first read didn't count as a miss: this was the first, so the server stays
+        assertEquals(1, servers.allServers.first().size)
+    }
+
+    @Test fun `a failed read, a 404, a body without the list or no account changes nothing`() = runBlocking {
+        save()
+        val sync = sync()
+        ready(sync)
+        check(sync, listing)
+
+        clock += IntegrationSync.CHECK_INTERVAL_MS
+        web.enqueue(json(500, ""))
+        sync.checkAccount()
+        clock += IntegrationSync.CHECK_INTERVAL_MS
+        web.enqueue(json(404, "Cannot GET /v1/user/integrations"))
+        sync.checkAccount()
+        check(sync, "{}")
+        check(sync, """{"data":[]}""")
+        account = null
+        clock += IntegrationSync.CHECK_INTERVAL_MS
+        sync.checkAccount()
+        account = account(AccountTier.PRO)
+
+        assertEquals(1, servers.allServers.first().size)
+        assertTrue(queued().isEmpty())
+        // None of them counted as a miss: one empty list now is the first
+        check(sync, emptyListing)
+        assertEquals(1, servers.allServers.first().size)
+    }
+
+    @Test fun `a server the account lists in a form this app can't read counts as listed`() = runBlocking {
+        save()
+        val sync = sync()
+        ready(sync)
+        check(sync, listing)
+
+        val unreadable = listing.replace("https://jf.example.com:8096", "not an address")
+        check(sync, unreadable)
+        check(sync, unreadable)
+
+        assertEquals(1, servers.allServers.first().size)
+    }
+
+    @Test fun `a server removed by hand is no longer confirmed, so added back it's sent`() = runBlocking {
+        val server = save()
+        val sync = sync()
+        ready(sync)
+        check(sync, listing)
+
+        servers.deleteServer(server)
+        sync.onServerRemoved(server)
+        assertEquals(emptyList<String>(), store.stored?.confirmed)
+        tasks.deleteAllTasks()
+
+        save()
+        check(sync, emptyListing)
+        assertEquals(listOf(SyncTaskFactory.JOB_PUT_INTEGRATION), queued().map { it.jobType })
+    }
+
     // MARK: - Restoring on a new device
 
-    @Test fun `the list read is offered until the API has nothing for the account, and a failed read keeps it`() = runBlocking {
+    @Test fun `Media Servers offers the account's servers while sync is active`() = runBlocking {
         val sync = sync()
-        assertTrue(sync.savedServers.first().isEmpty())
-
         web.enqueue(json(200, listing))
-        sync.catchUp(force = true)
+        sync.refreshSaved()
         assertEquals(listOf("jf-1"), sync.savedServers.first().map { it.hostId })
 
+        // A failed read keeps what was read
         web.enqueue(json(500, ""))
-        sync.catchUp(force = true)
+        sync.refreshSaved()
         assertEquals(listOf("jf-1"), sync.savedServers.first().map { it.hostId })
 
-        web.enqueue(json(404, "Cannot GET /v1/user/integrations"))
-        sync.catchUp(force = true)
+        // Sync off: nothing offered, so removing one always reaches the API
+        sync.onAccountState("acct-1", syncActive = false)
         assertTrue(sync.savedServers.first().isEmpty())
-
-        web.enqueue(json(200, listing))
-        sync.catchUp(force = true)
-        sync.onAccountChanged("acct-2")
-        assertTrue("another account's sign-in forgets them", sync.savedServers.first().isEmpty())
     }
 
-    /** What a [DataStoreSavedIntegrationStore] keeps, in memory */
-    private class MemoryStore : SavedIntegrationStore {
-        var stored: SavedIntegrationStore.Stored? = null
-        override suspend fun read() = stored
-        override suspend fun write(stored: SavedIntegrationStore.Stored?) { this.stored = stored }
-    }
-
-    @Test fun `a sign-out keeps the list, as the library stays, and another account's sign-in replaces it`() = runBlocking {
-        val store = MemoryStore()
-        val sync = IntegrationSync(servers, tasks, account = { account }, api = { api }, awaitToken = {}, store = store)
+    @Test fun `removing a saved server from Media Servers queues its removal and stops offering it`() = runBlocking {
+        val sync = sync()
         web.enqueue(json(200, listing))
-        sync.catchUp(force = true)
+        sync.refreshSaved()
 
-        account = null
-        sync.onAccountChanged(null)
-        sync.catchUp(force = true)
-        assertEquals(listOf("jf-1"), sync.savedServers.first().map { it.hostId })
-        // A streamed item's prompt still offers the sign-in, with nothing to ask the API
-        assertEquals("https://jf.example.com:8096", sync.savedServerFor("jf-1", ExternalServiceType.JELLYFIN)?.url)
-        assertEquals(1, web.requestCount)
+        sync.removeSaved(sync.savedServers.first().single())
 
-        // The same account back keeps them until its own list is read
-        account = account(AccountTier.PRO)
-        sync.onAccountChanged("acct-1")
-        assertEquals(listOf("jf-1"), sync.savedServers.first().map { it.hostId })
-
-        account = account(AccountTier.PRO, id = "acct-2")
-        sync.onAccountChanged("acct-2")
         assertTrue(sync.savedServers.first().isEmpty())
-        assertNull(store.stored)
+        val task = queued().single()
+        assertEquals(SyncTaskFactory.JOB_DELETE_INTEGRATION, task.jobType)
+        assertEquals("jf-1", task.taskID)
     }
 
-    @Test fun `the list kept on the device is offered after a restart, and the next catch-up reads the API`() = runBlocking {
-        val store = MemoryStore()
-        web.enqueue(json(200, listing))
-        IntegrationSync(servers, tasks, account = { account }, api = { api }, awaitToken = {}, store = store).catchUp(force = true)
-
-        val restarted = IntegrationSync(servers, tasks, account = { account }, api = { api }, awaitToken = {}, store = store)
-        assertEquals(listOf("jf-1"), restarted.savedServers.first().map { it.hostId })
-        assertEquals(mapOf("X-Api-Key" to ""), restarted.savedServerFor("jf-1", ExternalServiceType.JELLYFIN)?.headers)
-        assertEquals(1, web.requestCount)
-
-        // A kept copy is never fresh: the first catch-up of the run reads the account's list
-        web.enqueue(json(200, """{"integrations":[]}"""))
-        restarted.catchUp()
-        assertEquals(2, web.requestCount)
-        assertTrue(restarted.savedServers.first().isEmpty())
-        assertEquals(emptyList<SavedIntegration>(), store.stored?.servers)
-    }
-
-    // MARK: - Removed on another device
-
-    private val emptyListing = """{"integrations":[]}"""
-
-    @Test fun `a server the account listed and no longer lists was removed on another device, so it goes here too`() = runBlocking {
-        val revoked = mutableListOf<Long>()
-        val sync = IntegrationSync(servers, tasks, account = { account }, api = { api }, awaitToken = {}, revoke = { revoked += it.id })
-        val server = save()
-        web.enqueue(json(200, listing))
-        sync.catchUp(force = true)
-        assertEquals(1, servers.allServers.first().size)
-
-        web.enqueue(json(200, emptyListing))
-        sync.catchUp(force = true)
-
-        assertTrue(servers.allServers.first().isEmpty())
-        assertEquals(listOf(server.id), revoked)
-        // The account has it no more: nothing to send
-        assertTrue(queued().isEmpty())
-    }
-
-    @Test fun `a server the account never confirmed is sent, never removed`() = runBlocking {
-        // Connected while signed out or FREE, or before this existed
+    @Test fun `an item's hostId finds the connection saved for it, read from the API every time`() = runBlocking {
         val sync = sync()
-        save()
-        web.enqueue(json(200, emptyListing))
-        sync.catchUp(force = true)
-
-        assertEquals(1, servers.allServers.first().size)
-        assertEquals(listOf(SyncTaskFactory.JOB_PUT_INTEGRATION), queued().map { it.jobType })
-    }
-
-    @Test fun `a server connected again here is kept while its save waits in the queue`() = runBlocking {
-        val sync = sync()
-        val server = save()
         web.enqueue(json(200, listing))
-        sync.catchUp(force = true)
-
-        sync.onServerSaved(server)
-        web.enqueue(json(200, emptyListing))
-        sync.catchUp(force = true)
-
-        assertEquals(1, servers.allServers.first().size)
-    }
-
-    @Test fun `a save the account took while the list was on its way is kept`() = runBlocking {
-        lateinit var sync: IntegrationSync
-        val server = save()
-        val inFlight = object : IntegrationsApi {
-            override suspend fun getIntegrations(): retrofit2.Response<com.tortugapower.audiobookplayer.network.IntegrationsResponse> {
-                // The save is taken in the same millisecond, before the answer came: the list may lack it
-                sync.onSavedToAccount(ExternalServiceUtils.stableHostId(server))
-                return retrofit2.Response.success(com.tortugapower.audiobookplayer.network.IntegrationsResponse(emptyList()))
-            }
-            override suspend fun putIntegration(body: com.tortugapower.audiobookplayer.network.IntegrationBody) = api.putIntegration(body)
-            override suspend fun deleteIntegration(body: com.tortugapower.audiobookplayer.network.DeleteIntegrationBody) = api.deleteIntegration(body)
-        }
-        sync = IntegrationSync(servers, tasks, account = { account }, api = { inFlight }, awaitToken = {}, now = { 1_000L })
-        sync.catchUp(force = true)
-
-        assertEquals(1, servers.allServers.first().size)
-        // Sent again, in case the list is right
-        assertEquals(listOf(SyncTaskFactory.JOB_PUT_INTEGRATION), queued().map { it.jobType })
-    }
-
-    @Test fun `a save the account took confirms the server, so a later list without it removes it`() = runBlocking {
-        var clock = 1_000L
-        val sync = IntegrationSync(servers, tasks, account = { account }, api = { api }, awaitToken = {}, now = { clock })
-        val server = save()
-        web.enqueue(json(200, """{"success":true}"""))
-        assertTrue(
-            PutIntegrationProcessor(servers, onSaved = sync::onSavedToAccount) { api }
-                .process(task(SyncTaskFactory.JOB_PUT_INTEGRATION, """{"hostId":"jf-1","serverId":${server.id}}"""))
-        )
-
-        clock = 2_000L
-        web.enqueue(json(200, emptyListing))
-        sync.catchUp(force = true)
-        assertTrue(servers.allServers.first().isEmpty())
-    }
-
-    @Test fun `a failed read, a 404 or no account removes nothing`() = runBlocking {
-        val sync = sync()
-        save()
         web.enqueue(json(200, listing))
-        sync.catchUp(force = true)
-
-        web.enqueue(json(500, ""))
-        sync.catchUp(force = true)
-        web.enqueue(json(404, "Cannot GET /v1/user/integrations"))
-        sync.catchUp(force = true)
-        account = null
-        sync.catchUp(force = true)
-
-        assertEquals(1, servers.allServers.first().size)
-    }
-
-    @Test fun `two accounts on one server send nothing while the account's copy is either of them`() = runBlocking {
-        val sync = sync()
-        save(username = "reader", userId = "u1")
-        save(username = "other", userId = "u2")
-        // The copy is the first account's
-        web.enqueue(json(200, listing))
-        sync.catchUp(force = true)
-        web.enqueue(json(200, listing))
-        sync.catchUp(force = true)
-
-        assertTrue(queued().isEmpty())
-
-        // A copy that's neither (changed elsewhere): one save for the hostId
-        web.enqueue(json(200, listing.replace("\"username\":\"reader\"", "\"username\":\"someone-else\"")))
-        sync.catchUp(force = true)
-        assertEquals(listOf(SyncTaskFactory.JOB_PUT_INTEGRATION), queued().map { it.jobType })
-    }
-
-    @Test fun `a server the account lists in a form this app can't read is kept`() = runBlocking {
-        val sync = sync()
-        save()
-        web.enqueue(json(200, listing))
-        sync.catchUp(force = true)
-        Thread.sleep(5)
-
-        // Saved again elsewhere with an address this app rejects: still the account's
-        web.enqueue(json(200, listing.replace("https://jf.example.com:8096", "https://user:pw@jf.example.com:8096?x=1")))
-        sync.catchUp(force = true)
-
-        assertEquals(1, servers.allServers.first().size)
-    }
-
-    @Test fun `a catch-up stopped while it ends sessions never puts a removed server back`() = runBlocking {
-        save()
-        save(url = "https://jf2.example.com:8096", stableId = "jf-2")
-        val sync = IntegrationSync(
-            servers, tasks, account = { account }, api = { api }, awaitToken = {}, retryDelaysMs = listOf(0L, 0L),
-            // The screen that started it closes while the first session is being ended
-            revoke = { throw kotlinx.coroutines.CancellationException("screen closed") },
-        )
-        val both = listing.replace("]}", """,{"hostId":"jf-2","providerName":"jellyfin","url":"https://jf2.example.com:8096","port":null,"username":"reader","headers":{"X-Api-Key":""}}]}""")
-        web.enqueue(json(200, both))
-        sync.catchUp(force = true)
-        Thread.sleep(5)
-
-        // Both removed on another device
-        web.enqueue(json(200, """{"integrations":[]}"""))
-        runCatching { sync.catchUp(force = true) }
-        web.enqueue(json(200, """{"integrations":[]}"""))
-        sync.catchUp(force = true)
-
-        assertTrue(servers.allServers.first().isEmpty())
-        assertTrue("nothing is sent back to the account", queued().isEmpty())
-    }
-
-    @Test fun `a 200 without the list is no answer, so it removes nothing`() = runBlocking {
-        val sync = sync()
-        save()
-        web.enqueue(json(200, listing))
-        sync.catchUp(force = true)
-
-        // A proxy's page, a changed API: never "the account has none"
-        web.enqueue(json(200, "{}"))
-        sync.catchUp(force = true)
-        web.enqueue(json(200, """{"data":[]}"""))
-        sync.catchUp(force = true)
-
-        assertEquals(1, servers.allServers.first().size)
-        assertEquals(listOf("jf-1"), sync.savedServers.first().map { it.hostId })
-    }
-
-    // Another read meanwhile lists the server as of its own, later request, which confirms it again then: kept
-    @Test fun `a save taken while a list is on its way keeps the server, whatever other read comes in between`() = runBlocking {
-        var clock = 1_000L
-        lateinit var sync: IntegrationSync
-        val server = save()
-        val hostId = ExternalServiceUtils.stableHostId(server)
-        var calls = 0
-        val racing = object : IntegrationsApi {
-            override suspend fun getIntegrations(): retrofit2.Response<com.tortugapower.audiobookplayer.network.IntegrationsResponse> {
-                calls++
-                if (calls == 1) {
-                    // While this list (requested at 1000, without the server) is on its way, the server's save is taken
-                    // at 1500 and another read, at 2000, lists it
-                    clock = 1_500L
-                    sync.onSavedToAccount(hostId)
-                    clock = 2_000L
-                    assertNull(sync.savedServerFor("elsewhere", ExternalServiceType.JELLYFIN))
-                    return retrofit2.Response.success(com.tortugapower.audiobookplayer.network.IntegrationsResponse(emptyList()))
-                }
-                return retrofit2.Response.success(
-                    com.tortugapower.audiobookplayer.network.IntegrationsResponse(
-                        listOf(com.google.gson.Gson().fromJson("""{"hostId":"jf-1","providerName":"jellyfin","url":"https://jf.example.com:8096","headers":{}}""", com.tortugapower.audiobookplayer.network.IntegrationDto::class.java))
-                    )
-                )
-            }
-            override suspend fun putIntegration(body: com.tortugapower.audiobookplayer.network.IntegrationBody) = error("unused")
-            override suspend fun deleteIntegration(body: com.tortugapower.audiobookplayer.network.DeleteIntegrationBody) = error("unused")
-        }
-        sync = IntegrationSync(servers, tasks, account = { account }, api = { racing }, awaitToken = {}, now = { clock })
-
-        sync.catchUp(force = true)
-
-        assertEquals("the save taken after the list was requested keeps it", 1, servers.allServers.first().size)
-    }
-
-    @Test fun `a save taken after a list's request is never stamped before it, even when the clock steps back`() = runBlocking {
-        var clock = 2_000L
-        lateinit var sync: IntegrationSync
-        val server = save()
-        val hostId = ExternalServiceUtils.stableHostId(server)
-        val api = object : IntegrationsApi {
-            override suspend fun getIntegrations(): retrofit2.Response<com.tortugapower.audiobookplayer.network.IntegrationsResponse> {
-                // While this list (requested at 2000, without the server) is on its way, the clock steps back an hour
-                // and the server's save is taken
-                clock = 2_000L - 3_600_000L
-                sync.onSavedToAccount(hostId)
-                return retrofit2.Response.success(com.tortugapower.audiobookplayer.network.IntegrationsResponse(emptyList()))
-            }
-            override suspend fun putIntegration(body: com.tortugapower.audiobookplayer.network.IntegrationBody) = error("unused")
-            override suspend fun deleteIntegration(body: com.tortugapower.audiobookplayer.network.DeleteIntegrationBody) = error("unused")
-        }
-        sync = IntegrationSync(servers, tasks, account = { account }, api = { api }, awaitToken = {}, now = { clock })
-
-        sync.catchUp(force = true)
-
-        assertEquals(1, servers.allServers.first().size)
-    }
-
-    @Test fun `a save the account refused isn't sent again by a catch-up until it changes`() = runBlocking {
-        val sync = sync()
-        val server = save()
-        web.enqueue(json(422, """{"message":"Bad","error":"invalid_request"}"""))
-        val refused = runCatching {
-            PutIntegrationProcessor(servers, onRejected = sync::onRejectedByAccount) { api }
-                .process(task(SyncTaskFactory.JOB_PUT_INTEGRATION, """{"hostId":"jf-1","serverId":${server.id}}"""))
-        }.exceptionOrNull()
-        assertTrue(refused is CodedFailureException)
-
-        web.enqueue(json(200, """{"integrations":[]}"""))
-        sync.catchUp(force = true)
-        assertTrue("the same body would be refused again", queued().isEmpty())
-
-        // Changed here (signed into again under another name): sent
-        servers.updateServer(server.copy(username = "renamed"))
-        web.enqueue(json(200, """{"integrations":[]}"""))
-        sync.catchUp(force = true)
-        assertEquals(listOf(SyncTaskFactory.JOB_PUT_INTEGRATION), queued().map { it.jobType })
-    }
-
-    @Test fun `another account's list never removes this account's servers`() = runBlocking {
-        val sync = sync()
-        save()
-        web.enqueue(json(200, listing))
-        sync.catchUp(force = true)
-
-        account = account(AccountTier.PRO, id = "acct-2")
-        sync.onAccountChanged("acct-2")
-        web.enqueue(json(200, emptyListing))
-        sync.catchUp(force = true)
-
-        assertEquals(1, servers.allServers.first().size)
-        assertEquals("sent to the new account instead", listOf(SyncTaskFactory.JOB_PUT_INTEGRATION), queued().map { it.jobType })
-    }
-
-    @Test fun `the store seals the list and reads an unreadable one as nothing kept`() = runBlocking {
-        val dir = java.nio.file.Files.createTempDirectory("saved-integrations").toFile()
-        val dataStore = androidx.datastore.preferences.core.PreferenceDataStoreFactory.create(
-            produceFile = { java.io.File(dir, "saved_integrations.preferences_pb") },
-        )
-        val sealing = object : TokenCipher {
-            override fun encrypt(plaintext: String) = "sealed:" + plaintext.reversed()
-            override fun decrypt(stored: String) = if (stored.startsWith("sealed:")) stored.removePrefix("sealed:").reversed() else ""
-        }
-        val stored = SavedIntegrationStore.Stored(
-            "acct-1",
-            listOf(SavedIntegration("jf-1", ExternalServiceType.JELLYFIN, "https://jf.example.com:8096", "reader", mapOf("X-Api-Key" to "k1"))),
-        )
-        DataStoreSavedIntegrationStore(dataStore, sealing).write(stored)
-
-        assertFalse("header values never sit in the clear", dataStore.data.first().asMap().values.any { it.toString().contains("k1") })
-        assertEquals(stored, DataStoreSavedIntegrationStore(dataStore, sealing).read())
-        // Another device's key (a restored backup): nothing kept
-        assertNull(DataStoreSavedIntegrationStore(dataStore, PlainCipher).read())
-
-        DataStoreSavedIntegrationStore(dataStore, sealing).write(null)
-        assertNull(DataStoreSavedIntegrationStore(dataStore, sealing).read())
-        dir.deleteRecursively()
-        Unit
-    }
-
-    @Test fun `a recent read is reused, an older one read again`() = runBlocking {
-        var clock = 0L
-        val sync = IntegrationSync(servers, tasks, account = { account }, api = { api }, awaitToken = {}, now = { clock })
-        web.enqueue(json(200, listing))
-        sync.catchUp(maxAgeMs = 1_000)
-        clock = 1_000
-        sync.catchUp(maxAgeMs = 1_000)
-        assertEquals(1, web.requestCount)
-
-        clock = 1_001
-        web.enqueue(json(200, listing))
-        sync.catchUp(maxAgeMs = 1_000)
-        assertEquals(2, web.requestCount)
-    }
-
-
-    @Test fun `an item's unknown hostId finds the connection saved for it`() = runBlocking {
-        web.enqueue(json(200, listing))
-
-        val saved = sync().savedServerFor("JF-1", ExternalServiceType.JELLYFIN)
 
         assertEquals(
             SavedIntegration("jf-1", ExternalServiceType.JELLYFIN, "https://jf.example.com:8096", "reader", mapOf("X-Api-Key" to "")),
-            saved,
+            sync.savedServerFor("JF-1", ExternalServiceType.JELLYFIN),
         )
-        assertEquals("GET", web.takeRequest(1, TimeUnit.SECONDS)!!.method)
-    }
-
-    @Test fun `the list read at sign-in serves the lookup, and a miss reads it again`() = runBlocking {
-        val sync = sync()
-        web.enqueue(json(200, listing))
-        sync.catchUp(force = true)
-
         assertNotNull(sync.savedServerFor("jf-1", ExternalServiceType.JELLYFIN))
-        assertEquals(1, web.requestCount)
-
-        web.enqueue(json(200, """{"integrations":[]}"""))
-        assertNull(sync.savedServerFor("other", ExternalServiceType.JELLYFIN))
-        assertEquals(2, web.requestCount)
+        assertEquals("never a kept copy", 2, web.requestCount)
     }
 
-    @Test fun `a failed read is tried again, then gives up without touching anything`() = runBlocking {
+    @Test fun `a failed lookup is no answer, and changes nothing`() = runBlocking {
         val server = save()
-        web.enqueue(json(500, """{"message":"Internal error"}"""))
-        web.enqueue(json(200, listing))
+        web.enqueue(json(503, ""))
+        web.enqueue(json(404, "Cannot GET /v1/user/integrations"))
 
-        assertNotNull(sync().savedServerFor("jf-1", ExternalServiceType.JELLYFIN))
-
-        repeat(3) { web.enqueue(json(503, "")) }
-        assertNull(sync(retryDelaysMs = listOf(0L, 0L)).savedServerFor("missing", ExternalServiceType.JELLYFIN))
-        assertEquals(5, web.requestCount)
-        // A failed read is never "nothing saved": nothing here was deleted or queued
+        assertNull(sync().savedServerFor("jf-1", ExternalServiceType.JELLYFIN))
+        assertNull(sync().savedServerFor("jf-1", ExternalServiceType.JELLYFIN))
         assertEquals(listOf(server.id), servers.allServers.first().map { it.id })
         assertTrue(queued().isEmpty())
     }
@@ -721,38 +570,27 @@ class IntegrationSyncTest {
         assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 3_000)
     }
 
-    @Test fun `a 404 from the API reads as nothing synced`() = runBlocking {
-        web.enqueue(json(404, "Cannot GET /v1/user/integrations"))
-
-        assertNull(sync().savedServerFor("jf-1", ExternalServiceType.JELLYFIN))
-        assertEquals(1, web.requestCount)
-    }
-
-    @Test fun `a catch-up sends what the API lacks, and a failed one sends nothing`() = runBlocking {
-        val listed = save()
-        val missing = save(type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://abs.example.com", stableId = null)
-        web.enqueue(json(500, ""))
-        sync().catchUp(force = true)
-        assertTrue(queued().isEmpty())
-
-        web.enqueue(json(200, listing))
-        sync().catchUp(force = true)
-
-        val task = queued().single()
-        assertEquals("https://abs.example.com", task.taskID)
-        assertTrue(task.payload.contains("\"serverId\":${missing.id}"))
-        assertNotNull(listed)
-    }
-
-    @Test fun `a restored sign-in stores the connection under the item's hostId`() = runBlocking {
-        // An AudiobookShelf book synced down with the address it was imported from as its hostId
-        val resource = ExternalResourceEntity(
-            providerName = "audiobookshelf", providerId = "li_1", syncStatus = ExternalResourceEntity.STATUS_STREAM,
-            libraryItemUuid = "book", hostId = "https://abs.example.com",
+    @Test fun `the store seals what it keeps and reads an unreadable copy as nothing kept`() = runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("saved-integrations").toFile()
+        val dataStore = androidx.datastore.preferences.core.PreferenceDataStoreFactory.create(
+            produceFile = { java.io.File(dir, "saved_integrations.preferences_pb") },
         )
-        assertNull(ExternalServiceUtils.serverForResource(servers, resource))
+        val sealing = object : TokenCipher {
+            override fun encrypt(plaintext: String) = "sealed:" + plaintext.reversed()
+            override fun decrypt(stored: String) = if (stored.startsWith("sealed:")) stored.removePrefix("sealed:").reversed() else ""
+        }
+        val stored = SavedIntegrationStore.Stored("acct-1", confirmed = listOf("jf-1"), initialSentFor = "acct-1")
+        DataStoreSavedIntegrationStore(dataStore, sealing).write(stored)
 
-        // The user reached it at another address on the way in (a path behind a proxy): the items still resolve to it
+        assertFalse(dataStore.data.first().asMap().values.any { it.toString().contains("jf-1") })
+        assertEquals(stored, DataStoreSavedIntegrationStore(dataStore, sealing).read())
+        // Another device's key (a restored backup): nothing kept
+        assertNull(DataStoreSavedIntegrationStore(dataStore, PlainCipher).read())
+        dir.deleteRecursively()
+        Unit
+    }
+
+    @Test fun `a restored AudiobookShelf server never takes an id from the account's entry`() = runBlocking {
         val result = ExternalServerSaver.save(
             servers,
             ExternalServerSaver.SignIn(
@@ -762,8 +600,16 @@ class IntegrationSyncTest {
             ),
         )
 
-        assertEquals(result.server.id, ExternalServiceUtils.serverForResource(servers, resource)?.id)
-        assertEquals("https://abs.example.com", ExternalServiceUtils.stableHostId(result.server))
+        assertNull(result.server.stableId)
+        assertEquals("https://abs.example.com/abs", ExternalServiceUtils.stableHostId(result.server))
+    }
+
+    @Test fun `an AudiobookShelf id an older build stored is ignored`() {
+        val server = ExternalServerEntity(
+            name = "Home", type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://abs.example.com", username = "reader",
+            token = "tok", stableId = "server-settings", userId = "u1",
+        )
+        assertEquals("https://abs.example.com", ExternalServiceUtils.stableHostId(server))
     }
 
     @Test fun `once its server is signed in to from the prompt, the book is no longer missing it, so it plays`() = runBlocking {

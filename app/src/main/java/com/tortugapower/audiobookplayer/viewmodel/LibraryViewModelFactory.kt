@@ -21,7 +21,7 @@ class LibraryViewModelFactory(
     private val syncTaskRepository: SyncTaskRepository,
     private val firstSync: com.tortugapower.audiobookplayer.logic.FirstSyncGate,
     private val onRootRefresh: suspend () -> Unit = {
-        com.tortugapower.audiobookplayer.BookPlayerApplication.instance.integrationSync.catchUp(force = true)
+        com.tortugapower.audiobookplayer.BookPlayerApplication.instance.integrationSync.checkAccount()
     },
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
