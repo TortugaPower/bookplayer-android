@@ -426,6 +426,31 @@ class IntegrationSyncTest {
         assertEquals("within 5 minutes", 1, web.requestCount)
     }
 
+    @Test fun `a root refresh's own listing owes the check, which runs once the sync lane empties`() = runBlocking {
+        save()
+        val sync = sync()
+        ready(sync)
+        // The refresh queues its listing, then asks for the check
+        assertTrue(SyncTaskFactory.createFetchContentsTask(tasks, null, force = true, canDelete = true))
+        clock += IntegrationSync.CHECK_INTERVAL_MS
+        sync.checkAccount()
+        assertEquals(0, web.requestCount)
+
+        // A book's upload in its own lane doesn't hold it back
+        tasks.saveTask(
+            SyncTaskEntity(id = "up", taskID = "book", queueKey = SyncTaskFactory.QUEUE_UPLOAD, jobType = "upload_file", position = 0, payload = "{}")
+        )
+        tasks.getTasksInQueueByStatus(SyncTaskFactory.QUEUE_SYNC, SyncTaskStatus.PENDING).forEach { tasks.deleteTask(it) }
+        web.enqueue(json(200, listing))
+        sync.onSyncLaneDrained()
+
+        assertEquals(1, web.requestCount)
+        assertEquals(listOf("jf-1"), store.stored?.confirmed)
+        // Owed once: a later drain without a refresh reads nothing
+        sync.onSyncLaneDrained()
+        assertEquals(1, web.requestCount)
+    }
+
     @Test fun `a check stops when something was queued while the list was on its way`() = runBlocking {
         val server = save()
         store.stored = SavedIntegrationStore.Stored("acct-1", confirmed = listOf("jf-1"), initialSentFor = "acct-1")

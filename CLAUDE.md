@@ -388,7 +388,8 @@ browserdrop/               # standalone library (no :core/:app deps), package co
     - Once per signed-in account (`onAccountState`; forgotten on sign-out and on a lapse), every server here goes up,
       except the hosts the account was already seen to list.
     - The account check (`checkAccount`, on a library root refresh, at most every 5 minutes, after that send, with a
-      server here and nothing in the sync queue, looked at again once the list is in): a host the account lists is
+      server here and nothing in the sync or preferences lane, looked at again once the list is in; the refresh's own
+      listing makes it owed, run when the engine reports the sync lane empty): a host the account lists is
       **confirmed** (kept in `SavedIntegrationStore`, encrypted, out of backups; cleared on sign-out). A confirmed host
       two checks in a row miss was removed on another device: removed here quietly, nothing queued and its session left
       alone, so a mistaken removal costs only the password. A host never confirmed is sent, once per launch. A failed

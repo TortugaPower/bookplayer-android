@@ -129,5 +129,3 @@ class ExternalServerViewModelFactory(private val repository: ExternalServerRepos
         throw IllegalArgumentException("Unknown ViewModel class")
     }
 }
-
-/** How old the saved servers read may be when the media-server list opens */

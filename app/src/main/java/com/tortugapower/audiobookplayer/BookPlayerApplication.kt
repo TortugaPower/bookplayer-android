@@ -261,6 +261,7 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
             buildEngine = { onFailure ->
                 PhoneSyncEngine.build(
                     this, syncTaskRepository, accountRepository, externalServerRepository, firstSync, syncPauseReporter, onFailure,
+                    onSyncLaneDrained = { appScope.launch(Dispatchers.IO) { integrationSync.onSyncLaneDrained() } },
                 )
             },
             onFailed = { io.sentry.Sentry.captureException(it) },

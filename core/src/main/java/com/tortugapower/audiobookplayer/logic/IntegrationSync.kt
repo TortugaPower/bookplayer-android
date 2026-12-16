@@ -273,6 +273,8 @@ class IntegrationSync(
     /** Hosts sent by a check this launch: a server the API refuses isn't sent on every check */
     private val sentThisLaunch = mutableSetOf<String>()
     @Volatile private var lastCheckAt: Long? = null
+    /** A root refresh asked for a check while the queue was busy: it runs once the sync lane empties */
+    @Volatile private var checkOwed = false
 
     private suspend fun loadedState(): State =
         state ?: store.read()
@@ -380,7 +382,9 @@ class IntegrationSync(
     /**
      * The account check, on a library root refresh (iOS `syncWithAccount`): at most every [CHECK_INTERVAL_MS], with
      * sync active, after the one-time send, with a server saved here, and with nothing in the sync queue (a save or a
-     * removal on its way would make the list out of date). The queue is looked at again once the list is in.
+     * removal on its way would make the list out of date). The queue is looked at again once the list is in. The
+     * refresh has just queued its own listing, so a busy queue owes the check, run when the sync lane empties
+     * ([onSyncLaneDrained]).
      */
     suspend fun checkAccount() {
         val current = account() ?: return
@@ -389,11 +393,18 @@ class IntegrationSync(
         if (last != null && now() - last in 0 until CHECK_INTERVAL_MS) return
         if (stateLock.withLock { loadedState() }.initialSentFor != current.id) return
         if (servers.allServers.first().isEmpty()) return
-        if (syncTasks.countActiveTasks() > 0) return
+        if (queueBusy()) {
+            checkOwed = true
+            return
+        }
+        checkOwed = false
         lastCheckAt = now()
         val listing = fetch() as? Listing.Loaded ?: return
         saved.value = listing.servers
-        if (syncTasks.countActiveTasks() > 0) return
+        if (queueBusy()) {
+            checkOwed = true
+            return
+        }
         if (account()?.id != current.id) return
 
         val listed = listing.hostIds + listing.servers.map { it.hostId.lowercase() }
@@ -431,6 +442,19 @@ class IntegrationSync(
         }
         toSend.forEach { onServerSaved(it) }
     }
+
+    /** The engine's sync lane emptied: a check a root refresh owes runs now */
+    suspend fun onSyncLaneDrained() {
+        if (checkOwed) checkAccount()
+    }
+
+    /**
+     * Whether the sync queue has work waiting: the library's lane, or the preferences lane the saves and removals ride.
+     * A book's upload or download doesn't change the list.
+     */
+    private suspend fun queueBusy(): Boolean =
+        syncTasks.countActiveTasksInQueue(SyncTaskFactory.QUEUE_SYNC) > 0 ||
+            syncTasks.countActiveTasksInQueue(SyncTaskFactory.QUEUE_PREFERENCES) > 0
 
     /** Reads the list from the API */
     private suspend fun fetch(): Listing {

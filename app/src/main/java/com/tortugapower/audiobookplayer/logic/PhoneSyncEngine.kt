@@ -15,6 +15,8 @@ internal object PhoneSyncEngine {
         firstSync: FirstSyncCoordinator,
         syncPauseReporter: SyncPauseReporter,
         onFailure: (Throwable) -> Unit,
+        /** The sync lane emptied: besides the first sync, media-server sync's owed check (IntegrationSync) */
+        onSyncLaneDrained: () -> Unit = {},
     ): TaskConcurrencyManager {
         val processors = listOf(
             FetchContentsProcessor(
@@ -47,7 +49,10 @@ internal object PhoneSyncEngine {
             context, repository, accountRepository, processors,
             verifySyncEntitlement = { SubscriptionManager.refreshSyncEntitlement() },
             onTaskPaused = syncPauseReporter::report,
-            onSyncLaneDrained = firstSync::onSyncLaneDrained,
+            onSyncLaneDrained = {
+                firstSync.onSyncLaneDrained()
+                onSyncLaneDrained()
+            },
             // And for the account's token: a task sent before it goes unauthenticated
             awaitTierReady = {
                 NetworkClient.awaitTokenLoaded()
