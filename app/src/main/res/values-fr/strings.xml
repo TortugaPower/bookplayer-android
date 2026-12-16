@@ -447,6 +447,12 @@
     <string name="external_server_missing_message">Ce livre est diffusé depuis votre serveur %1$s. Connectez-le sur cet appareil pour lire le livre.</string>
     <string name="external_server_missing_message_address">Ce livre est diffusé depuis votre serveur %1$s à l\'adresse %2$s. Ajoutez ce serveur sur cet appareil pour lire le livre.</string>
     <string name="external_server_missing_connect">Connecter</string>
+    <string name="external_server_checking_account">Vérification de votre compte BookPlayer…</string>
+    <string name="external_server_sign_in_title">Se connecter à %1$s</string>
+    <string name="external_server_sign_in_message">Ce livre est diffusé depuis votre serveur %1$s à l\'adresse %2$s, enregistré dans votre compte BookPlayer. Connectez-vous avec votre mot de passe pour le lire.</string>
+    <string name="media_servers_saved_sign_in_again">Enregistré dans votre compte BookPlayer. Reconnectez-vous avec votre mot de passe.</string>
+    <string name="media_servers_restore_connecting">Connexion à %1$s…</string>
+    <string name="media_servers_restore_headers_footer">Ces valeurs d\'en-tête n\'ont pas été synchronisées avec votre compte. Saisissez-les pour accéder à ce serveur.</string>
     <plurals name="library_move_name_taken">
         <item quantity="one">%1$d élément n\'a pas été déplacé : un élément du même nom s\'y trouve déjà.</item>
         <item quantity="other">%1$d éléments n\'ont pas été déplacés : des éléments portant les mêmes noms s\'y trouvent déjà.</item>
