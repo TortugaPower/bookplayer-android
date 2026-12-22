@@ -182,7 +182,23 @@ object ExternalServiceUtils {
         val server = serverForResource(servers, resource) ?: return null
         if (!url.startsWith(sanitizeUrl(server.url))) return null
         val type = serviceTypeFor(resource.providerName) ?: return null
-        return playbackHeaders(type, server.token, sanitizeCustomHeaders(server.customHeaders))
+        return playbackHeaders(type, tokenFor(server), sanitizeCustomHeaders(server.customHeaders))
+    }
+
+    /**
+     * The token [server]'s requests carry now: an AudiobookShelf session's current access token, refreshed first when
+     * it's about to expire ([AbsSessions]); otherwise the one saved with the connection.
+     */
+    suspend fun tokenFor(server: ExternalServerEntity): String? =
+        AbsSessions.currentOrNull?.tokenFor(server) ?: server.token
+
+    /**
+     * A request to the server behind [resource] was answered 401: whether a refreshed token is there to send it once
+     * more with (an AudiobookShelf session the server hasn't ended). [rejected] is the token it carried.
+     */
+    suspend fun refreshAfterRejection(servers: ExternalServerRepository, resource: ExternalResourceEntity, rejected: String?): Boolean {
+        val server = serverForResource(servers, resource) ?: return false
+        return AbsSessions.currentOrNull?.refreshedAfterRejection(server, rejected) != null
     }
 
     /**

@@ -1,0 +1,327 @@
+package com.tortugapower.audiobookplayer.logic
+
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
+import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
+import com.tortugapower.audiobookplayer.network.SessionExpiredException
+import com.tortugapower.audiobookplayer.network.services.AbsRefresh
+import com.tortugapower.audiobookplayer.network.services.AudiobookshelfService
+import com.tortugapower.audiobookplayer.repository.ExternalLibraryRepository
+import com.tortugapower.audiobookplayer.repository.TokenCipher
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.util.Base64
+import java.util.Collections
+import java.util.concurrent.TimeUnit
+
+/**
+ * AudiobookShelf 2.26+ sessions (iOS parity) against a fake ABS server: a token is refreshed only when it's about to
+ * expire, one refresh per session however many callers, what each refresh answer does to the session, a 401 asked once
+ * more, and headers built before a refresh getting the current token.
+ */
+class AbsSessionsTest {
+
+    @get:Rule val folder = TemporaryFolder()
+
+    private val server = MockWebServer()
+    private val requests: MutableList<RecordedRequest> = Collections.synchronizedList(mutableListOf())
+
+    /** What `/auth/refresh` answers; the default hands out the next pair */
+    private var refreshAnswer: () -> MockResponse = { pair(jwt(USER, nowSeconds() + 3600), "refresh-2") }
+    /** What `/api/libraries` answers, in turn */
+    private val libraryAnswers = ArrayDeque<MockResponse>()
+
+    private var now = 1_800_000_000_000L
+    private fun nowSeconds() = now / 1000
+
+    private lateinit var store: MemoryStore
+    private lateinit var connection: ExternalServerEntity
+    private lateinit var sessions: AbsSessions
+
+    private class MemoryStore(var kept: Map<Long, AbsSession> = emptyMap()) : AbsSessionStore {
+        var writes = 0
+        var failReads = false
+        override suspend fun read(): Map<Long, AbsSession> {
+            if (failReads) throw IllegalStateException("unreadable")
+            return kept
+        }
+        override suspend fun write(sessions: Map<Long, AbsSession>) {
+            writes++
+            kept = sessions
+        }
+    }
+
+    @Before fun setUp() {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requests += request
+                return when (request.path) {
+                    "/abs/auth/refresh" -> refreshAnswer()
+                    "/abs/api/libraries" -> libraryAnswers.removeFirstOrNull() ?: MockResponse().setResponseCode(500)
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        // A base path, as a server behind a reverse proxy has
+        val url = server.url("/abs/").toString()
+        connection = ExternalServerEntity(
+            id = 7, name = "Home", type = ExternalServiceType.AUDIOBOOKSHELF, url = url, username = "gianni",
+            token = "saved-at-sign-in", customHeaders = mapOf("CF-Access-Client-Id" to "cf"), userId = USER,
+        )
+        store = MemoryStore()
+        sessions = AbsSessions(
+            store = store,
+            servers = { id -> connection.takeIf { it.id == id } },
+            refresher = { u, r, h -> AudiobookshelfService().refreshSession(u, r, h) },
+            now = { now },
+        )
+        AbsSessions.install(sessions)
+    }
+
+    @After fun tearDown() {
+        AbsSessions.install(null)
+        server.shutdown()
+    }
+
+    private fun signIn(access: String, refresh: String = "refresh-1") =
+        runBlocking { sessions.signedIn(connection.id, connection.url, USER, access, refresh) }
+
+    private fun refreshes() = requests.filter { it.path == "/abs/auth/refresh" }
+
+    // MARK: - Tokens
+
+    @Test fun `a token that's still good is sent as is`() = runBlocking {
+        val good = jwt(USER, nowSeconds() + 3600)
+        signIn(good)
+        assertEquals(good, sessions.tokenFor(connection))
+        assertTrue("no refresh for a token with an hour left", refreshes().isEmpty())
+    }
+
+    @Test fun `a token about to expire is refreshed first and the rotated pair is saved`() = runBlocking {
+        signIn(jwt(USER, nowSeconds() + 4 * 60))
+        val fresh = jwt(USER, nowSeconds() + 3600)
+        refreshAnswer = { pair(fresh, "refresh-2") }
+
+        assertEquals(fresh, sessions.tokenFor(connection))
+
+        val refresh = refreshes().single()
+        assertEquals("POST", refresh.method)
+        assertEquals("refresh-1", refresh.getHeader("x-refresh-token"))
+        assertEquals("the server's custom headers ride along", "cf", refresh.getHeader("CF-Access-Client-Id"))
+        assertEquals(AbsSession(connection.url, USER, fresh, "refresh-2"), store.kept[connection.id])
+    }
+
+    @Test fun `concurrent callers share one refresh`() = runBlocking {
+        signIn(jwt(USER, nowSeconds() + 60))
+        val fresh = jwt(USER, nowSeconds() + 3600)
+        refreshAnswer = { pair(fresh, "refresh-2").setBodyDelay(300, TimeUnit.MILLISECONDS) }
+
+        val tokens = (1..5).map { async(Dispatchers.Default) { sessions.tokenFor(connection) } }.awaitAll()
+
+        assertEquals(List(5) { fresh }, tokens)
+        assertEquals(1, refreshes().size)
+    }
+
+    @Test fun `a refresh the server refuses ends the session and keeps the old token`() = runBlocking {
+        val old = jwt(USER, nowSeconds() + 60)
+        signIn(old)
+        refreshAnswer = { MockResponse().setResponseCode(401) }
+
+        assertEquals("the request's own 401 then says sign in again", old, sessions.tokenFor(connection))
+        assertNull(store.kept[connection.id])
+    }
+
+    @Test fun `a refresh that fails otherwise keeps the session for the next try`() = runBlocking {
+        val old = jwt(USER, nowSeconds() + 60)
+        signIn(old)
+        refreshAnswer = { MockResponse().setResponseCode(502) }
+        assertEquals(old, sessions.tokenFor(connection))
+        assertEquals("refresh-1", store.kept[connection.id]?.refreshToken)
+
+        server.shutdown()
+        assertEquals(old, sessions.tokenFor(connection))
+        assertEquals("unreachable keeps it too", "refresh-1", store.kept[connection.id]?.refreshToken)
+    }
+
+    @Test fun `a refresh never saves over a session a re-auth replaced meanwhile`() = runBlocking {
+        signIn(jwt(USER, nowSeconds() + 60))
+        val reauthed = jwt(USER, nowSeconds() + 3600)
+        val inFlight = CompletableDeferred<Unit>()
+        val raced = AbsSessions(store, { connection }, { _, _, _ ->
+            inFlight.await()
+            AbsRefresh.Refreshed(jwt(USER, nowSeconds() + 3600, "late"), "refresh-late")
+        }, now = { now })
+        val call = async(Dispatchers.Default) { raced.tokenFor(connection) }
+        // The re-auth lands while the refresh is out
+        Thread.sleep(100)
+        raced.signedIn(connection.id, connection.url, USER, reauthed, "refresh-reauth")
+        inFlight.complete(Unit)
+
+        assertEquals("the caller gets the re-auth's token", reauthed, call.await())
+        assertEquals(AbsSession(connection.url, USER, reauthed, "refresh-reauth"), store.kept[connection.id])
+    }
+
+    @Test fun `a connection without a session keeps its legacy token`() = runBlocking {
+        signIn(jwt(USER, nowSeconds() + 3600))
+        // A re-auth against a server that returns no refresh token (older than 2.26.0)
+        sessions.signedIn(connection.id, connection.url, USER, "legacy-token", null)
+        assertNull("no refresh token, no session", store.kept[connection.id])
+        assertEquals("saved-at-sign-in", sessions.tokenFor(connection))
+        assertNull(sessions.refreshedAfterRejection(connection, "saved-at-sign-in"))
+    }
+
+    // MARK: - A request answered 401
+
+    @Test fun `a request answered 401 is refreshed and asked once more`() = runBlocking {
+        signIn(jwt(USER, nowSeconds() + 3600))
+        val fresh = jwt(USER, nowSeconds() + 3600, "fresh")
+        refreshAnswer = { pair(fresh, "refresh-2") }
+        libraryAnswers += MockResponse().setResponseCode(401)
+        libraryAnswers += MockResponse().setBody("""{"libraries":[{"id":"lib","name":"Books","mediaType":"book"}]}""")
+
+        val libraries = ExternalLibraryRepository().getLibraries(connection)
+
+        assertEquals(listOf("lib"), libraries.map { it.id })
+        assertEquals(listOf("/abs/api/libraries", "/abs/auth/refresh", "/abs/api/libraries"), requests.map { it.path })
+        assertEquals("Bearer $fresh", requests.last().getHeader("Authorization"))
+    }
+
+    @Test fun `a session the server ended still says sign in again`() = runBlocking {
+        signIn(jwt(USER, nowSeconds() + 3600))
+        refreshAnswer = { MockResponse().setResponseCode(401) }
+        libraryAnswers += MockResponse().setResponseCode(401)
+
+        try {
+            ExternalLibraryRepository().getLibraries(connection)
+            fail("expected the session-expired error")
+        } catch (e: SessionExpiredException) {
+            // the existing sign-in-again handling
+        }
+        assertEquals("asked once, refreshed once, never again", listOf("/abs/api/libraries", "/abs/auth/refresh"), requests.map { it.path })
+        assertNull(store.kept[connection.id])
+    }
+
+    @Test fun `a 401 after another caller refreshed uses the newer token without refreshing again`() = runBlocking {
+        val rejected = jwt(USER, nowSeconds() + 3600, "old")
+        val newer = jwt(USER, nowSeconds() + 3600, "newer")
+        signIn(newer)
+        assertEquals(newer, sessions.refreshedAfterRejection(connection, rejected))
+        assertTrue(refreshes().isEmpty())
+    }
+
+    // MARK: - Headers built earlier
+
+    @Test fun `stale headers for a chapter or a download get the session's current token`() = runBlocking {
+        val stale = jwt(USER, nowSeconds() - 600)
+        val current = jwt(USER, nowSeconds() + 3600)
+        signIn(current)
+        val headers = mapOf("Authorization" to "Bearer $stale", "CF-Access-Client-Id" to "cf")
+
+        val fresh = sessions.currentHeaders("${connection.url}api/items/li_1/file/123", headers)
+
+        assertEquals(mapOf("Authorization" to "Bearer $current", "CF-Access-Client-Id" to "cf"), fresh)
+    }
+
+    @Test fun `other servers, other users and legacy tokens are left alone`() = runBlocking {
+        signIn(jwt(USER, nowSeconds() + 3600))
+        val stale = mapOf("Authorization" to "Bearer ${jwt(USER, nowSeconds() - 600)}")
+        assertSame(stale, sessions.currentHeaders("https://elsewhere.example.com/abs/api/items/x", stale))
+        assertSame("the same host outside the base path", stale, sessions.currentHeaders(server.url("/other/").toString(), stale))
+        val otherUser = mapOf("Authorization" to "Bearer ${jwt("someone-else", nowSeconds() - 600)}")
+        assertSame(otherUser, sessions.currentHeaders("${connection.url}api/items/x", otherUser))
+        val legacy = mapOf("Authorization" to "Bearer legacy-token")
+        assertSame(legacy, sessions.currentHeaders("${connection.url}api/items/x", legacy))
+        val jellyfin = mapOf("Authorization" to "MediaBrowser Token=\"abc\"")
+        assertSame(jellyfin, sessions.currentHeaders("${connection.url}Items/x", jellyfin))
+    }
+
+    // MARK: - Storage
+
+    @Test fun `sessions that can't be read are never saved over`() = runBlocking {
+        store.kept = mapOf(connection.id to AbsSession(connection.url, USER, "a", "r"))
+        store.failReads = true
+
+        sessions.signedIn(connection.id, connection.url, USER, jwt(USER, nowSeconds() + 3600), "r2")
+        sessions.removed(connection.id)
+
+        assertEquals(0, store.writes)
+        assertEquals("r", store.kept[connection.id]?.refreshToken)
+    }
+
+    @Test fun `a re-auth returns the session it replaced and a removal the one it removed`() = runBlocking {
+        signIn(jwt(USER, nowSeconds() + 3600), "refresh-1")
+        val replaced = sessions.signedIn(connection.id, connection.url, USER, jwt(USER, nowSeconds() + 3600, "b"), "refresh-2")
+        assertEquals("refresh-1", replaced?.refreshToken)
+        assertEquals("refresh-2", sessions.removed(connection.id)?.refreshToken)
+        assertTrue(store.kept.isEmpty())
+    }
+
+    @Test fun `the DataStore keeps sessions sealed and tells an unreadable value from none`() = runBlocking {
+        var opens = true
+        val cipher = object : TokenCipher {
+            override fun encrypt(plaintext: String) = "sealed:" + plaintext.reversed()
+            override fun decrypt(stored: String) = if (opens) stored.removePrefix("sealed:").reversed() else ""
+        }
+        val scope = CoroutineScope(Dispatchers.IO + Job())
+        val dataStore = PreferenceDataStoreFactory.create(scope = scope) { folder.newFile("abs.preferences_pb").also { it.delete() } }
+        val disk = DataStoreAbsSessionStore(dataStore, cipher)
+        assertEquals(emptyMap<Long, AbsSession>(), disk.read())
+
+        val kept = mapOf(3L to AbsSession("https://abs.example.com/", USER, "access", "refresh"))
+        disk.write(kept)
+        assertEquals(kept, disk.read())
+
+        opens = false
+        try {
+            disk.read()
+            fail("a value that can't be opened is a failed read, not an empty one")
+        } catch (e: IllegalStateException) {
+            // expected
+        }
+        scope.cancel()
+    }
+
+    @Test fun `jwt claims are read without a signature check`() {
+        val token = jwt(USER, 1_900_000_000)
+        assertEquals(1_900_000_000_000L, Jwt.expiresAtMs(token))
+        assertEquals(USER, Jwt.userId(token))
+        assertNull(Jwt.expiresAtMs("legacy-token"))
+        assertNull(Jwt.userId("a.b.c"))
+        assertFalse(Jwt.userId("x.${b64("""{"type":"access"}""")}.y") != null)
+    }
+
+    companion object {
+        private const val USER = "usr_1"
+
+        private fun b64(json: String) = Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray())
+
+        /** An ABS access token: `userId`, `type` and `exp` (the signature isn't checked) */
+        fun jwt(userId: String, exp: Long, nonce: String = "") =
+            "${b64("""{"alg":"HS256","typ":"JWT"}""")}.${b64("""{"userId":"$userId","type":"access","exp":$exp,"n":"$nonce"}""")}.sig"
+
+        private fun pair(access: String, refresh: String) =
+            MockResponse().setBody("""{"user":{"id":"$USER","username":"gianni","accessToken":"$access","refreshToken":"$refresh"}}""")
+    }
+}

@@ -34,7 +34,8 @@ class AbsOidcFlowTest {
     /** Echoes the request's `state` into the IdP URL the way AudiobookShelf's 302 does, and records every request. */
     private class FakeHttp : OidcHttp {
         var authorizeReply: ((String) -> OidcReply)? = null
-        var exchangeReply: OidcReply = OidcReply.Response(200, """{"user":{"token":"api-token","id":"user-9","username":"hana"}}""")
+        // A mobile client's callback on ABS 3.0.0: the access token and the refresh token, no legacy token
+        var exchangeReply: OidcReply = OidcReply.Response(200, """{"user":{"accessToken":"api-token","refreshToken":"refresh-1","id":"user-9","username":"hana"}}""")
         var throwOnAuthorize: Exception? = null
         val requests = mutableListOf<Pair<String, Map<String, String>>>()
 
@@ -135,7 +136,7 @@ class AbsOidcFlowTest {
 
     @Test fun `run fetches the authorize URL itself then exchanges the code`() {
         val outcome = run(headers = mapOf("CF-Access-Client-Id" to "cf"), ephemeral = true) as Outcome.Success
-        assertEquals(AbsOidcFlow.Credentials("user-9", "hana", "api-token"), outcome.credentials)
+        assertEquals(AbsOidcFlow.Credentials("user-9", "hana", "api-token", "refresh-1"), outcome.credentials)
 
         // Step 1 is made by the app, not the browser: that is what puts ABS's session cookie in our jar.
         val (authorizeUrl, authorizeHeaders) = http.requests.first()
@@ -214,7 +215,19 @@ class AbsOidcFlowTest {
         assertEquals(Outcome.Failure(ConnectionError.ServerMessage(400, "No session")), run())
     }
 
+    @Test fun `run prefers the access token over the legacy one`() {
+        http.exchangeReply = OidcReply.Response(200, """{"user":{"token":"legacy","accessToken":"access","refreshToken":"r","id":"u"}}""")
+        assertEquals(AbsOidcFlow.Credentials("u", null, "access", "r"), (run() as Outcome.Success).credentials)
+    }
+
+    @Test fun `run takes an older server's legacy token, with no session`() {
+        http.exchangeReply = OidcReply.Response(200, """{"user":{"token":"legacy","id":"u"}}""")
+        assertEquals(AbsOidcFlow.Credentials("u", null, "legacy", null), (run() as Outcome.Success).credentials)
+    }
+
     @Test fun `run rejects a response missing the token or malformed JSON`() {
+        http.exchangeReply = OidcReply.Response(200, """{"user":{"id":"u","refreshToken":"r","accessToken":""}}""")
+        assertEquals(Outcome.Failure(ConnectionError.UnexpectedResponse(null)), run())
         http.exchangeReply = OidcReply.Response(200, """{"user":{"id":"u"}}""")
         assertEquals(Outcome.Failure(ConnectionError.UnexpectedResponse(null)), run())
         http.exchangeReply = OidcReply.Response(200, "not json")

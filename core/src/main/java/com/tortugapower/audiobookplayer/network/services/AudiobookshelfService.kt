@@ -96,10 +96,17 @@ class AudiobookshelfService : ExternalService, SsoCapable {
 
             if (response.isSuccessful && response.body() != null) {
                 val body = response.body()!!
-                val token = body.user.token
+                // ABS 3.0.0 answers with an access token and a refresh token only; older servers with the legacy token
+                val token = body.user.signInToken() ?: return ConnectionError.UnexpectedResponse(response.code()).toFailure()
                 val serverName = body.serverSettings?.serverName ?: "Audiobookshelf"
                 // No stableId: ABS has no instance id, so its hostId is the canonical URL key (as on iOS).
-                ConnectionResult.Success(token = token, name = serverName, stableId = null, userId = body.user.id)
+                ConnectionResult.Success(
+                    token = token,
+                    name = serverName,
+                    stableId = null,
+                    userId = body.user.id,
+                    refreshToken = body.user.refreshToken?.takeIf { it.isNotBlank() && body.user.accessToken == token },
+                )
             } else if (response.code() == 401) {
                 ConnectionError.Unauthorized.toFailure()
             } else {
@@ -142,6 +149,7 @@ class AudiobookshelfService : ExternalService, SsoCapable {
                         stableId = null,
                         userId = credentials.userId,
                         userName = credentials.userName,
+                        refreshToken = credentials.refreshToken,
                     )
                 )
             }
@@ -278,11 +286,39 @@ class AudiobookshelfService : ExternalService, SsoCapable {
         return item.artworkURL
     }
 
-    override suspend fun revokeToken(url: String, token: String, headers: Map<String, String>?) {
+    override suspend fun revokeToken(url: String, token: String, headers: Map<String, String>?) = revokeToken(url, token, headers, null)
+
+    override suspend fun revokeToken(url: String, token: String, headers: Map<String, String>?, refreshToken: String?) {
         try {
-            getApi(url, headers).logout(getAuthHeader(token))
+            getApi(url, headers).logout(getAuthHeader(token), refreshToken?.takeIf { it.isNotBlank() })
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            android.util.Log.w("AudiobookshelfService", "Failed to revoke token (ignored)", e)
+            android.util.Log.w("AudiobookshelfService", "Failed to revoke token (ignored): ${e.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * Trades [refreshToken] for a new pair (`POST auth/refresh`, with the server's custom headers). Never logs a token.
+     */
+    suspend fun refreshSession(url: String, refreshToken: String, headers: Map<String, String>?): AbsRefresh {
+        return try {
+            val response = getApi(url, headers).refresh(refreshToken)
+            when {
+                response.code() == 401 -> AbsRefresh.Ended
+                !response.isSuccessful -> AbsRefresh.Failed
+                else -> {
+                    val user = response.body()?.user
+                    val access = user?.accessToken?.takeIf { it.isNotBlank() }
+                    if (access == null) AbsRefresh.Failed
+                    else AbsRefresh.Refreshed(access, user.refreshToken?.takeIf { it.isNotBlank() })
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("AudiobookshelfService", "Couldn't refresh the session: ${e.javaClass.simpleName}")
+            AbsRefresh.Failed
         }
     }
 
@@ -319,4 +355,14 @@ class AudiobookshelfService : ExternalService, SsoCapable {
             return first.metadata?.filename?.substringAfterLast('.', "")?.takeIf { it.isNotEmpty() }
         }
     }
+}
+
+/** What a refresh got ([AudiobookshelfService.refreshSession]) */
+sealed class AbsRefresh {
+    /** A new pair; [refreshToken] null keeps the one sent (a server that doesn't rotate it) */
+    data class Refreshed(val accessToken: String, val refreshToken: String?) : AbsRefresh()
+    /** 401: the session is over (expired, revoked, the user gone) */
+    data object Ended : AbsRefresh()
+    /** No answer, or another one: the session stays, and the next request tries again */
+    data object Failed : AbsRefresh()
 }

@@ -44,7 +44,7 @@ class AbsOidcFlow(
     internal val requireHttps: Boolean = true,
 ) {
     /** What the handshake yields. Persisted exactly as a password sign-in would be. */
-    data class Credentials(val userId: String, val userName: String?, val token: String)
+    data class Credentials(val userId: String, val userName: String?, val token: String, val refreshToken: String? = null)
 
     sealed class Outcome {
         data class Success(val credentials: Credentials) : Outcome()
@@ -137,7 +137,12 @@ class AbsOidcFlow(
             Log.w(TAG, "exchange returned a 200 without a `user` object (bodyBytes=${reply.body.length})")
             return Outcome.Failure(ConnectionError.UnexpectedResponse(null))
         }
-        val token = user.get("token")?.takeIf { it.isJsonPrimitive }?.asString
+        fun string(name: String) = user.get(name)?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotBlank() }
+        // A mobile client's callback carries the access token and the refresh token (ABS 2.26+; only them since 3.0.0),
+        // older servers the legacy token
+        val accessToken = string("accessToken")
+        val token = accessToken ?: string("token")
+        val refreshToken = string("refreshToken")?.takeIf { accessToken != null }
         val userId = user.get("id")?.takeIf { it.isJsonPrimitive }?.asString
         if (token.isNullOrEmpty() || userId.isNullOrEmpty()) {
             Log.w(TAG, "exchange `user` object lacked token/id (keys=${user.keySet().sorted().joinToString(",")})")
@@ -147,7 +152,7 @@ class AbsOidcFlow(
         val userName = user.get("username")?.takeIf { it.isJsonPrimitive }?.asString
             ?: user.get("name")?.takeIf { it.isJsonPrimitive }?.asString
         Log.i(TAG, "exchange succeeded")
-        return Outcome.Success(Credentials(userId, userName, token))
+        return Outcome.Success(Credentials(userId, userName, token, refreshToken))
     }
 
     private fun logAuthorizeRedirect(identityProviderUrl: String) {

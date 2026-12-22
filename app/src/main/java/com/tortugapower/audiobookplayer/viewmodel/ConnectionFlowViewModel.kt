@@ -121,8 +121,8 @@ class ConnectionFlowViewModel(
      * requirement: when false, SSO is not offered and an SSO-only server fails Connect with the reason.
      */
     private val ssoAvailableOnDevice: () -> Boolean = { false },
-    private val revokeStaleToken: suspend (ExternalServerEntity) -> Unit = { stale ->
-        stale.token?.let { ExternalServiceFactory.getService(stale.type).revokeToken(stale.url, it, stale.customHeaders) }
+    private val revokeStaleToken: suspend (ExternalServerEntity, String?) -> Unit = { stale, refreshToken ->
+        ExternalServerSaver.revoke(stale, refreshToken)
     },
 ) : ViewModel() {
 
@@ -455,11 +455,12 @@ class ConnectionFlowViewModel(
                 stableId = stableId,
                 userId = result.userId,
                 replacingId = (mode as? ConnectionFlowMode.Reauth)?.server?.id,
+                refreshToken = result.refreshToken,
             )
         )
         saved.staleTokenToRevoke?.let { stale ->
             // Best-effort and detached from the flow: the sheet is about to close.
-            viewModelScope.launch { runCatching { revokeStaleToken(stale) } }
+            viewModelScope.launch { runCatching { revokeStaleToken(stale, saved.staleRefreshToken) } }
         }
         _uiState.update { it.copy(pending = null, route = null, password = "") }
         _events.send(ConnectionFlowEvent.SignedIn(saved.server))

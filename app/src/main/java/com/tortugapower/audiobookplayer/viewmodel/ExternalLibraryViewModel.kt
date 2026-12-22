@@ -92,7 +92,7 @@ class ExternalLibraryViewModel(
                 _error.value = UiText.StringResource(R.string.media_servers_error_server_not_found)
                 return
             }
-            _serverHeaders.value = ExternalServiceUtils.playbackHeaders(currentServer.type, currentServer.token, currentServer.customHeaders)
+            _serverHeaders.value = ExternalServiceUtils.playbackHeaders(currentServer.type, ExternalServiceUtils.tokenFor(currentServer), currentServer.customHeaders)
             // Keep the playback header map current for this host (covers re-auth token changes).
             _serverHeaders.value?.let {
                 com.tortugapower.audiobookplayer.logic.PlaybackManager.registerHeadersForUri(android.net.Uri.parse(currentServer.url), it)
