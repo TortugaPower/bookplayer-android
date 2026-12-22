@@ -31,7 +31,7 @@ class AudiobookshelfSsoTest {
     private val service = AudiobookshelfService()
 
     private var authorizeStatus = 200
-    private var exchangeBody = """{"user":{"id":"usr_1","username":"gianni","token":"sso-tok"}}"""
+    private var exchangeBody = """{"user":{"id":"usr_1","username":"gianni","accessToken":"sso-tok","refreshToken":"sso-ref"}}"""
     private var exchangeStatus = 200
 
     /** Returns the callback ABS would bounce to, echoing the state the IdP URL carried. */
@@ -88,6 +88,7 @@ class AudiobookshelfSsoTest {
         val result = (signIn(ephemeral = true) as SsoResult.Success).result
 
         assertEquals("sso-tok", result.token)
+        assertEquals("the session's refresh token rides along to the saver", "sso-ref", result.refreshToken)
         assertEquals("usr_1", result.userId)
         assertEquals("gianni", result.userName)
         assertEquals("the server's real name, not the host", "Home", result.name)

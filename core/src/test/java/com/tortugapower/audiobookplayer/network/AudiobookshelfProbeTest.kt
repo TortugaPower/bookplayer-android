@@ -28,7 +28,8 @@ class AudiobookshelfProbeTest {
 
     private var ping: MockResponse = MockResponse().setBody("""{"success":true}""")
     private var status: MockResponse = MockResponse().setBody("""{"authMethods":["local","openid"],"authFormData":{"authOpenIDButtonText":"Login with Pocket ID"}}""")
-    private var login: MockResponse = MockResponse().setBody("""{"user":{"id":"usr_1","username":"gianni","token":"tok"},"serverSettings":{"id":"server-settings","serverName":"Home"}}""")
+    // ABS 3.0.0's answer: no legacy `token`, an access token and a refresh token instead
+    private var login: MockResponse = MockResponse().setBody("""{"user":{"id":"usr_1","username":"gianni","accessToken":"tok","refreshToken":"ref"},"serverSettings":{"id":"server-settings","serverName":"Home"}}""")
 
     @Before fun setUp() {
         server.dispatcher = object : Dispatcher() {
@@ -115,14 +116,40 @@ class AudiobookshelfProbeTest {
     @Test fun `sign-in returns the account id and trims the credentials`() {
         val result = runBlocking { service.connect(url(), " gianni ", "pw ") } as ConnectionResult.Success
         assertEquals("tok", result.token)
+        assertEquals("ref", result.refreshToken)
         assertEquals("usr_1", result.userId)
         assertNull("serverSettings.id is the same constant on every ABS server", result.stableId)
         assertEquals("Home", result.name)
 
         val loginRequest = generateSequence { server.takeRequest(1, java.util.concurrent.TimeUnit.SECONDS) }.first { it.path == "/login" }
+        assertEquals("the refresh token comes back in the body, not a cookie", "true", loginRequest.getHeader("x-return-tokens"))
         val body = loginRequest.body.readUtf8()
         assertTrue(body, body.contains("\"username\":\"gianni\""))
         assertTrue(body, body.contains("\"password\":\"pw\""))
+    }
+
+    /** ABS 2.26.0 to 2.x answers with both: the access token wins, and the legacy one is ignored */
+    @Test fun `sign-in prefers the access token over the legacy one`() {
+        login = MockResponse().setBody("""{"user":{"id":"usr_1","username":"gianni","token":"legacy","accessToken":"access","refreshToken":"ref"}}""")
+        val result = runBlocking { service.connect(url(), "gianni", "pw") } as ConnectionResult.Success
+        assertEquals("access", result.token)
+        assertEquals("ref", result.refreshToken)
+    }
+
+    /** Before 2.26.0 there's only the legacy token, which never expires: no session */
+    @Test fun `sign-in to an older server keeps its legacy token and no session`() {
+        login = MockResponse().setBody("""{"user":{"id":"usr_1","username":"gianni","token":"legacy"}}""")
+        val result = runBlocking { service.connect(url(), "gianni", "pw") } as ConnectionResult.Success
+        assertEquals("legacy", result.token)
+        assertNull(result.refreshToken)
+    }
+
+    @Test fun `sign-in with no token is a failure`() {
+        for (user in listOf("""{"id":"usr_1","username":"gianni"}""", """{"id":"usr_1","username":"gianni","accessToken":"","token":""}""")) {
+            login = MockResponse().setBody("""{"user":$user}""")
+            val result = runBlocking { service.connect(url(), "gianni", "pw") }
+            assertTrue("user: $user", result is ConnectionResult.Failure)
+        }
     }
 
     @Test fun `wrong credentials map to the unauthorized copy`() {

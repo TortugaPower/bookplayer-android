@@ -7,8 +7,12 @@
     <!-- The library sync's state (SyncStateStore): a restored install must sync like a fresh one -->
     <cloud-backup>
         <exclude domain="file" path="datastore/sync_state.preferences_pb"/>
+        <!-- AudiobookShelf sessions (AbsSessions): sealed with this device's key, and their refresh tokens rotate -->
+        <exclude domain="file" path="datastore/abs_sessions.preferences_pb"/>
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="datastore/sync_state.preferences_pb"/>
+        <!-- AudiobookShelf sessions (AbsSessions): sealed with this device's key, and their refresh tokens rotate -->
+        <exclude domain="file" path="datastore/abs_sessions.preferences_pb"/>
     </device-transfer>
 </data-extraction-rules>

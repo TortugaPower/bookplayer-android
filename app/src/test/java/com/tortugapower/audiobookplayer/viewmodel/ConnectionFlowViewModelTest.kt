@@ -169,7 +169,7 @@ class ConnectionFlowViewModelTest {
         repository = repository,
         service = service,
         ssoAvailableOnDevice = { ssoAvailable },
-        revokeStaleToken = { revoked += it },
+        revokeStaleToken = { stale, _ -> revoked += stale },
     )
 
     /** A Jellyfin view model that has already probed a Quick-Connect-enabled server and landed on the method screen. */

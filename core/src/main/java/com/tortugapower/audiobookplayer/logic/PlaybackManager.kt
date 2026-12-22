@@ -97,12 +97,16 @@ object PlaybackManager {
      */
     fun getHeadersForUri(uri: android.net.Uri): Map<String, String>? {
         val key = hostKey(uri) ?: return null
-        externalHostHeaders[key]?.let { return it }
-        if (!externalHeadersSeeded) {
-            val context = appContext ?: return null
-            kotlinx.coroutines.runBlocking { seedExternalHostHeaders(context) }
-        }
-        return externalHostHeaders[key]
+        val headers = externalHostHeaders[key] ?: run {
+            if (!externalHeadersSeeded) {
+                val context = appContext ?: return null
+                kotlinx.coroutines.runBlocking { seedExternalHostHeaders(context) }
+            }
+            externalHostHeaders[key]
+        } ?: return null
+        // Registered when the book loaded: an AudiobookShelf access token in them expires an hour later, so the
+        // session's current one goes instead (refreshed first when it's about to expire)
+        return AbsSessions.currentOrNull?.currentHeadersBlocking(uri.toString(), headers) ?: headers
     }
 
     /** In-memory-only check (safe on the main thread): is [uri] a registered external-server host? */

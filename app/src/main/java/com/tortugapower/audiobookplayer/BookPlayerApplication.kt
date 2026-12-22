@@ -116,7 +116,11 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
      */
     override fun newImageLoader(): ImageLoader =
         ImageLoader.Builder(this)
-            .components { add(EmbeddedArtworkFetcher.Factory(applicationContext)) }
+            .components {
+                add(EmbeddedArtworkFetcher.Factory(applicationContext))
+                // Media-server covers get the session's current token (AudiobookShelf's expire within the hour)
+                add(com.tortugapower.audiobookplayer.logic.MediaServerImageInterceptor())
+            }
             .build()
 
     override fun onCreate() {
