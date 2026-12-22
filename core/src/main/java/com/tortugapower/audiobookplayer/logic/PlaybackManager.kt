@@ -113,11 +113,11 @@ object PlaybackManager {
     fun hasHeadersForUri(uri: android.net.Uri): Boolean =
         hostKey(uri)?.let { externalHostHeaders.containsKey(it) } ?: false
 
-    // Set when a stream from an external server fails with 401/403 — the stored session died
-    // mid-playback. The UI surfaces it as a plain error alert (no re-auth routing by design).
     /** The book whose media server rejected its stored token on its last load; null once a load wasn't rejected */
     @Volatile private var rejectedLookupUuid: String? = null
 
+    // Set when a media server rejects the book's stored token: its stream lookup, or a 401/403 mid-playback. The UI's
+    // alert offers to sign in to that server again ([currentItemServer]).
     private val _externalStreamAuthError = MutableStateFlow(false)
     val externalStreamAuthError: StateFlow<Boolean> = _externalStreamAuthError.asStateFlow()
 

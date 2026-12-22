@@ -254,7 +254,9 @@ object ImportManager : ImportService {
                 try {
                     withContext(Dispatchers.IO) {
                         val requestBuilder = okhttp3.Request.Builder().url(url)
-                        headers?.forEach { (key, value) ->
+                        // Built when the list loaded: an AudiobookShelf session's token may have been replaced since
+                        val current = AbsSessions.currentOrNull?.currentHeadersBlocking(url, headers) ?: headers
+                        current?.forEach { (key, value) ->
                             requestBuilder.addHeader(key, value)
                         }
                         val response = downloadClient.newCall(requestBuilder.build()).execute()

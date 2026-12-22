@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.google.gson.Gson
 import com.google.gson.JsonParser
+import com.google.gson.annotations.SerializedName
 import com.google.gson.reflect.TypeToken
 import com.tortugapower.audiobookplayer.core.CoreContext
 import com.tortugapower.audiobookplayer.database.AppDatabase
@@ -22,7 +23,11 @@ import com.tortugapower.audiobookplayer.network.services.AudiobookshelfService
 import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import com.tortugapower.audiobookplayer.repository.KeystoreTokenCipher
 import com.tortugapower.audiobookplayer.repository.TokenCipher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -33,7 +38,13 @@ import kotlinx.coroutines.withContext
  * An AudiobookShelf sign-in that expires (ABS 2.26+): the access token requests carry, a JWT that lasts an hour by
  * default, and the refresh token that gets the next pair. Refresh tokens rotate on every use.
  */
-data class AbsSession(val serverUrl: String, val userId: String, val accessToken: String, val refreshToken: String)
+data class AbsSession(
+    // Stored as JSON: named, so a release build's renamed fields can't change the keys between versions
+    @SerializedName("serverUrl") val serverUrl: String,
+    @SerializedName("userId") val userId: String,
+    @SerializedName("accessToken") val accessToken: String,
+    @SerializedName("refreshToken") val refreshToken: String,
+)
 
 /**
  * Where the sessions are kept, by connection id. Apart from the connections themselves: a copy of a connection read
@@ -106,7 +117,9 @@ object Jwt {
  * access token, refreshed first when it has under [REFRESH_MARGIN_MS] left; one without (a server before 2.26.0) keeps
  * the legacy token it signed in with, which never expires.
  *
- * - One refresh per session at a time: callers wait for the running one and take its token.
+ * - One refresh per session at a time: callers wait for the running one and take its token. It runs in this object's
+ *   own scope, not the caller's: a caller that leaves (a lookup's timeout, a cover scrolled away) can't cancel a
+ *   refresh whose rotated pair still has to be stored, or the next refresh would send a spent token and end the session.
  * - A refresh the server answers 401 ends the session (deleted; the old token is used, and the request's 401 says
  *   "sign in again"); one that fails otherwise leaves it, and the next request tries again. Its result is never saved
  *   over a session removed or replaced (a re-auth) meanwhile.
@@ -119,11 +132,16 @@ class AbsSessions(
     private val servers: suspend (Long) -> ExternalServerEntity?,
     private val refresher: suspend (url: String, refreshToken: String, headers: Map<String, String>?) -> AbsRefresh,
     private val now: () -> Long = System::currentTimeMillis,
+    /** Where refreshes run: lives as long as the process */
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
     private val lock = Mutex()
     /** Null until read; stays null while the store can't be read, and then nothing is written over it */
     private var sessions: Map<Long, AbsSession>? = null
-    private val refreshLocks = mutableMapOf<Long, Mutex>()
+    /** What's in memory wasn't saved (a write failed): written again by the next change or read */
+    private var unsaved = false
+    /** The refresh running for each session */
+    private val refreshes = mutableMapOf<Long, Deferred<String?>>()
 
     private suspend fun loaded(): Map<Long, AbsSession>? {
         sessions?.let { return it }
@@ -135,22 +153,35 @@ class AbsSessions(
         }
     }
 
-    /** Changes what's kept, unless it couldn't be read: then nothing is written over it */
-    private suspend fun change(edit: (Map<Long, AbsSession>) -> Map<Long, AbsSession>): Boolean = lock.withLock {
-        val current = loaded() ?: return@withLock false
+    /**
+     * Changes what's kept, unless it couldn't be read: then nothing is written over it. Memory takes the change even
+     * when the write fails (a full disk): a rotated pair's old refresh token is already spent, so it's the only one
+     * that works. The write is tried again by the next change or read.
+     */
+    private suspend fun change(edit: (Map<Long, AbsSession>) -> Map<Long, AbsSession>) = lock.withLock {
+        val current = loaded() ?: return@withLock
         val next = edit(current)
-        if (next == current) return@withLock true
-        try {
-            store.write(next)
-            sessions = next
-            true
+        if (next == current && !unsaved) return@withLock
+        sessions = next
+        save(next)
+    }
+
+    /** Under [lock] */
+    private suspend fun save(kept: Map<Long, AbsSession>) {
+        unsaved = try {
+            store.write(kept)
+            false
         } catch (e: Exception) {
             Log.w(TAG, "Couldn't save the sessions: ${e.javaClass.simpleName}")
-            false
+            true
         }
     }
 
-    suspend fun session(serverId: Long): AbsSession? = lock.withLock { loaded()?.get(serverId) }
+    suspend fun session(serverId: Long): AbsSession? = lock.withLock {
+        val kept = loaded() ?: return@withLock null
+        if (unsaved) save(kept)
+        kept[serverId]
+    }
 
     /**
      * A sign-in for connection [serverId]: its session, or none for a server that returned no refresh token (it keeps
@@ -226,8 +257,12 @@ class AbsSessions(
         val (serverId, session) = lock.withLock { loaded() }.orEmpty().entries
             .firstOrNull { (_, s) -> s.userId == userId && isUnder(requestKey, ExternalServiceUtils.canonicalServerKey(s.serverUrl)) }
             ?.toPair() ?: return headers
-        val server = servers(serverId)
-        val current = if (server != null) tokenFor(server) else session.accessToken
+        // The connection is read (a Keystore call) only to refresh: covers call this on the main thread
+        val current = if (!expiringSoon(session.accessToken)) {
+            session.accessToken
+        } else {
+            withContext(Dispatchers.IO) { servers(serverId) }?.let { tokenFor(it) } ?: session.accessToken
+        }
         if (current == null || current == token) return headers
         return headers + (name to "$BEARER$current")
     }
@@ -244,15 +279,24 @@ class AbsSessions(
         return expiresAt - now() < REFRESH_MARGIN_MS
     }
 
-    private fun refreshLock(serverId: Long) = synchronized(refreshLocks) { refreshLocks.getOrPut(serverId) { Mutex() } }
-
     /**
-     * Replaces [stale], one refresh per session at a time: a caller that waited finds it replaced and takes the new
-     * token. Null when no new token came (the session ended, or the refresh failed).
+     * Replaces [stale], one refresh per session at a time, in [scope]: callers wait for the running one, and one that
+     * started after it finds [stale] replaced and takes the new token. Null when no new token came (the session ended,
+     * or the refresh failed).
      */
-    private suspend fun refresh(server: ExternalServerEntity, stale: String): String? = refreshLock(server.id).withLock {
-        val session = session(server.id) ?: return@withLock null
-        if (session.accessToken != stale) return@withLock session.accessToken
+    private suspend fun refresh(server: ExternalServerEntity, stale: String): String? {
+        val running = synchronized(refreshes) {
+            refreshes[server.id]?.takeIf { it.isActive } ?: scope.async { refreshNow(server, stale) }.also { started ->
+                refreshes[server.id] = started
+                started.invokeOnCompletion { synchronized(refreshes) { if (refreshes[server.id] === started) refreshes.remove(server.id) } }
+            }
+        }
+        return running.await()
+    }
+
+    private suspend fun refreshNow(server: ExternalServerEntity, stale: String): String? {
+        val session = session(server.id) ?: return null
+        if (session.accessToken != stale) return session.accessToken
         when (val outcome = refresher(session.serverUrl, session.refreshToken, ExternalServiceUtils.sanitizeCustomHeaders(server.customHeaders))) {
             is AbsRefresh.Refreshed -> {
                 val next = session.copy(accessToken = outcome.accessToken, refreshToken = outcome.refreshToken ?: session.refreshToken)
@@ -263,14 +307,14 @@ class AbsSessions(
                     kept = true
                     current + (server.id to next)
                 }
-                if (kept) outcome.accessToken else session(server.id)?.accessToken
+                return if (kept) outcome.accessToken else session(server.id)?.accessToken
             }
             AbsRefresh.Ended -> {
                 Log.i(TAG, "The server ended a session")
                 change { current -> if (current[server.id] == session) current - server.id else current }
-                null
+                return null
             }
-            AbsRefresh.Failed -> null
+            AbsRefresh.Failed -> return null
         }
     }
 
