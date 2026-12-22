@@ -134,6 +134,7 @@ class SerializedNameCompletenessTest {
         com.tortugapower.audiobookplayer.network.HardcoverLibraryEntry.Book::class.java,
         com.tortugapower.audiobookplayer.network.HardcoverLibraryEntry.Edition::class.java,
         com.tortugapower.audiobookplayer.logic.HardcoverPendingSignIn::class.java,
+        com.tortugapower.audiobookplayer.logic.AbsSession::class.java,
         HardcoverUser::class.java,
         ReadInProgressData::class.java,
         ReadInProgressData.UserBook::class.java,

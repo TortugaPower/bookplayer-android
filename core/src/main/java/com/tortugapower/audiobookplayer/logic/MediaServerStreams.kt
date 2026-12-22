@@ -93,7 +93,14 @@ object MediaServerStreams {
                     // The session's current token; a 401 is refreshed and asked once more (AbsSessions)
                     val ask: suspend (String) -> List<StreamFile>? = { service.getStreamFiles(server.url, it, owner.resource.providerId, server.customHeaders) }
                     val sessions = AbsSessions.currentOrNull
-                    Answer(if (sessions != null && sessions.tokenFor(server) != null) sessions.withToken(server, ask) else ask(server.token.orEmpty()))
+                    val token = sessions?.tokenFor(server) ?: server.token.orEmpty()
+                    Answer(
+                        try {
+                            ask(token)
+                        } catch (e: SessionExpiredException) {
+                            ask(sessions?.refreshedAfterRejection(server, token) ?: throw e)
+                        }
+                    )
                 }
                 if (answer == null) {
                     Log.w("MediaServerStreams", "Timed out looking up the files of ${owner.resource.providerId}")

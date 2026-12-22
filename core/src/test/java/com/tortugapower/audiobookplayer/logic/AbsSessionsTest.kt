@@ -62,11 +62,16 @@ class AbsSessionsTest {
     private class MemoryStore(var kept: Map<Long, AbsSession> = emptyMap()) : AbsSessionStore {
         var writes = 0
         var failReads = false
+        var failWrites = 0
         override suspend fun read(): Map<Long, AbsSession> {
             if (failReads) throw IllegalStateException("unreadable")
             return kept
         }
         override suspend fun write(sessions: Map<Long, AbsSession>) {
+            if (failWrites > 0) {
+                failWrites--
+                throw java.io.IOException("No space left on device")
+            }
             writes++
             kept = sessions
         }
@@ -181,6 +186,41 @@ class AbsSessionsTest {
 
         assertEquals("the caller gets the re-auth's token", reauthed, call.await())
         assertEquals(AbsSession(connection.url, USER, reauthed, "refresh-reauth"), store.kept[connection.id])
+    }
+
+    /** A lookup's timeout or a cover scrolled away cancels its caller: the rotated pair is stored all the same */
+    @Test fun `a caller cancelled mid-refresh still has the rotated pair stored`() = runBlocking {
+        val stale = jwt(USER, nowSeconds() + 60)
+        signIn(stale)
+        val fresh = jwt(USER, nowSeconds() + 3600)
+        val answer = CompletableDeferred<Unit>()
+        val slow = AbsSessions(store, { connection }, { _, _, _ ->
+            answer.await()
+            AbsRefresh.Refreshed(fresh, "refresh-2")
+        }, now = { now })
+
+        val caller = async(Dispatchers.Default) { slow.tokenFor(connection) }
+        Thread.sleep(100)
+        caller.cancel()
+        answer.complete(Unit)
+
+        // The next caller joins the refresh still running, or finds its result stored
+        assertEquals(fresh, slow.tokenFor(connection))
+        assertEquals(AbsSession(connection.url, USER, fresh, "refresh-2"), store.kept[connection.id])
+    }
+
+    /** The old refresh token is spent once the server rotated it: a full disk must not leave it the one in use */
+    @Test fun `a rotated pair that couldn't be saved is used and saved later`() = runBlocking {
+        signIn(jwt(USER, nowSeconds() + 60))
+        val fresh = jwt(USER, nowSeconds() + 3600)
+        refreshAnswer = { pair(fresh, "refresh-2") }
+        store.failWrites = 1
+
+        assertEquals(fresh, sessions.tokenFor(connection))
+        assertEquals("not saved yet", "refresh-1", store.kept[connection.id]?.refreshToken)
+        assertEquals("no second refresh with the spent token", fresh, sessions.tokenFor(connection))
+        assertEquals(1, refreshes().size)
+        assertEquals("saved on the next read", "refresh-2", store.kept[connection.id]?.refreshToken)
     }
 
     @Test fun `a connection without a session keeps its legacy token`() = runBlocking {
