@@ -104,8 +104,13 @@ object Jwt {
     }
 
     /** When the token expires (epoch ms), or null when it says nothing (not a JWT, or no `exp`) */
-    fun expiresAtMs(token: String): Long? =
-        payload(token)?.get("exp")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asLong?.times(1000)
+    fun expiresAtMs(token: String): Long? = epochMs(token, "exp")
+
+    /** When the token was issued (epoch ms, `iat`), or null when it doesn't say */
+    fun issuedAtMs(token: String): Long? = epochMs(token, "iat")
+
+    private fun epochMs(token: String, claim: String): Long? =
+        payload(token)?.get(claim)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asLong?.times(1000)
 
     /** The user the token is for (ABS's `userId` claim), or null for a token that isn't a JWT */
     fun userId(token: String): String? =
@@ -276,7 +281,17 @@ class AbsSessions(
 
     private fun expiringSoon(token: String): Boolean {
         val expiresAt = Jwt.expiresAtMs(token) ?: return false
-        return expiresAt - now() < REFRESH_MARGIN_MS
+        return expiresAt - now() < refreshMargin(token, expiresAt)
+    }
+
+    /**
+     * [REFRESH_MARGIN_MS], or a quarter of the token's lifetime when that's shorter: a server set to issue tokens for 5
+     * minutes or less would otherwise have every request refresh first.
+     */
+    private fun refreshMargin(token: String, expiresAt: Long): Long {
+        val issuedAt = Jwt.issuedAtMs(token) ?: return REFRESH_MARGIN_MS
+        val lifetime = expiresAt - issuedAt
+        return if (lifetime > 0) minOf(REFRESH_MARGIN_MS, lifetime / 4) else REFRESH_MARGIN_MS
     }
 
     /**

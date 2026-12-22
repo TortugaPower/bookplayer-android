@@ -23,6 +23,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -136,6 +137,18 @@ class AbsSessionsTest {
         assertEquals("refresh-1", refresh.getHeader("x-refresh-token"))
         assertEquals("the server's custom headers ride along", "cf", refresh.getHeader("CF-Access-Client-Id"))
         assertEquals(AbsSession(connection.url, USER, fresh, "refresh-2"), store.kept[connection.id])
+    }
+
+    /** A server issuing 2-minute tokens (ACCESS_TOKEN_EXPIRY=120): a new one isn't refreshed on every request */
+    @Test fun `a short-lived token is refreshed in the last quarter of its life`() = runBlocking {
+        val issued = nowSeconds()
+        signIn(jwt(USER, issued + 120, iat = issued))
+        assertNotNull(sessions.tokenFor(connection))
+        assertTrue("a fresh 2-minute token is sent as is", refreshes().isEmpty())
+
+        now += 100_000 // 20 s left
+        sessions.tokenFor(connection)
+        assertEquals(1, refreshes().size)
     }
 
     @Test fun `concurrent callers share one refresh`() = runBlocking {
@@ -373,8 +386,8 @@ class AbsSessionsTest {
         private fun b64(json: String) = Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray())
 
         /** An ABS access token: `userId`, `type` and `exp` (the signature isn't checked) */
-        fun jwt(userId: String, exp: Long, nonce: String = "") =
-            "${b64("""{"alg":"HS256","typ":"JWT"}""")}.${b64("""{"userId":"$userId","type":"access","exp":$exp,"n":"$nonce"}""")}.sig"
+        fun jwt(userId: String, exp: Long, nonce: String = "", iat: Long? = null) =
+            "${b64("""{"alg":"HS256","typ":"JWT"}""")}.${b64("""{"userId":"$userId","type":"access","exp":$exp,${iat?.let { "\"iat\":$it," } ?: ""}"n":"$nonce"}""")}.sig"
 
         private fun pair(access: String, refresh: String) =
             MockResponse().setBody("""{"user":{"id":"$USER","username":"gianni","accessToken":"$access","refreshToken":"$refresh"}}""")
