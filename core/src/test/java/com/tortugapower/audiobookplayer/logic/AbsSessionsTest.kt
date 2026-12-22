@@ -223,6 +223,21 @@ class AbsSessionsTest {
         assertNull(store.kept[connection.id])
     }
 
+    /** What an earlier version saved for a 3.0.0 sign-in (no legacy `token` in the answer): sign in again, not an empty library */
+    @Test fun `a connection saved without a token asks to sign in again`() = runBlocking {
+        val tokenless = connection.copy(token = null)
+        for (installed in listOf(sessions, null)) {
+            AbsSessions.install(installed)
+            try {
+                ExternalLibraryRepository().getLibraries(tokenless)
+                fail("expected the session-expired error")
+            } catch (e: SessionExpiredException) {
+                // the existing sign-in-again handling
+            }
+        }
+        assertTrue("nothing is asked without a token", requests.isEmpty())
+    }
+
     @Test fun `a 401 after another caller refreshed uses the newer token without refreshing again`() = runBlocking {
         val rejected = jwt(USER, nowSeconds() + 3600, "old")
         val newer = jwt(USER, nowSeconds() + 3600, "newer")
