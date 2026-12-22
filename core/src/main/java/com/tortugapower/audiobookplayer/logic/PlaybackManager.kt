@@ -115,6 +115,9 @@ object PlaybackManager {
 
     // Set when a stream from an external server fails with 401/403 — the stored session died
     // mid-playback. The UI surfaces it as a plain error alert (no re-auth routing by design).
+    /** The book whose media server rejected its stored token on its last load; null once a load wasn't rejected */
+    @Volatile private var rejectedLookupUuid: String? = null
+
     private val _externalStreamAuthError = MutableStateFlow(false)
     val externalStreamAuthError: StateFlow<Boolean> = _externalStreamAuthError.asStateFlow()
 
@@ -131,6 +134,27 @@ object PlaybackManager {
 
     fun clearExternalStreamAuthError() {
         _externalStreamAuthError.value = false
+    }
+
+    /**
+     * The saved media server the current book streams from (a volume's book: its volume's): the one to sign in to
+     * again from the session-expired alert. Null when it plays from no saved server.
+     */
+    suspend fun currentItemServer(): com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity? =
+        withContext(Dispatchers.IO) {
+            val context = appContext ?: return@withContext null
+            val item = _currentItem.value ?: return@withContext null
+            val db = AppDatabase.getDatabase(context)
+            val owner = MediaServerStreams.ownerOf(item.uuid, db.libraryDao()) ?: return@withContext null
+            ExternalServiceUtils.serverForResource(
+                com.tortugapower.audiobookplayer.repository.ExternalServerRepository(db.externalServerDao()), owner.resource,
+            )
+        }
+
+    /** [server] was signed in to again: the player's requests to it carry the new token from now on */
+    fun serverSignedIn(server: com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity) {
+        val headers = ExternalServiceUtils.playbackHeaders(server.type, server.token, server.customHeaders) ?: return
+        registerHeadersForUri(android.net.Uri.parse(server.url), headers)
     }
 
     // Set when the user tries to PLAY an external (media-server) item and no locally-configured
@@ -609,6 +633,11 @@ object PlaybackManager {
                                 val missing = missingExternalServerPrompt(appContext, currentItem, processedDir)
                                 if (missing != null) {
                                     _missingExternalServer.value = missing
+                                    return@launch
+                                }
+                                // Its server rejected the sign-in and the cloud link it fell back to has no file
+                                if (failedOnRejectedSession(rejectedLookupUuid, currentItem.uuid)) {
+                                    reportExternalStreamAuthError()
                                     return@launch
                                 }
                                 val lastSource = determineLastTriedSource(appContext, currentItem, processedDir)
@@ -1254,6 +1283,8 @@ object PlaybackManager {
                     val missing = missingExternalServerPrompt(context, refreshedItem, processedDir)
                     if (missing != null) {
                         _missingExternalServer.value = missing
+                    } else if (failedOnRejectedSession(rejectedLookupUuid, refreshedItem.uuid)) {
+                        reportExternalStreamAuthError()
                     } else {
                         val lastSource = determineLastTriedSource(context, refreshedItem, processedDir)
                         val message = context.getString(R.string.playback_error_cannot_play, lastSource)
@@ -1988,6 +2019,7 @@ object PlaybackManager {
             }
             if (reportsStreamAuthError(userInitiated, lookupRejected, cloudServed)) reportExternalStreamAuthError()
         }
+        rejectedLookupUuid = item.uuid.takeIf { lookupRejected }
         return repo.getItemById(item.uuid) ?: item
     }
 

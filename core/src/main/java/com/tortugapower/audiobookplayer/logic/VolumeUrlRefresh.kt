@@ -61,3 +61,10 @@ internal class VolumeUrlRefresh(
  */
 internal fun reportsStreamAuthError(userInitiated: Boolean, lookupRejected: Boolean, cloudServed: Boolean): Boolean =
     userInitiated && lookupRejected && !cloudServed
+
+/**
+ * Whether [failed] not playing is the session-expired alert rather than the generic error: its media server rejected
+ * the stored token on this load ([rejectedLookup], the uuid that happened to). The cloud copy it fell back to didn't
+ * play: the API links every book, but a streamed one's file is only there once it was downloaded and uploaded.
+ */
+internal fun failedOnRejectedSession(rejectedLookup: String?, failed: String): Boolean = rejectedLookup == failed

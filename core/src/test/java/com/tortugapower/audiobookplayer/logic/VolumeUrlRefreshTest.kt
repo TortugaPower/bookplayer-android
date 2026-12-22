@@ -109,4 +109,11 @@ class VolumeUrlRefreshTest {
         assertFalse(reportsStreamAuthError(userInitiated = true, lookupRejected = true, cloudServed = true))
         assertFalse(reportsStreamAuthError(userInitiated = true, lookupRejected = false, cloudServed = false))
     }
+
+    /** A streamed book's cloud link has no file: when it fails after its server rejected the sign-in, that's the alert */
+    @Test fun `a failed fallback after a rejected sign-in is the session-expired alert`() {
+        assertTrue(failedOnRejectedSession(rejectedLookup = "book-1", failed = "book-1"))
+        assertFalse("another book's rejection", failedOnRejectedSession(rejectedLookup = "book-2", failed = "book-1"))
+        assertFalse("a load that wasn't rejected", failedOnRejectedSession(rejectedLookup = null, failed = "book-1"))
+    }
 }

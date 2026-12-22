@@ -183,19 +183,60 @@ fun MainScreen() {
         }
     }
 
-    // A mid-playback 401/403 from an external server: plain error alert, no re-auth routing
-    // (the user re-authenticates from Media Servers).
+    // A media server rejected the book's sign-in (its stream lookup, or a 401/403 mid-playback): sign in again right
+    // here, in the same sheet as Media Servers' re-auth, then play the book again.
     val externalStreamAuthError by PlaybackManager.externalStreamAuthError.collectAsStateWithLifecycle()
+    var expiredServer by remember { mutableStateOf<com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity?>(null) }
+    var reauthServer by remember { mutableStateOf<com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity?>(null) }
+    LaunchedEffect(externalStreamAuthError) {
+        expiredServer = if (externalStreamAuthError) PlaybackManager.currentItemServer() else null
+    }
     if (externalStreamAuthError) {
+        val server = expiredServer
         AlertDialog(
             onDismissRequest = { PlaybackManager.clearExternalStreamAuthError() },
             title = { Text(stringResource(id = R.string.common_error)) },
-            text = { Text(stringResource(id = R.string.playback_error_session_expired)) },
+            text = {
+                Text(
+                    server?.let { stringResource(id = R.string.media_servers_error_session_expired, it.name) }
+                        ?: stringResource(id = R.string.playback_error_session_expired)
+                )
+            },
             confirmButton = {
-                TextButton(onClick = { PlaybackManager.clearExternalStreamAuthError() }) {
-                    Text(stringResource(id = R.string.common_ok))
+                if (server != null) {
+                    TextButton(onClick = {
+                        PlaybackManager.clearExternalStreamAuthError()
+                        reauthServer = server
+                    }) {
+                        Text(stringResource(id = R.string.media_servers_add_server_sign_in_button))
+                    }
+                } else {
+                    TextButton(onClick = { PlaybackManager.clearExternalStreamAuthError() }) {
+                        Text(stringResource(id = R.string.common_ok))
+                    }
                 }
-            }
+            },
+            dismissButton = {
+                if (server != null) {
+                    TextButton(onClick = { PlaybackManager.clearExternalStreamAuthError() }) {
+                        Text(stringResource(id = R.string.common_cancel))
+                    }
+                }
+            },
+        )
+    }
+    reauthServer?.let { server ->
+        // Prefilled from the saved row, as Media Servers' re-auth; the row is saved before onSignedIn
+        com.tortugapower.audiobookplayer.ui.screens.settings.connection.ConnectionFlowSheet(
+            type = server.type,
+            mode = com.tortugapower.audiobookplayer.viewmodel.ConnectionFlowMode.Reauth(server),
+            externalServerRepository = externalServerRepository,
+            onDismiss = { reauthServer = null },
+            onSignedIn = { signedIn ->
+                reauthServer = null
+                PlaybackManager.serverSignedIn(signedIn)
+                PlaybackManager.currentItem.value?.let { PlaybackManager.playItem(context, it) }
+            },
         )
     }
 
