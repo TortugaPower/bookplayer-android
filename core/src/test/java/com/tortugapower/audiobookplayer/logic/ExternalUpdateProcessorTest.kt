@@ -178,4 +178,37 @@ class ExternalUpdateProcessorTest {
         val body = server.takeRequest().body.readUtf8()
         assertFalse(body, body.contains("lastUpdate"))
     }
+
+    // MARK: - AudiobookShelf sessions (2.26+)
+
+    @Test fun `an audiobookshelf push answered 401 is refreshed and sent once more`() = runBlocking {
+        insertAbsServer()
+        val (old, fresh) = goodJwt("old") to goodJwt("fresh")
+        val refreshes = installTestSessions(2, server.url("/").toString(), old, com.tortugapower.audiobookplayer.network.services.AbsRefresh.Refreshed(fresh, "refresh-2"))
+        try {
+            server.enqueue(MockResponse().setResponseCode(401))
+            server.enqueue(MockResponse().setResponseCode(200))
+
+            assertTrue(ExternalUpdateProcessor(context, serverRepository()).process(absTask()))
+
+            assertEquals("Bearer $old", server.takeRequest().getHeader("Authorization"))
+            assertEquals("Bearer $fresh", server.takeRequest().getHeader("Authorization"))
+            assertEquals(listOf("refresh-1"), refreshes)
+        } finally {
+            AbsSessions.install(null)
+        }
+    }
+
+    @Test fun `an audiobookshelf push whose session the server ended is dropped after one try`() = runBlocking {
+        insertAbsServer()
+        installTestSessions(2, server.url("/").toString(), goodJwt("old"), com.tortugapower.audiobookplayer.network.services.AbsRefresh.Ended)
+        try {
+            server.enqueue(MockResponse().setResponseCode(401))
+
+            assertTrue("a 401 is dropped, as before", ExternalUpdateProcessor(context, serverRepository()).process(absTask()))
+            assertEquals(1, server.requestCount)
+        } finally {
+            AbsSessions.install(null)
+        }
+    }
 }
