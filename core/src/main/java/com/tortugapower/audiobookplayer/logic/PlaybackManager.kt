@@ -109,6 +109,17 @@ object PlaybackManager {
         return AbsSessions.currentOrNull?.currentHeadersBlocking(uri.toString(), headers) ?: headers
     }
 
+    /**
+     * The stream at [uri] answered 401 to [sent] ([getHeadersForUri]'s): the headers to open it once more with, an
+     * AudiobookShelf session's token refreshed. Null when there's none (the session ended, or it isn't one). Never on
+     * the main thread.
+     *
+     * @throws com.tortugapower.audiobookplayer.network.SessionRefreshFailedException when the refresh failed but the
+     * session stays
+     */
+    fun headersAfterRejection(uri: android.net.Uri, sent: Map<String, String>): Map<String, String>? =
+        AbsSessions.currentOrNull?.headersAfterRejectionBlocking(uri.toString(), sent)
+
     /** In-memory-only check (safe on the main thread): is [uri] a registered external-server host? */
     fun hasHeadersForUri(uri: android.net.Uri): Boolean =
         hostKey(uri)?.let { externalHostHeaders.containsKey(it) } ?: false

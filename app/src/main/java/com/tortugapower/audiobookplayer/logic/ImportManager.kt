@@ -255,7 +255,7 @@ object ImportManager : ImportService {
                     withContext(Dispatchers.IO) {
                         val requestBuilder = okhttp3.Request.Builder().url(url)
                         // Built when the list loaded: an AudiobookShelf session's token may have been replaced since
-                        val current = AbsSessions.currentOrNull?.currentHeadersBlocking(url, headers) ?: headers
+                        val current = AbsSessions.currentOrNull?.currentHeaders(url, headers) ?: headers
                         current?.forEach { (key, value) ->
                             requestBuilder.addHeader(key, value)
                         }
@@ -1038,7 +1038,7 @@ object ImportManager : ImportService {
 
     // Fetches a media server's cover thumbnail into Artworks/ so streamed items display artwork
     // without the server's auth headers. Best effort: returns null on any failure.
-    private fun downloadArtwork(context: Context, url: String?, headers: Map<String, String>?): String? {
+    private suspend fun downloadArtwork(context: Context, url: String?, headers: Map<String, String>?): String? {
         if (url.isNullOrBlank()) return null
         return try {
             val artworkDir = File(context.filesDir, "Artworks")
@@ -1046,7 +1046,7 @@ object ImportManager : ImportService {
             val artworkFile = File(artworkDir, "${java.util.UUID.randomUUID()}.jpg")
             val requestBuilder = okhttp3.Request.Builder().url(url)
             // Built when the list loaded: an AudiobookShelf session's token may have been replaced since
-            val current = AbsSessions.currentOrNull?.currentHeadersBlocking(url, headers) ?: headers
+            val current = AbsSessions.currentOrNull?.currentHeaders(url, headers) ?: headers
             current?.forEach { (key, value) -> requestBuilder.addHeader(key, value) }
             downloadClient.newCall(requestBuilder.build()).execute().use { response ->
                 if (response.isSuccessful && response.body != null) {

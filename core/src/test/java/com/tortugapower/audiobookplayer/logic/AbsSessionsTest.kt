@@ -363,6 +363,23 @@ class AbsSessionsTest {
         assertEquals(mapOf("Authorization" to "Bearer $current", "CF-Access-Client-Id" to "cf"), fresh)
     }
 
+    /** The player's stream answered 401 before the clock said the token expired: refreshed, and sent again */
+    @Test fun `a stream's rejected headers come back with a refreshed token`() = runBlocking {
+        val rejected = jwt(USER, nowSeconds() + 3600)
+        signIn(rejected)
+        val fresh = jwt(USER, nowSeconds() + 3600, "fresh")
+        refreshAnswer = { pair(fresh, "refresh-2") }
+        val url = "${connection.url}api/items/li_1/file/123"
+        val headers = mapOf("Authorization" to "Bearer $rejected", "CF-Access-Client-Id" to "cf")
+
+        assertEquals(mapOf("Authorization" to "Bearer $fresh", "CF-Access-Client-Id" to "cf"), sessions.headersAfterRejection(url, headers))
+        assertEquals(1, refreshes().size)
+
+        refreshAnswer = { MockResponse().setResponseCode(401) }
+        assertNull("a session the server ended: the 401 stands", sessions.headersAfterRejection(url, mapOf("Authorization" to "Bearer $fresh")))
+        assertNull("a legacy token isn't a session's", sessions.headersAfterRejection(url, mapOf("Authorization" to "Bearer legacy")))
+    }
+
     @Test fun `other servers, other users and legacy tokens are left alone`() = runBlocking {
         signIn(jwt(USER, nowSeconds() + 3600))
         val stale = mapOf("Authorization" to "Bearer ${jwt(USER, nowSeconds() - 600)}")

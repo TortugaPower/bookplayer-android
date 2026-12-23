@@ -155,6 +155,7 @@ object Jwt {
  *   a server that didn't answer, rather than given up as signed out.
  * - A request built earlier ([currentHeaders]: the player's headers, a cover's) gets its session's current token, found
  *   by the token's `userId` and the server's address.
+ *   The player's stream answered 401 is sent once more with a refreshed one too ([headersAfterRejection]).
  */
 class AbsSessions(
     private val store: AbsSessionStore,
@@ -310,28 +311,55 @@ class AbsSessions(
      */
     suspend fun currentHeaders(url: String, headers: Map<String, String>?): Map<String, String>? {
         if (headers == null) return null
-        val (name, value) = headers.entries.firstOrNull { it.key.equals("Authorization", ignoreCase = true) }?.toPair()
-            ?: return headers
-        if (!value.startsWith(BEARER)) return headers
-        val token = value.removePrefix(BEARER)
-        val userId = Jwt.userId(token) ?: return headers
-        val requestKey = ExternalServiceUtils.canonicalServerKey(url)
-        val (serverId, session) = lock.withLock { loaded() }.orEmpty().entries
-            .firstOrNull { (_, s) -> s.userId == userId && isUnder(requestKey, ExternalServiceUtils.canonicalServerKey(s.serverUrl)) }
-            ?.toPair() ?: return headers
+        val bearer = bearerSession(url, headers) ?: return headers
         // The connection is read (a Keystore call) only to refresh: covers call this on the main thread
-        val current = if (!expiringSoon(session.accessToken)) {
-            session.accessToken
+        val current = if (!expiringSoon(bearer.session.accessToken)) {
+            bearer.session.accessToken
         } else {
-            withContext(Dispatchers.IO) { servers(serverId) }?.let { tokenFor(it) } ?: session.accessToken
+            withContext(Dispatchers.IO) { servers(bearer.serverId) }?.let { tokenFor(it) } ?: bearer.session.accessToken
         }
-        if (current == null || current == token) return headers
-        return headers + (name to "$BEARER$current")
+        if (current == null || current == bearer.token) return headers
+        return headers + (bearer.header to "$BEARER$current")
     }
 
     /** [currentHeaders] for a caller that can't suspend (the player's data source; never the main thread) */
     fun currentHeadersBlocking(url: String, headers: Map<String, String>?): Map<String, String>? =
         runBlocking { currentHeaders(url, headers) }
+
+    /**
+     * A request to [url] with [headers] was answered 401: the headers to send it once more with, its session's token
+     * refreshed ([refreshedAfterRejection]). Null when there's nothing to retry with: the token isn't a session's, or
+     * the server ended it.
+     *
+     * @throws SessionRefreshFailedException when the refresh failed but the session stays
+     */
+    suspend fun headersAfterRejection(url: String, headers: Map<String, String>): Map<String, String>? {
+        val bearer = bearerSession(url, headers) ?: return null
+        val server = withContext(Dispatchers.IO) { servers(bearer.serverId) } ?: return null
+        val retry = refreshedAfterRejection(server, bearer.token) ?: return null
+        return headers + (bearer.header to "$BEARER$retry")
+    }
+
+    /** [headersAfterRejection] for a caller that can't suspend (the player's data source; never the main thread) */
+    fun headersAfterRejectionBlocking(url: String, headers: Map<String, String>): Map<String, String>? =
+        runBlocking { headersAfterRejection(url, headers) }
+
+    /** A bearer token in a request's headers, and the session it belongs to */
+    private class Bearer(val header: String, val token: String, val serverId: Long, val session: AbsSession)
+
+    /** The session [headers]' bearer token belongs to: its `userId`, on the server [url] is on */
+    private suspend fun bearerSession(url: String, headers: Map<String, String>): Bearer? {
+        val (name, value) = headers.entries.firstOrNull { it.key.equals("Authorization", ignoreCase = true) }?.toPair()
+            ?: return null
+        if (!value.startsWith(BEARER)) return null
+        val token = value.removePrefix(BEARER)
+        val userId = Jwt.userId(token) ?: return null
+        val requestKey = ExternalServiceUtils.canonicalServerKey(url)
+        val (serverId, session) = lock.withLock { loaded() }.orEmpty().entries
+            .firstOrNull { (_, s) -> s.userId == userId && isUnder(requestKey, ExternalServiceUtils.canonicalServerKey(s.serverUrl)) }
+            ?.toPair() ?: return null
+        return Bearer(name, token, serverId, session)
+    }
 
     private fun isUnder(requestKey: String, serverKey: String) =
         requestKey == serverKey || requestKey.startsWith("$serverKey/")
