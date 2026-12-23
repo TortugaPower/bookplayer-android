@@ -229,7 +229,8 @@ fun MainScreen() {
         )
     }
     reauthServer?.let { server ->
-        // Prefilled from the saved row, as Media Servers' re-auth; the row is saved before onSignedIn
+        // Prefilled from the saved row and opened on its password step, as Media Servers' re-auth; the row is saved
+        // before onSignedIn
         com.tortugapower.audiobookplayer.ui.screens.settings.connection.ConnectionFlowSheet(
             type = server.type,
             mode = com.tortugapower.audiobookplayer.viewmodel.ConnectionFlowMode.Reauth(server),

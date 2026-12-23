@@ -133,6 +133,9 @@ class ConnectionFlowViewModel(
     /** What the flow is for: the view model outlives the sheet, so each presentation hands in its own ([present]) */
     private var mode: ConnectionFlowMode = initialMode
 
+    /** Whether this presentation's re-auth already asked its saved address ([present]) */
+    private var reauthProbed = false
+
     private val _uiState = MutableStateFlow(initialState(type, mode))
     val uiState: StateFlow<ConnectionFlowUiState> = _uiState.asStateFlow()
 
@@ -299,17 +302,27 @@ class ConnectionFlowViewModel(
     fun reset() {
         cancel()
         _uiState.value = initialState(type, mode)
+        reauthProbed = false
     }
 
     /**
      * The sheet is shown for [mode]. A re-auth's saved row may have changed since the view model was made (another
      * re-auth, an edit): the form is prefilled again from the row passed now. The same [mode] (a configuration
      * change) keeps what's been typed.
+     *
+     * A re-auth then goes straight to signing in: its saved address is asked once per presentation, as Connect
+     * would, and lands on the password (or sign-in method) step. One the server can't answer stays on the address
+     * step with the error, to fix the address there.
      */
     fun present(mode: ConnectionFlowMode) {
-        if (mode == this.mode) return
-        this.mode = mode
-        reset()
+        if (mode != this.mode) {
+            this.mode = mode
+            reset()
+        }
+        if (mode is ConnectionFlowMode.Reauth && !reauthProbed) {
+            reauthProbed = true
+            connect()
+        }
     }
 
     // MARK: - SSO (OpenID Connect)
