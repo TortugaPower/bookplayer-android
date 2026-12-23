@@ -12,12 +12,12 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.google.gson.Gson
 import com.google.gson.JsonParser
 import com.google.gson.annotations.SerializedName
-import com.google.gson.reflect.TypeToken
 import com.tortugapower.audiobookplayer.core.CoreContext
 import com.tortugapower.audiobookplayer.database.AppDatabase
 import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
 import com.tortugapower.audiobookplayer.network.SessionExpiredException
+import com.tortugapower.audiobookplayer.network.SessionRefreshFailedException
 import com.tortugapower.audiobookplayer.network.services.AbsRefresh
 import com.tortugapower.audiobookplayer.network.services.AudiobookshelfService
 import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
@@ -47,13 +47,20 @@ data class AbsSession(
 )
 
 /**
- * Where the sessions are kept, by connection id. Apart from the connections themselves: a copy of a connection read
- * before a refresh, saved again, must not write back a refresh token the server has since retired.
+ * Where the sessions are kept, one entry per connection id. Apart from the connections themselves: a copy of a
+ * connection read before a refresh, saved again, must not write back a refresh token the server has since retired.
+ * Apart from each other too: an entry that can't be opened holds back only its own connection, whose next sign-in
+ * replaces it.
  */
 interface AbsSessionStore {
-    /** What's kept; throws when it can't be read (not the same as nothing kept, which is an empty map) */
-    suspend fun read(): Map<Long, AbsSession>
-    suspend fun write(sessions: Map<Long, AbsSession>)
+    /**
+     * What's kept, by connection id: a session, or null for an entry that's there but can't be opened. Throws when
+     * nothing can be read (not the same as nothing kept, which is an empty map).
+     */
+    suspend fun read(): Map<Long, AbsSession?>
+
+    /** Keeps [session] as connection [serverId]'s, or deletes its entry when null */
+    suspend fun write(serverId: Long, session: AbsSession?)
 }
 
 private val Context.absSessionsDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -61,34 +68,48 @@ private val Context.absSessionsDataStore: DataStore<Preferences> by preferencesD
     corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
 )
 
-/** One value in its own DataStore file, sealed with the credentials key; out of backups (another device can't open it) */
+/**
+ * One value per connection in its own DataStore file, each sealed with the credentials key; out of backups (another
+ * device can't open it)
+ */
 class DataStoreAbsSessionStore(
     private val dataStore: DataStore<Preferences>,
     private val cipher: TokenCipher = KeystoreTokenCipher,
 ) : AbsSessionStore {
-    private val key = stringPreferencesKey("sessions")
     private val gson = Gson()
-    private val type = object : TypeToken<Map<Long, AbsSession>>() {}.type
+
+    private fun key(serverId: Long) = stringPreferencesKey("$PREFIX$serverId")
 
     // Keystore calls: never on the caller's thread, which can be Main
-    override suspend fun read(): Map<Long, AbsSession> = withContext(Dispatchers.Default) {
-        val sealed = dataStore.data.first()[key] ?: return@withContext emptyMap()
-        val json = cipher.decrypt(sealed)
-        // The cipher answers "" for what it can't open: that's a failed read, never "no sessions"
-        check(json.isNotEmpty()) { "The sessions couldn't be opened" }
-        gson.fromJson<Map<Long, AbsSession>>(json, type).orEmpty()
+    override suspend fun read(): Map<Long, AbsSession?> = withContext(Dispatchers.Default) {
+        dataStore.data.first().asMap().mapNotNull { (key, value) ->
+            val serverId = key.name.takeIf { it.startsWith(PREFIX) }?.removePrefix(PREFIX)?.toLongOrNull() ?: return@mapNotNull null
+            serverId to (value as? String)?.let(::open)
+        }.toMap()
     }
 
-    override suspend fun write(sessions: Map<Long, AbsSession>) {
-        if (sessions.isEmpty()) {
-            dataStore.edit { it.remove(key) }
+    /** The session sealed in [sealed], or null when it can't be opened (the cipher answers "" for that) */
+    private fun open(sealed: String): AbsSession? {
+        val json = cipher.decrypt(sealed).takeIf { it.isNotEmpty() } ?: return null
+        return try {
+            gson.fromJson(json, AbsSession::class.java)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    override suspend fun write(serverId: Long, session: AbsSession?) {
+        if (session == null) {
+            dataStore.edit { it.remove(key(serverId)) }
             return
         }
-        val sealed = withContext(Dispatchers.Default) { cipher.encrypt(gson.toJson(sessions)) }
-        dataStore.edit { it[key] = sealed }
+        val sealed = withContext(Dispatchers.Default) { cipher.encrypt(gson.toJson(session)) }
+        dataStore.edit { it[key(serverId)] = sealed }
     }
 
     companion object {
+        private const val PREFIX = "session_"
+
         fun forApp(context: Context) = DataStoreAbsSessionStore(context.absSessionsDataStore)
     }
 }
@@ -126,9 +147,12 @@ object Jwt {
  *   own scope, not the caller's: a caller that leaves (a lookup's timeout, a cover scrolled away) can't cancel a
  *   refresh whose rotated pair still has to be stored, or the next refresh would send a spent token and end the session.
  * - A refresh the server answers 401 ends the session (deleted; the old token is used, and the request's 401 says
- *   "sign in again"); one that fails otherwise leaves it, and the next request tries again. Its result is never saved
- *   over a session removed or replaced (a re-auth) meanwhile.
- * - A request answered 401 is refreshed and sent once more ([withToken], [refreshedAfterRejection]).
+ *   "sign in again"); one that fails otherwise leaves it, and no refresh is sent for [RETRY_PAUSE_MS] after it (an
+ *   unexpired token is used meanwhile). Its result is never saved over a session removed or replaced (a re-auth)
+ *   meanwhile.
+ * - A request answered 401 is refreshed and sent once more ([withToken], [refreshedAfterRejection]). A refresh that
+ *   failed then is a [SessionRefreshFailedException], an [java.io.IOException]: the request is retried later, as for
+ *   a server that didn't answer, rather than given up as signed out.
  * - A request built earlier ([currentHeaders]: the player's headers, a cover's) gets its session's current token, found
  *   by the token's `userId` and the server's address.
  */
@@ -143,15 +167,31 @@ class AbsSessions(
     private val lock = Mutex()
     /** Null until read; stays null while the store can't be read, and then nothing is written over it */
     private var sessions: Map<Long, AbsSession>? = null
-    /** What's in memory wasn't saved (a write failed): written again by the next change or read */
-    private var unsaved = false
+    /** Connections whose entry is kept but can't be opened: no session, until a sign-in or a removal replaces it */
+    private val unreadable = mutableSetOf<Long>()
+    /** Connections whose session in memory wasn't saved (a write failed): written again by the next change or read */
+    private val unsaved = mutableSetOf<Long>()
     /** The refresh running for each session */
-    private val refreshes = mutableMapOf<Long, Deferred<String?>>()
+    private val refreshes = mutableMapOf<Long, Deferred<Refresh>>()
+    /** When each session's last refresh failed (not ended): none is sent again until [RETRY_PAUSE_MS] later */
+    private val failedAt = mutableMapOf<Long, Long>()
+
+    /** How a refresh went */
+    private sealed interface Refresh {
+        data class Token(val token: String) : Refresh
+        /** No session left: the server ended it, or it was removed */
+        data object Ended : Refresh
+        /** The server couldn't be asked, or didn't give a new pair: the session stays */
+        data object Failed : Refresh
+    }
 
     private suspend fun loaded(): Map<Long, AbsSession>? {
         sessions?.let { return it }
         return try {
-            store.read().also { sessions = it }
+            val kept = store.read()
+            kept.forEach { (serverId, session) -> if (session == null) unreadable += serverId }
+            if (unreadable.isNotEmpty()) Log.w(TAG, "${unreadable.size} sessions couldn't be opened")
+            kept.mapNotNull { (serverId, session) -> session?.let { serverId to it } }.toMap().also { sessions = it }
         } catch (e: Exception) {
             Log.w(TAG, "Couldn't read the sessions: ${e.javaClass.simpleName}")
             null
@@ -159,32 +199,39 @@ class AbsSessions(
     }
 
     /**
-     * Changes what's kept, unless it couldn't be read: then nothing is written over it. Memory takes the change even
-     * when the write fails (a full disk): a rotated pair's old refresh token is already spent, so it's the only one
-     * that works. The write is tried again by the next change or read.
+     * Changes connection [serverId]'s session, unless nothing could be read: then nothing is written over it. An entry
+     * that can't be opened reads as none, and is replaced (a sign-in, a removal). Memory takes the change even when the
+     * write fails (a full disk): a rotated pair's old refresh token is already spent, so it's the only one that works.
+     * The write is tried again by the next change or read.
      */
-    private suspend fun change(edit: (Map<Long, AbsSession>) -> Map<Long, AbsSession>) = lock.withLock {
+    private suspend fun change(serverId: Long, edit: (AbsSession?) -> AbsSession?) = lock.withLock {
         val current = loaded() ?: return@withLock
-        val next = edit(current)
-        if (next == current && !unsaved) return@withLock
-        sessions = next
-        save(next)
+        val before = current[serverId]
+        val next = edit(before)
+        if (next != before || serverId in unreadable) {
+            sessions = if (next == null) current - serverId else current + (serverId to next)
+            unreadable -= serverId
+            unsaved += serverId
+        }
+        saveUnsaved()
     }
 
-    /** Under [lock] */
-    private suspend fun save(kept: Map<Long, AbsSession>) {
-        unsaved = try {
-            store.write(kept)
-            false
-        } catch (e: Exception) {
-            Log.w(TAG, "Couldn't save the sessions: ${e.javaClass.simpleName}")
-            true
+    /** Under [lock], with [sessions] read */
+    private suspend fun saveUnsaved() {
+        val kept = sessions ?: return
+        for (serverId in unsaved.toList()) {
+            try {
+                store.write(serverId, kept[serverId])
+                unsaved -= serverId
+            } catch (e: Exception) {
+                Log.w(TAG, "Couldn't save a session: ${e.javaClass.simpleName}")
+            }
         }
     }
 
     suspend fun session(serverId: Long): AbsSession? = lock.withLock {
         val kept = loaded() ?: return@withLock null
-        if (unsaved) save(kept)
+        if (unsaved.isNotEmpty()) saveUnsaved()
         kept[serverId]
     }
 
@@ -199,19 +246,21 @@ class AbsSessions(
         } else {
             null
         }
-        change { current ->
-            replaced = current[serverId]
-            if (session == null) current - serverId else current + (serverId to session)
+        change(serverId) { current ->
+            replaced = current
+            session
         }
+        // A new sign-in is a new start: a failure of the one it replaced doesn't hold its refreshes back
+        synchronized(refreshes) { failedAt -= serverId }
         return replaced?.takeIf { it.refreshToken != session?.refreshToken }
     }
 
     /** Connection [serverId] was removed: its session goes, and is returned for the caller to end on the server */
     suspend fun removed(serverId: Long): AbsSession? {
         var removed: AbsSession? = null
-        change { current ->
-            removed = current[serverId]
-            current - serverId
+        change(serverId) { current ->
+            removed = current
+            null
         }
         return removed
     }
@@ -221,18 +270,26 @@ class AbsSessions(
         if (server.type != ExternalServiceType.AUDIOBOOKSHELF) return server.token
         val session = session(server.id) ?: return server.token
         if (!expiringSoon(session.accessToken)) return session.accessToken
-        return refresh(server, session.accessToken) ?: session(server.id)?.accessToken ?: session.accessToken
+        val refreshed = refresh(server, session.accessToken)
+        return (refreshed as? Refresh.Token)?.token ?: session(server.id)?.accessToken ?: session.accessToken
     }
 
     /**
      * A request with [rejected] was answered 401: the token to send it once more with, or null when there's none (no
      * session, or the server ended it). Another caller's newer token is used as is.
+     *
+     * @throws SessionRefreshFailedException when the refresh failed otherwise (or one failed moments ago): the session
+     * stays, and the request is worth retrying later.
      */
     suspend fun refreshedAfterRejection(server: ExternalServerEntity, rejected: String?): String? {
         if (server.type != ExternalServiceType.AUDIOBOOKSHELF) return null
         val session = session(server.id) ?: return null
         if (rejected != null && session.accessToken != rejected) return session.accessToken
-        return refresh(server, session.accessToken)
+        return when (val refreshed = refresh(server, session.accessToken)) {
+            is Refresh.Token -> refreshed.token
+            Refresh.Ended -> null
+            Refresh.Failed -> throw SessionRefreshFailedException()
+        }
     }
 
     /** Runs [block] with [server]'s token; a [SessionExpiredException] is refreshed and run once more */
@@ -296,12 +353,16 @@ class AbsSessions(
 
     /**
      * Replaces [stale], one refresh per session at a time, in [scope]: callers wait for the running one, and one that
-     * started after it finds [stale] replaced and takes the new token. Null when no new token came (the session ended,
-     * or the refresh failed).
+     * started after it finds [stale] replaced and takes the new token. Within [RETRY_PAUSE_MS] of a failed one, none
+     * is sent: [Refresh.Failed] at once, so requests while the server is down don't each wait out another refresh.
      */
-    private suspend fun refresh(server: ExternalServerEntity, stale: String): String? {
+    private suspend fun refresh(server: ExternalServerEntity, stale: String): Refresh {
         val running = synchronized(refreshes) {
-            refreshes[server.id]?.takeIf { it.isActive } ?: scope.async { refreshNow(server, stale) }.also { started ->
+            refreshes[server.id]?.takeIf { it.isActive } ?: run {
+                val failed = failedAt[server.id]
+                if (failed != null && now() - failed in 0 until RETRY_PAUSE_MS) return Refresh.Failed
+                null
+            } ?: scope.async { refreshNow(server, stale) }.also { started ->
                 refreshes[server.id] = started
                 started.invokeOnCompletion { synchronized(refreshes) { if (refreshes[server.id] === started) refreshes.remove(server.id) } }
             }
@@ -309,27 +370,32 @@ class AbsSessions(
         return running.await()
     }
 
-    private suspend fun refreshNow(server: ExternalServerEntity, stale: String): String? {
-        val session = session(server.id) ?: return null
-        if (session.accessToken != stale) return session.accessToken
+    private suspend fun refreshNow(server: ExternalServerEntity, stale: String): Refresh {
+        val session = session(server.id) ?: return Refresh.Ended
+        if (session.accessToken != stale) return Refresh.Token(session.accessToken)
         when (val outcome = refresher(session.serverUrl, session.refreshToken, ExternalServiceUtils.sanitizeCustomHeaders(server.customHeaders))) {
             is AbsRefresh.Refreshed -> {
+                synchronized(refreshes) { failedAt -= server.id }
                 val next = session.copy(accessToken = outcome.accessToken, refreshToken = outcome.refreshToken ?: session.refreshToken)
                 var kept = false
                 // Only over the session this refresh started from: a re-auth or a removal meanwhile wins
-                change { current ->
-                    if (current[server.id] != session) return@change current
+                change(server.id) { current ->
+                    if (current != session) return@change current
                     kept = true
-                    current + (server.id to next)
+                    next
                 }
-                return if (kept) outcome.accessToken else session(server.id)?.accessToken
+                if (kept) return Refresh.Token(outcome.accessToken)
+                return session(server.id)?.accessToken?.let { Refresh.Token(it) } ?: Refresh.Ended
             }
             AbsRefresh.Ended -> {
                 Log.i(TAG, "The server ended a session")
-                change { current -> if (current[server.id] == session) current - server.id else current }
-                return null
+                change(server.id) { current -> if (current == session) null else current }
+                return Refresh.Ended
             }
-            AbsRefresh.Failed -> return null
+            AbsRefresh.Failed -> {
+                synchronized(refreshes) { failedAt[server.id] = now() }
+                return Refresh.Failed
+            }
         }
     }
 
@@ -339,6 +405,9 @@ class AbsSessions(
 
         /** How much life a token needs left to be sent: less, and it's refreshed first */
         const val REFRESH_MARGIN_MS = 5 * 60 * 1000L
+
+        /** How long after a failed refresh none is sent (as Hardcover's sign-in pauses) */
+        const val RETRY_PAUSE_MS = 10_000L
 
         @Volatile private var instance: AbsSessions? = null
 

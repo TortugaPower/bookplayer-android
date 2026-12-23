@@ -94,6 +94,13 @@ data class ExternalLibraryInfo(
 class SessionExpiredException : Exception("Session expired")
 
 /**
+ * An AudiobookShelf session couldn't be refreshed after a 401, but wasn't ended: the server didn't answer, or failed.
+ * An [java.io.IOException], so callers retry it later as they would a server they couldn't reach. No message: screens
+ * show their own text for it.
+ */
+class SessionRefreshFailedException : java.io.IOException()
+
+/**
  * What a server told us it can do, so the UI only offers sign-in methods that can actually work.
  * Defaults are the failure-safe direction: when a probe can't answer, offering a password form that
  * might work beats hiding the only sign-in path a server may have.

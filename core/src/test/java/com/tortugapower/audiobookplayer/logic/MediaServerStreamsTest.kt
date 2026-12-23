@@ -396,4 +396,21 @@ class MediaServerStreamsTest {
             AbsSessions.install(null)
         }
     }
+
+    /** The session stays: the server counts as unreachable (the cloud copy plays, a download waits), not signed out */
+    @Test fun `a lookup whose refresh failed is unreachable, not an expired session`() = runBlocking {
+        insert(LibraryItemEntity(uuid = "b1", title = "Charlie", relativePath = "Charlie.m4b", type = ItemType.BOOK), "audiobookshelf", "abs-1", absHost)
+        val old = goodJwt("old")
+        installTestSessions(absServerId(), absUrl, old, com.tortugapower.audiobookplayer.network.services.AbsRefresh.Failed)
+        abs.rejected = old
+        try {
+            val lookup = lookUp("b1")
+
+            assertEquals(listOf(old), abs.tokens)
+            assertFalse(lookup.sessionExpired)
+            assertEquals(setOf("b1"), lookup.unreachable.toSet())
+        } finally {
+            AbsSessions.install(null)
+        }
+    }
 }

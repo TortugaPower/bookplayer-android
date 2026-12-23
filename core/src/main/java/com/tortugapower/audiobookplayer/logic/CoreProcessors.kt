@@ -434,7 +434,8 @@ class DownloadFileProcessor(
                     httpResponse.networkResponse?.request?.header("Authorization")?.removePrefix("Bearer "),
                 )
             ) {
-                // An AudiobookShelf token that expired since it was read: refreshed, and asked once more
+                // An AudiobookShelf token that expired since it was read: refreshed, and asked once more. A refresh that
+                // failed otherwise throws, and the download is retried later, like one whose server didn't answer
                 httpResponse.close()
                 httpResponse = execute(owner, remoteURL, offset, saved)
             }
@@ -1150,7 +1151,8 @@ class ExternalUpdateProcessor(
 
                     var response = api.updateProgress("Bearer $token", providerId, requestBody)
                     if (response.code() == 401) {
-                        // Refreshed and sent once more; a session the server ended stays a 401
+                        // Refreshed and sent once more; a session the server ended stays a 401. A refresh that failed
+                        // otherwise throws, and the push is retried later
                         val retry = AbsSessions.currentOrNull?.refreshedAfterRejection(server, token)
                         if (retry != null) response = api.updateProgress("Bearer $retry", providerId, requestBody)
                     }

@@ -165,7 +165,7 @@ class ConnectionFlowViewModelTest {
         ssoAvailable: Boolean = false,
     ) = ConnectionFlowViewModel(
         type = type,
-        mode = mode,
+        initialMode = mode,
         repository = repository,
         service = service,
         ssoAvailableOnDevice = { ssoAvailable },
@@ -583,6 +583,37 @@ class ConnectionFlowViewModelTest {
         assertEquals("gianni", state.username)
         assertEquals(listOf("X-One"), state.headers.map { it.key })
         assertTrue(state.isReauth)
+    }
+
+    /** The view model outlives the sheet: a later re-auth for the same server prefills from the row as it is now. */
+    @Test fun `a later presentation prefills from the row passed then`() = runTest(dispatcher) {
+        val saved = ExternalServerEntity(
+            id = 7, name = "Home", type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://abs.example.com:8443/abs",
+            username = "gianni", token = "stale", customHeaders = mapOf("X-One" to "1"),
+        )
+        val vm = viewModel(mode = ConnectionFlowMode.Reauth(saved))
+        vm.reset()
+
+        vm.present(ConnectionFlowMode.Reauth(saved.copy(url = "https://books.example.com", username = "gina", customHeaders = mapOf("X-Two" to "2"))))
+
+        val state = vm.uiState.value
+        assertEquals("books.example.com", state.hostText)
+        assertEquals("gina", state.username)
+        assertEquals(listOf("X-Two"), state.headers.map { it.key })
+    }
+
+    /** The same presentation again (a configuration change recomposing the sheet) keeps what's been typed. */
+    @Test fun `presenting the same mode keeps the form`() = runTest(dispatcher) {
+        val saved = ExternalServerEntity(
+            id = 7, name = "Home", type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://abs.example.com:8443/abs",
+            username = "gianni", token = "stale",
+        )
+        val vm = viewModel(mode = ConnectionFlowMode.Reauth(saved))
+        vm.onPasswordChanged("pw")
+
+        vm.present(ConnectionFlowMode.Reauth(saved.copy()))
+
+        assertEquals("pw", vm.uiState.value.password)
     }
 
     // MARK: - Cancellation

@@ -195,6 +195,9 @@ object ExternalServiceUtils {
     /**
      * A request to the server behind [resource] was answered 401: whether a refreshed token is there to send it once
      * more with (an AudiobookShelf session the server hasn't ended). [rejected] is the token it carried.
+     *
+     * @throws com.tortugapower.audiobookplayer.network.SessionRefreshFailedException when the refresh failed but the
+     * session stays: the request is retried later.
      */
     suspend fun refreshAfterRejection(servers: ExternalServerRepository, resource: ExternalResourceEntity, rejected: String?): Boolean {
         val server = serverForResource(servers, resource) ?: return false

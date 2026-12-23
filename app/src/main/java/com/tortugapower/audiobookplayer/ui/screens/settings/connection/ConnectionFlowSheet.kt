@@ -91,6 +91,8 @@ fun ConnectionFlowSheet(
         key = "ConnectionFlow-$type-${reauthId ?: "add"}",
         factory = ConnectionFlowViewModelFactory(type, mode, externalServerRepository, ssoAvailableOnDevice = { ssoProvider != null })
     )
+    // The row this presentation is for (the sheet is still sliding in from off screen)
+    LaunchedEffect(viewModel, mode) { viewModel.present(mode) }
     val state by viewModel.uiState.collectAsState()
     val navController = rememberNavController()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)

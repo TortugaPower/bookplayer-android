@@ -1062,4 +1062,21 @@ class DownloadFileProcessorTest {
             AbsSessions.install(null)
         }
     }
+
+    /** The session stays: the download is retried later, like one whose server didn't answer, and asks no sign-in */
+    @Test fun `a download whose refresh failed is retried later`() = runBlocking {
+        insertStreamedVolume()
+        installTestSessions(2, mediaServer.url("/").toString(), goodJwt("old"), com.tortugapower.audiobookplayer.network.services.AbsRefresh.Failed)
+        try {
+            mediaServer.enqueue(MockResponse().setResponseCode(401))
+            val expiredServers = mutableListOf<String?>()
+
+            assertFalse("kept for a retry", processor(expiredServers = expiredServers).process(childDownloadTask(mediaServer.url("/api/items/abs-1/file/222").toString())))
+
+            assertTrue(expiredServers.isEmpty())
+            assertEquals("asked once", 1, mediaServer.requestCount)
+        } finally {
+            AbsSessions.install(null)
+        }
+    }
 }
