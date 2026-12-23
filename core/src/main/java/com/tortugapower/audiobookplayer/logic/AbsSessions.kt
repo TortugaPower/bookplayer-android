@@ -428,6 +428,9 @@ class AbsSessions(
                 return session(server.id)?.accessToken?.let { Refresh.Token(it) } ?: Refresh.Ended
             }
             AbsRefresh.Failed -> {
+                // A re-auth meanwhile is kept, its token is the one to use, and this failure doesn't pause its refreshes
+                val current = session(server.id)
+                if (current != session) return current?.let { Refresh.Token(it.accessToken) } ?: Refresh.Ended
                 synchronized(refreshes) { failedAt[server.id] = now() }
                 return Refresh.Failed
             }
