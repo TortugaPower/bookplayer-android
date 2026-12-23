@@ -136,27 +136,11 @@ fun ExternalLibraryScreen(
         }
     }
 
-    // iOS parity: expired session gets Sign In/Cancel only — no Retry (it would hit the same 401).
-    // "Sign In", not "Connection Details": the button opens the connection flow at the address
-    // step, prefilled, not the read-only details sheet. The alert stays up until re-auth succeeds
-    // (retryAfterReauth clears the state), so dismissing the sheet without signing in lands back
-    // here instead of on a broken screen.
-    sessionExpiredServerName?.let { expiredName ->
-        AlertDialog(
-            onDismissRequest = onBack,
-            title = { Text(stringResource(id = R.string.common_error)) },
-            text = { Text(stringResource(id = R.string.media_servers_error_session_expired, expiredName.ifBlank { serverName })) },
-            confirmButton = {
-                TextButton(onClick = onReauthRequested) {
-                    Text(stringResource(id = R.string.media_servers_add_server_sign_in_button))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = onBack) {
-                    Text(stringResource(id = R.string.common_cancel))
-                }
-            }
-        )
+    // An expired session opens the sign-in sheet straight away, prefilled and on its password step: no
+    // alert first, and no Retry (it would hit the same 401). Closing it without signing in leaves the
+    // library (the host's onReauthRequested sheet handles that); a sign-in clears the state (retryAfterReauth).
+    LaunchedEffect(sessionExpiredServerName) {
+        if (sessionExpiredServerName != null) onReauthRequested()
     }
 
     var searchQuery by remember { mutableStateOf("") }

@@ -108,7 +108,10 @@ class ConnectionFlowViewModelTest {
             return quickConnectResult
         }
 
+        val probeCalls = mutableListOf<Pair<String, Map<String, String>?>>()
+
         override suspend fun probe(url: String, headers: Map<String, String>?): ProbeResult {
+            probeCalls += url to headers
             probeGate?.await()
             return probeResult
         }
@@ -614,6 +617,61 @@ class ConnectionFlowViewModelTest {
         vm.present(ConnectionFlowMode.Reauth(saved.copy()))
 
         assertEquals("pw", vm.uiState.value.password)
+    }
+
+    // MARK: - Re-auth opens on the sign-in step
+
+    private val savedAbs = ExternalServerEntity(
+        id = 7, name = "Home", type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://abs.example.com:8443/abs",
+        username = "gianni", token = "stale", customHeaders = mapOf("X-One" to "1"),
+    )
+
+    /** Signing in again needs only the password: the saved address is asked by itself, as Connect would */
+    @Test fun `a re-auth asks its saved address and opens on the password step`() = runTest(dispatcher) {
+        val vm = viewModel(mode = ConnectionFlowMode.Reauth(savedAbs))
+        val events = eventsOf(vm)
+
+        vm.present(ConnectionFlowMode.Reauth(savedAbs))
+        advanceUntilIdle()
+
+        assertEquals(listOf("https://abs.example.com:8443/abs" to mapOf("X-One" to "1")), service.probeCalls)
+        assertEquals(listOf(ConnectionFlowEvent.NavigateTo(ConnectionFlowStep.PASSWORD)), events)
+        assertEquals("gianni", vm.uiState.value.username)
+    }
+
+    /** A configuration change presents it again: it stays where it is, and the next opening asks again */
+    @Test fun `a re-auth asks once per presentation`() = runTest(dispatcher) {
+        val vm = viewModel(mode = ConnectionFlowMode.Reauth(savedAbs))
+        vm.present(ConnectionFlowMode.Reauth(savedAbs))
+        advanceUntilIdle()
+        vm.present(ConnectionFlowMode.Reauth(savedAbs))
+        advanceUntilIdle()
+        assertEquals(1, service.probeCalls.size)
+
+        vm.reset()
+        vm.present(ConnectionFlowMode.Reauth(savedAbs))
+        advanceUntilIdle()
+        assertEquals(2, service.probeCalls.size)
+    }
+
+    /** A server that can't be reached leaves the address step up, with the error, to fix the address there */
+    @Test fun `a re-auth whose server can't be reached stays on the address step`() = runTest(dispatcher) {
+        service.probeResult = ProbeResult.Failure(ConnectionError.Network("Unable to resolve host"))
+        val vm = viewModel(mode = ConnectionFlowMode.Reauth(savedAbs))
+        val events = eventsOf(vm)
+
+        vm.present(ConnectionFlowMode.Reauth(savedAbs))
+        advanceUntilIdle()
+
+        assertTrue(events.isEmpty())
+        assertNotNull(vm.uiState.value.error)
+    }
+
+    @Test fun `add server never asks by itself`() = runTest(dispatcher) {
+        val vm = viewModel()
+        vm.present(ConnectionFlowMode.AddServer)
+        advanceUntilIdle()
+        assertTrue(service.probeCalls.isEmpty())
     }
 
     // MARK: - Cancellation

@@ -181,14 +181,19 @@ fun MediaServersFlow(
                     if (showReauthSheet) {
                         val expiredServer = liveServer
                         if (expiredServer != null) {
-                            // Same flow as Add Server, prefilled from the saved row (URL editable — a
-                            // server that moved host updates its row instead of forking). The saved
-                            // row is written before SignedIn fires, so the reload reads the new token.
+                            // Same flow as Add Server, prefilled from the saved row and opened on its
+                            // password step (the address stays one step back, editable — a server that
+                            // moved host updates its row instead of forking). The saved row is written
+                            // before SignedIn fires, so the reload reads the new token.
                             ConnectionFlowSheet(
                                 type = expiredServer.type,
                                 mode = ConnectionFlowMode.Reauth(expiredServer),
                                 externalServerRepository = externalServerRepository,
-                                onDismiss = { showReauthSheet = false },
+                                onDismiss = {
+                                    showReauthSheet = false
+                                    // Not signed in: the library can't load, so it's left
+                                    if (extLibViewModel.sessionExpiredServerName.value != null) navController.popBackStack()
+                                },
                                 onSignedIn = {
                                     showReauthSheet = false
                                     extLibViewModel.retryAfterReauth()
