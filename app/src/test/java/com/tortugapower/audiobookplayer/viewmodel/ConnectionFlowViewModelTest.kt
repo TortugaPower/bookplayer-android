@@ -667,6 +667,32 @@ class ConnectionFlowViewModelTest {
         assertNotNull(vm.uiState.value.error)
     }
 
+    /** The probe starts as the sheet opens: routing waits for the browser lookup rather than reading "not known" as "none" */
+    @Test fun `a re-auth's own probe waits for the browser lookup before routing`() = runTest(dispatcher) {
+        val sso = savedAbs.copy(url = "https://abs.example.com")
+        service.probeResult = ProbeResult.Found(FakeService.pending(capabilities = ServerCapabilities(supportsPassword = false, supportsOidc = true)))
+        val lookup = CompletableDeferred<Boolean>()
+        val vm = ConnectionFlowViewModel(
+            type = ExternalServiceType.AUDIOBOOKSHELF,
+            initialMode = ConnectionFlowMode.Reauth(sso),
+            repository = repository,
+            service = service,
+            ssoAvailableOnDevice = { lookup.await() },
+            revokeStaleToken = { _, _ -> },
+        )
+        val events = eventsOf(vm)
+
+        vm.present(ConnectionFlowMode.Reauth(sso))
+        advanceUntilIdle()
+        assertTrue("not routed before the answer", events.isEmpty())
+        assertNull(vm.uiState.value.error)
+
+        lookup.complete(true)
+        advanceUntilIdle()
+        assertEquals(listOf(ConnectionFlowEvent.NavigateTo(ConnectionFlowStep.METHOD)), events)
+        assertNull(vm.uiState.value.error)
+    }
+
     @Test fun `add server never asks by itself`() = runTest(dispatcher) {
         val vm = viewModel()
         vm.present(ConnectionFlowMode.AddServer)
