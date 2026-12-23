@@ -17,6 +17,7 @@ import com.tortugapower.audiobookplayer.network.WebAuthenticator
 import com.tortugapower.audiobookplayer.network.OkHttpOidcClient
 import com.tortugapower.audiobookplayer.logic.AbsOidcFlow
 import kotlinx.coroutines.CancellationException
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
@@ -309,7 +310,9 @@ class AudiobookshelfService : ExternalService, SsoCapable {
         return try {
             val response = getApi(url, headers, refreshToken).refresh()
             when {
-                response.code() == 401 -> AbsRefresh.Ended
+                // Only the server's own 401 ends the session: a proxy's login host it was redirected to says nothing
+                response.code() == 401 &&
+                    ExternalServiceUtils.sameOrigin(response.raw().request.url, ExternalServiceUtils.sanitizeUrl(url).toHttpUrlOrNull()) -> AbsRefresh.Ended
                 !response.isSuccessful -> AbsRefresh.Failed
                 else -> {
                     val user = response.body()?.user

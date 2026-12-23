@@ -34,9 +34,9 @@ class ExternalServerViewModel(private val repository: ExternalServerRepository) 
 
     fun deleteServer(server: ExternalServerEntity) {
         viewModelScope.launch {
-            repository.deleteServer(server)
-            // Best-effort: its session goes, and the sign-in is ended on the server so the token isn't left usable.
-            launch { runCatching { ExternalServerSaver.removed(server) } }
+            val removal = ExternalServerSaver.delete(repository, server)
+            // Best-effort: the sign-in is ended on the server so the token isn't left usable
+            launch { runCatching { ExternalServerSaver.revoke(removal.server, removal.refreshToken) } }
         }
     }
 }

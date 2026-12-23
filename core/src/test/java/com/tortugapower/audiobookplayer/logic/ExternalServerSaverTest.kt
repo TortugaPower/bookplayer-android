@@ -15,6 +15,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -144,6 +145,20 @@ class ExternalServerSaverTest {
         assertEquals("access-2", result.staleTokenToRevoke?.token)
         assertEquals("refresh-2", result.staleRefreshToken)
         assertEquals("refresh-3", store.kept[first.id]?.refreshToken)
+    }
+
+    @Test fun `a removal deletes the session and the row, and hands back the session's tokens to end`() = runBlocking {
+        val store = MemoryStore()
+        val sessions = sessions(store)
+        val saved = ExternalServerSaver.save(repository, signIn(token = "access-1").copy(refreshToken = "refresh-1"), sessions).server
+        store.kept = mapOf(saved.id to AbsSession("https://abs.example.com", "u1", "access-2", "refresh-2"))
+
+        val removal = ExternalServerSaver.delete(repository, saved, sessions(store))
+
+        assertTrue(rows().isEmpty())
+        assertTrue(store.kept.isEmpty())
+        assertEquals("access-2", removal.server.token)
+        assertEquals("refresh-2", removal.refreshToken)
     }
 
     @Test fun `a sign-in without a refresh token leaves no session`() = runBlocking {
