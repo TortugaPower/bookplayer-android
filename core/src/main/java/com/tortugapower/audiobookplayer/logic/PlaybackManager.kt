@@ -124,7 +124,7 @@ object PlaybackManager {
     fun hasHeadersForUri(uri: android.net.Uri): Boolean =
         hostKey(uri)?.let { externalHostHeaders.containsKey(it) } ?: false
 
-    /** The book whose media server rejected its stored token on its last load; null once a load wasn't rejected */
+    /** The book whose media server rejected its stored token on its last load, with no cloud copy covering it; else null */
     @Volatile private var rejectedLookupUuid: String? = null
 
     // Set when a media server rejects the book's stored token: its stream lookup, or a 401/403 mid-playback. The UI's
@@ -647,7 +647,9 @@ object PlaybackManager {
                                     return@launch
                                 }
                                 // Its server rejected the sign-in and the cloud link it fell back to has no file
-                                if (failedOnRejectedSession(rejectedLookupUuid, currentItem.uuid)) {
+                                val networkFailure = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+                                if (failedOnRejectedSession(rejectedLookupUuid, currentItem.uuid, networkFailure)) {
                                     reportExternalStreamAuthError()
                                     return@launch
                                 }
@@ -2030,7 +2032,7 @@ object PlaybackManager {
             }
             if (reportsStreamAuthError(userInitiated, lookupRejected, cloudServed)) reportExternalStreamAuthError()
         }
-        rejectedLookupUuid = item.uuid.takeIf { lookupRejected }
+        rejectedLookupUuid = rejectedLookupMark(item.uuid, lookupRejected, cloudServed)
         return repo.getItemById(item.uuid) ?: item
     }
 

@@ -15,6 +15,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
@@ -250,6 +251,26 @@ class AbsSessionsTest {
 
         assertEquals("the caller gets the re-auth's token", reauthed, call.await())
         assertEquals(AbsSession(connection.url, USER, reauthed, "refresh-reauth"), store.kept[connection.id])
+    }
+
+    /** The removal's logout carried the refresh token this refresh spent: the pair it got is ended on its own */
+    @Test fun `a pair a refresh got after a removal is revoked`() = runBlocking {
+        signIn(jwt(USER, nowSeconds() + 60))
+        val late = jwt(USER, nowSeconds() + 3600, "late")
+        val inFlight = CompletableDeferred<Unit>()
+        val revoked = CompletableDeferred<Pair<String, String?>>()
+        val raced = AbsSessions(store, { connection }, { _, _, _ ->
+            inFlight.await()
+            AbsRefresh.Refreshed(late, "refresh-late")
+        }, now = { now }, revoker = { _, token, refreshToken, _ -> revoked.complete(token to refreshToken) })
+        val call = async(Dispatchers.Default) { raced.tokenFor(connection) }
+        Thread.sleep(100)
+        raced.removed(connection.id)
+        inFlight.complete(Unit)
+
+        call.await()
+        assertEquals(late to "refresh-late", withTimeout(5_000) { revoked.await() })
+        assertNull("nothing stored", store.kept[connection.id])
     }
 
     @Test fun `a re-auth during a refresh the server refuses is what the waiting request gets`() = runBlocking {

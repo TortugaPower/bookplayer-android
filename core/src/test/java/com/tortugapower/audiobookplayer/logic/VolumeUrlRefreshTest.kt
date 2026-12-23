@@ -7,6 +7,7 @@ import com.tortugapower.audiobookplayer.model.SyncableItem
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -115,5 +116,13 @@ class VolumeUrlRefreshTest {
         assertTrue(failedOnRejectedSession(rejectedLookup = "book-1", failed = "book-1"))
         assertFalse("another book's rejection", failedOnRejectedSession(rejectedLookup = "book-2", failed = "book-1"))
         assertFalse("a load that wasn't rejected", failedOnRejectedSession(rejectedLookup = null, failed = "book-1"))
+        assertFalse("a dropped connection is that error", failedOnRejectedSession(rejectedLookup = "book-1", failed = "book-1", networkFailure = true))
+    }
+
+    /** A cloud copy that covers the book plays it: a later error there is that error, not the server's sign-in */
+    @Test fun `a rejected load stays marked only when the cloud doesn't cover it`() {
+        assertEquals("book-1", rejectedLookupMark("book-1", lookupRejected = true, cloudServed = false))
+        assertNull("the cloud plays it all", rejectedLookupMark("book-1", lookupRejected = true, cloudServed = true))
+        assertNull("not rejected", rejectedLookupMark("book-1", lookupRejected = false, cloudServed = false))
     }
 }
