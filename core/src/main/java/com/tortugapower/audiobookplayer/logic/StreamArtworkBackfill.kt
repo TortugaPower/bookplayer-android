@@ -37,6 +37,8 @@ object StreamArtworkBackfill {
     fun artworkRequestFor(
         server: ExternalServerEntity,
         resource: ExternalResourceEntity,
+        /** The token to send: the session's current one ([ExternalServiceUtils.tokenFor]) */
+        token: String? = server.token,
     ): Pair<String, Map<String, String>?>? {
         val sanitizedUrl = ExternalServiceUtils.sanitizeUrl(server.url)
         val (path, type) = when (resource.providerName.lowercase()) {
@@ -45,7 +47,7 @@ object StreamArtworkBackfill {
             else -> return null
         }
         return "$sanitizedUrl$path" to ExternalServiceUtils.playbackHeaders(
-            type, server.token, ExternalServiceUtils.sanitizeCustomHeaders(server.customHeaders),
+            type, token, ExternalServiceUtils.sanitizeCustomHeaders(server.customHeaders),
         )
     }
 
@@ -69,7 +71,7 @@ object StreamArtworkBackfill {
         // Same server resolution as playback (resolveStreamingUrl): hostId first, provider-type fallback.
         val server = ExternalServiceUtils.serverForResource(servers, resource) ?: return false
 
-        val (url, headers) = artworkRequestFor(server, resource) ?: return false
+        val (url, headers) = artworkRequestFor(server, resource, ExternalServiceUtils.tokenFor(server)) ?: return false
 
         return try {
             val artworkDir = File(context.filesDir, "Artworks")

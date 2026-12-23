@@ -4,7 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
-import com.tortugapower.audiobookplayer.network.ExternalServiceFactory
+import com.tortugapower.audiobookplayer.logic.ExternalServerSaver
 import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -34,14 +34,9 @@ class ExternalServerViewModel(private val repository: ExternalServerRepository) 
 
     fun deleteServer(server: ExternalServerEntity) {
         viewModelScope.launch {
-            repository.deleteServer(server)
-            // Best-effort: revoke the deleted server's session so the token isn't left usable.
-            server.token?.let { token ->
-                launch {
-                    ExternalServiceFactory.getService(server.type)
-                        .revokeToken(server.url, token, server.customHeaders)
-                }
-            }
+            val removal = ExternalServerSaver.delete(repository, server)
+            // Best-effort: the sign-in is ended on the server so the token isn't left usable
+            launch { runCatching { ExternalServerSaver.revoke(removal.server, removal.refreshToken) } }
         }
     }
 }

@@ -80,17 +80,24 @@ fun ConnectionFlowSheet(
     onSignedIn: (ExternalServerEntity) -> Unit,
 ) {
     val context = LocalContext.current
-    // The browser that can run the SSO leg (Auth Tab), or null — a hard requirement the routing consumes.
-    // Resolved off the composition pass: the lookup is a handful of PackageManager binder calls, and the
-    // answer is only needed once the user taps Connect, so the view model reads it lazily.
+    // The browser that can run the SSO leg (Auth Tab), or null: what launches it. Resolved off the composition
+    // pass (a handful of PackageManager binder calls).
     val ssoProvider by produceState<String?>(initialValue = null, context) {
         value = withContext(Dispatchers.Default) { SsoAvailability.authTabProvider(context.applicationContext) }
     }
+    // The routing asks for itself, when Connect (or a re-auth's own probe, as the sheet opens) needs the answer:
+    // the lookup above may not have finished yet, and "not known yet" must not read as "no browser"
+    val appContext = context.applicationContext
+    val ssoAvailable: suspend () -> Boolean = { withContext(Dispatchers.Default) { SsoAvailability.authTabProvider(appContext) } != null }
     val reauthId = (mode as? ConnectionFlowMode.Reauth)?.server?.id
     val viewModel: ConnectionFlowViewModel = viewModel(
         key = "ConnectionFlow-$type-${reauthId ?: "add"}",
-        factory = ConnectionFlowViewModelFactory(type, mode, externalServerRepository, ssoAvailableOnDevice = { ssoProvider != null })
+        factory = ConnectionFlowViewModelFactory(type, mode, externalServerRepository, ssoAvailableOnDevice = ssoAvailable)
     )
+    // The row as it was when this presentation opened (the sheet is still sliding in from off screen). Not a later
+    // one: Media Servers passes the live row, which the sign-in's own save changes while the sheet is up.
+    val presented = remember(viewModel) { mode }
+    LaunchedEffect(viewModel) { viewModel.present(presented) }
     val state by viewModel.uiState.collectAsState()
     val navController = rememberNavController()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)

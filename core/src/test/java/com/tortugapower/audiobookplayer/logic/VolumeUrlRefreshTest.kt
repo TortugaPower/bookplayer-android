@@ -7,6 +7,7 @@ import com.tortugapower.audiobookplayer.model.SyncableItem
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -108,5 +109,16 @@ class VolumeUrlRefreshTest {
         assertFalse(reportsStreamAuthError(userInitiated = false, lookupRejected = true, cloudServed = false))
         assertFalse(reportsStreamAuthError(userInitiated = true, lookupRejected = true, cloudServed = true))
         assertFalse(reportsStreamAuthError(userInitiated = true, lookupRejected = false, cloudServed = false))
+    }
+
+    /** A streamed book's cloud link has no file: when it fails after its server rejected the sign-in, that's the alert */
+    @Test fun `a failed fallback after a rejected sign-in is the session-expired alert`() {
+        assertTrue(failedOnRejectedSession(rejectedLookup = "book-1", failed = "book-1", noFile = true))
+        assertFalse("another book's rejection", failedOnRejectedSession(rejectedLookup = "book-2", failed = "book-1", noFile = true))
+        assertFalse("a load that wasn't rejected", failedOnRejectedSession(rejectedLookup = null, failed = "book-1", noFile = true))
+        assertFalse(
+            "a dropped connection while the cloud copy plays is that error",
+            failedOnRejectedSession(rejectedLookup = "book-1", failed = "book-1", noFile = false),
+        )
     }
 }

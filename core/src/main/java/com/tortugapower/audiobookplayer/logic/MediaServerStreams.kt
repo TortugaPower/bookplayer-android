@@ -90,7 +90,17 @@ object MediaServerStreams {
             val files = try {
                 // A timeout is a lookup that failed, not one the service answered with "one URL per item".
                 val answer = withTimeoutOrNull(timeoutMs) {
-                    Answer(service.getStreamFiles(server.url, server.token.orEmpty(), owner.resource.providerId, server.customHeaders))
+                    // The session's current token; a 401 is refreshed and asked once more (AbsSessions)
+                    val ask: suspend (String) -> List<StreamFile>? = { service.getStreamFiles(server.url, it, owner.resource.providerId, server.customHeaders) }
+                    val sessions = AbsSessions.currentOrNull
+                    val token = sessions?.tokenFor(server) ?: server.token.orEmpty()
+                    Answer(
+                        try {
+                            ask(token)
+                        } catch (e: SessionExpiredException) {
+                            ask(sessions?.refreshedAfterRejection(server, token) ?: throw e)
+                        }
+                    )
                 }
                 if (answer == null) {
                     Log.w("MediaServerStreams", "Timed out looking up the files of ${owner.resource.providerId}")

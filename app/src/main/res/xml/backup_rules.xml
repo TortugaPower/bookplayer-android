@@ -8,4 +8,6 @@
 <full-backup-content>
     <!-- The library sync's state (SyncStateStore): a restored install must sync like a fresh one -->
     <exclude domain="file" path="datastore/sync_state.preferences_pb"/>
+    <!-- AudiobookShelf sessions (AbsSessions): sealed with this device's key, and their refresh tokens rotate -->
+    <exclude domain="file" path="datastore/abs_sessions.preferences_pb"/>
 </full-backup-content>

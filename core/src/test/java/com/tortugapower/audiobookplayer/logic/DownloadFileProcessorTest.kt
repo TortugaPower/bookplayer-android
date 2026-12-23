@@ -1024,4 +1024,59 @@ class DownloadFileProcessorTest {
 
         assertEquals(0, asked)
     }
+
+    // MARK: - AudiobookShelf sessions (2.26+)
+
+    /** A token that expired since it was read: refreshed, and the file asked for once more with the new one */
+    @Test fun `a download answered 401 is refreshed and asked once more`() = runBlocking {
+        insertStreamedVolume()
+        val (old, fresh) = goodJwt("old") to goodJwt("fresh")
+        val refreshes = installTestSessions(2, mediaServer.url("/").toString(), old, com.tortugapower.audiobookplayer.network.services.AbsRefresh.Refreshed(fresh, "refresh-2"))
+        try {
+            mediaServer.enqueue(MockResponse().setResponseCode(401))
+            mediaServer.enqueue(MockResponse().setBody("audio-bytes"))
+
+            assertTrue(processor().process(childDownloadTask(mediaServer.url("/api/items/abs-1/file/222").toString())))
+
+            assertEquals("Bearer $old", mediaServer.takeRequest().getHeader("Authorization"))
+            assertEquals("Bearer $fresh", mediaServer.takeRequest().getHeader("Authorization"))
+            assertEquals(listOf("refresh-1"), refreshes)
+            assertEquals("audio-bytes", OfflineDownloadManager.processedFile(context, childPath).readText())
+        } finally {
+            AbsSessions.install(null)
+        }
+    }
+
+    @Test fun `a download whose session the server ended names the server`() = runBlocking {
+        insertStreamedVolume()
+        installTestSessions(2, mediaServer.url("/").toString(), goodJwt("old"), com.tortugapower.audiobookplayer.network.services.AbsRefresh.Ended)
+        try {
+            mediaServer.enqueue(MockResponse().setResponseCode(401))
+            val expiredServers = mutableListOf<String?>()
+
+            assertTrue(processor(expiredServers = expiredServers).process(childDownloadTask(mediaServer.url("/api/items/abs-1/file/222").toString())))
+
+            assertEquals(listOf("abs"), expiredServers)
+            assertEquals("asked once", 1, mediaServer.requestCount)
+        } finally {
+            AbsSessions.install(null)
+        }
+    }
+
+    /** The session stays: the download is retried later, like one whose server didn't answer, and asks no sign-in */
+    @Test fun `a download whose refresh failed is retried later`() = runBlocking {
+        insertStreamedVolume()
+        installTestSessions(2, mediaServer.url("/").toString(), goodJwt("old"), com.tortugapower.audiobookplayer.network.services.AbsRefresh.Failed)
+        try {
+            mediaServer.enqueue(MockResponse().setResponseCode(401))
+            val expiredServers = mutableListOf<String?>()
+
+            assertFalse("kept for a retry", processor(expiredServers = expiredServers).process(childDownloadTask(mediaServer.url("/api/items/abs-1/file/222").toString())))
+
+            assertTrue(expiredServers.isEmpty())
+            assertEquals("asked once", 1, mediaServer.requestCount)
+        } finally {
+            AbsSessions.install(null)
+        }
+    }
 }

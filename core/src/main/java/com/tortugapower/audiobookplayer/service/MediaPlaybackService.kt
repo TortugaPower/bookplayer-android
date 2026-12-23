@@ -182,21 +182,11 @@ abstract class MediaPlaybackService : MediaLibraryService() {
             .setAllowCrossProtocolRedirects(false)
 
         val customHttpDataSourceFactory = object : HttpDataSource.Factory {
-            override fun createDataSource(): HttpDataSource {
-                val delegate = httpDataSourceFactory.createDataSource()
-                return object : HttpDataSource by delegate {
-                    override fun open(dataSpec: DataSpec): Long {
-                        // Attach auth only when the request host belongs to a configured external
-                        // server (resolved by authority in PlaybackManager), and reset any properties
-                        // from a previous open so headers never bleed onto another host's request.
-                        delegate.clearAllRequestProperties()
-                        PlaybackManager.getHeadersForUri(dataSpec.uri)?.forEach { (k, v) ->
-                            delegate.setRequestProperty(k, v)
-                        }
-                        return delegate.open(dataSpec)
-                    }
-                }
-            }
+            override fun createDataSource(): HttpDataSource = AuthorizedHttpDataSource(
+                httpDataSourceFactory.createDataSource(),
+                headersFor = PlaybackManager::getHeadersForUri,
+                headersAfterRejection = PlaybackManager::headersAfterRejection,
+            )
 
             override fun setDefaultRequestProperties(defaultRequestProperties: MutableMap<String, String>): HttpDataSource.Factory {
                 httpDataSourceFactory.setDefaultRequestProperties(defaultRequestProperties)

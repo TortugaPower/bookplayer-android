@@ -56,6 +56,10 @@ interface ExternalService {
      * locally either way.
      */
     suspend fun revokeToken(url: String, token: String, headers: Map<String, String>? = null)
+
+    /** [revokeToken], ending the session behind [refreshToken] too where the server has one (AudiobookShelf 2.26+) */
+    suspend fun revokeToken(url: String, token: String, headers: Map<String, String>?, refreshToken: String?) =
+        revokeToken(url, token, headers)
 }
 
 /**
@@ -88,6 +92,13 @@ data class ExternalLibraryInfo(
  * (pre-save sign-in failures stay [ConnectionResult.Failure], matching iOS).
  */
 class SessionExpiredException : Exception("Session expired")
+
+/**
+ * An AudiobookShelf session couldn't be refreshed after a 401, but wasn't ended: the server didn't answer, or failed.
+ * An [java.io.IOException], so callers retry it later as they would a server they couldn't reach. No message: screens
+ * show their own text for it.
+ */
+class SessionRefreshFailedException : java.io.IOException()
 
 /**
  * What a server told us it can do, so the UI only offers sign-in methods that can actually work.
@@ -194,6 +205,11 @@ sealed class ConnectionResult {
         val userId: String? = null,
         /** The account's display name from the auth response — Quick Connect never asks for one up front. */
         val userName: String? = null,
+        /**
+         * AudiobookShelf 2.26+: what gets the next [token] when it expires ([com.tortugapower.audiobookplayer.logic.AbsSessions]).
+         * Null for a server that has none: its token doesn't expire.
+         */
+        val refreshToken: String? = null,
     ) : ConnectionResult()
     data class Failure(
         val message: String,

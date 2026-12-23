@@ -426,6 +426,19 @@ class DownloadFileProcessor(
             DownloadParts.sweep(context, syncTasks)
             part.parentFile?.mkdirs()
             var httpResponse = execute(owner, remoteURL, offset, saved)
+            if (httpResponse.code == 401 && owner != null &&
+                ExternalServiceUtils.sameOrigin(httpResponse.request.url, remoteURL.toHttpUrlOrNull())
+            ) {
+                // The token it was rejected with: on the network request, where the origin-pinned headers went. Closed
+                // before the refresh, so one that throws can't leak it; a closed response still reports its 401 below.
+                val rejected = httpResponse.networkResponse?.request?.header("Authorization")?.removePrefix("Bearer ")
+                httpResponse.close()
+                // An AudiobookShelf token that expired since it was read: refreshed, and asked once more. A refresh that
+                // failed otherwise throws, and the download is retried later, like one whose server didn't answer
+                if (ExternalServiceUtils.refreshAfterRejection(serverRepository, owner.resource, rejected)) {
+                    httpResponse = execute(owner, remoteURL, offset, saved)
+                }
+            }
             if (httpResponse.code == 404 && owner != null) {
                 // The file moved on the server since the URL was looked up: one fresh lookup, one retry. Closed
                 // first, so a lookup that throws can't leak it; a closed response still reports its 404 below.
@@ -1102,7 +1115,8 @@ class ExternalUpdateProcessor(
         }
 
         val url = server.url
-        val token = server.token ?: ""
+        // The session's current token (AudiobookShelf 2.26+ access tokens expire within the hour)
+        val token = ExternalServiceUtils.tokenFor(server) ?: ""
         val customHeaders = server.customHeaders
         val sanitizedUrl = ExternalServiceUtils.sanitizeUrl(url)
 
@@ -1135,8 +1149,13 @@ class ExternalUpdateProcessor(
                     val api = buildApiClient(sanitizedUrl, customHeaders)
                         .create(com.tortugapower.audiobookplayer.network.services.AudiobookshelfApi::class.java)
 
-                    val authHeader = "Bearer $token"
-                    val response = api.updateProgress(authHeader, providerId, requestBody)
+                    var response = api.updateProgress("Bearer $token", providerId, requestBody)
+                    if (response.code() == 401) {
+                        // Refreshed and sent once more; a session the server ended stays a 401. A refresh that failed
+                        // otherwise throws, and the push is retried later
+                        val retry = AbsSessions.currentOrNull?.refreshedAfterRejection(server, token)
+                        if (retry != null) response = api.updateProgress("Bearer $retry", providerId, requestBody)
+                    }
                     handleResponse(providerName, response)
                 }
                 // Unknown provider names never become known on retry — discard.

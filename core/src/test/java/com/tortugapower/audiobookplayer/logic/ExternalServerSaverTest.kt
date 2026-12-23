@@ -15,6 +15,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -109,6 +110,64 @@ class ExternalServerSaverTest {
         ExternalServerSaver.save(repository, signIn(token = "same"))
         val result = ExternalServerSaver.save(repository, signIn(token = "same"))
         assertNull(result.staleTokenToRevoke)
+    }
+
+    // MARK: - AudiobookShelf sessions (2.26+)
+
+    private class MemoryStore : AbsSessionStore {
+        var kept: Map<Long, AbsSession> = emptyMap()
+        override suspend fun read(): Map<Long, AbsSession?> = kept
+        override suspend fun write(serverId: Long, session: AbsSession?) {
+            kept = if (session == null) kept - serverId else kept + (serverId to session)
+        }
+    }
+
+    private fun sessions(store: AbsSessionStore) =
+        AbsSessions(store, servers = { null }, refresher = { _, _, _ -> error("no refresh here") })
+
+    @Test fun `a sign-in with a refresh token keeps its session apart from the row`() = runBlocking {
+        val store = MemoryStore()
+        val saved = ExternalServerSaver.save(repository, signIn(token = "access-1").copy(refreshToken = "refresh-1"), sessions(store)).server
+        assertEquals(AbsSession("https://abs.example.com", "u1", "access-1", "refresh-1"), store.kept[saved.id])
+        assertEquals("the row keeps the token it signed in with", "access-1", rows().single().token)
+    }
+
+    @Test fun `a re-auth ends the session it replaced with that session's tokens`() = runBlocking {
+        val store = MemoryStore()
+        val sessions = sessions(store)
+        val first = ExternalServerSaver.save(repository, signIn(token = "access-1").copy(refreshToken = "refresh-1"), sessions).server
+        // Refreshed since: the session holds a newer pair than the row
+        store.kept = mapOf(first.id to AbsSession("https://abs.example.com", "u1", "access-2", "refresh-2"))
+        val fresh = sessions(store)
+
+        val result = ExternalServerSaver.save(repository, signIn(token = "access-3").copy(refreshToken = "refresh-3"), fresh)
+
+        assertEquals("access-2", result.staleTokenToRevoke?.token)
+        assertEquals("refresh-2", result.staleRefreshToken)
+        assertEquals("refresh-3", store.kept[first.id]?.refreshToken)
+    }
+
+    @Test fun `a removal deletes the session and the row, and hands back the session's tokens to end`() = runBlocking {
+        val store = MemoryStore()
+        val sessions = sessions(store)
+        val saved = ExternalServerSaver.save(repository, signIn(token = "access-1").copy(refreshToken = "refresh-1"), sessions).server
+        store.kept = mapOf(saved.id to AbsSession("https://abs.example.com", "u1", "access-2", "refresh-2"))
+
+        val removal = ExternalServerSaver.delete(repository, saved, sessions(store))
+
+        assertTrue(rows().isEmpty())
+        assertTrue(store.kept.isEmpty())
+        assertEquals("access-2", removal.server.token)
+        assertEquals("refresh-2", removal.refreshToken)
+    }
+
+    @Test fun `a sign-in without a refresh token leaves no session`() = runBlocking {
+        val store = MemoryStore()
+        val sessions = sessions(store)
+        val first = ExternalServerSaver.save(repository, signIn(token = "access-1").copy(refreshToken = "refresh-1"), sessions).server
+        val result = ExternalServerSaver.save(repository, signIn(token = "legacy"), sessions)
+        assertNull(store.kept[first.id])
+        assertEquals("refresh-1", result.staleRefreshToken)
     }
 
     @Test fun `blank usernames are stored as null`() = runBlocking {
