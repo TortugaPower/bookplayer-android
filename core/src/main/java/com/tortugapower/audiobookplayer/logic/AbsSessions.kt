@@ -23,6 +23,7 @@ import com.tortugapower.audiobookplayer.network.services.AudiobookshelfService
 import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import com.tortugapower.audiobookplayer.repository.KeystoreTokenCipher
 import com.tortugapower.audiobookplayer.repository.TokenCipher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -193,6 +194,8 @@ class AbsSessions(
             kept.forEach { (serverId, session) -> if (session == null) unreadable += serverId }
             if (unreadable.isNotEmpty()) Log.w(TAG, "${unreadable.size} sessions couldn't be opened")
             kept.mapNotNull { (serverId, session) -> session?.let { serverId to it } }.toMap().also { sessions = it }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Couldn't read the sessions: ${e.javaClass.simpleName}")
             null
@@ -224,6 +227,9 @@ class AbsSessions(
             try {
                 store.write(serverId, kept[serverId])
                 unsaved -= serverId
+            } catch (e: CancellationException) {
+                // Left unsaved: memory has it, and the next change or read writes it
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Couldn't save a session: ${e.javaClass.simpleName}")
             }

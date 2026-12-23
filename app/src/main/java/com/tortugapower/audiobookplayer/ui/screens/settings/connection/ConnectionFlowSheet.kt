@@ -91,8 +91,10 @@ fun ConnectionFlowSheet(
         key = "ConnectionFlow-$type-${reauthId ?: "add"}",
         factory = ConnectionFlowViewModelFactory(type, mode, externalServerRepository, ssoAvailableOnDevice = { ssoProvider != null })
     )
-    // The row this presentation is for (the sheet is still sliding in from off screen)
-    LaunchedEffect(viewModel, mode) { viewModel.present(mode) }
+    // The row as it was when this presentation opened (the sheet is still sliding in from off screen). Not a later
+    // one: Media Servers passes the live row, which the sign-in's own save changes while the sheet is up.
+    val presented = remember(viewModel) { mode }
+    LaunchedEffect(viewModel) { viewModel.present(presented) }
     val state by viewModel.uiState.collectAsState()
     val navController = rememberNavController()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
