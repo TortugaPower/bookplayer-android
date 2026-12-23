@@ -113,7 +113,7 @@ data class ConnectionFlowUiState(
  */
 class ConnectionFlowViewModel(
     val type: ExternalServiceType,
-    private val mode: ConnectionFlowMode,
+    initialMode: ConnectionFlowMode,
     private val repository: ExternalServerRepository,
     private val service: ExternalService = ExternalServiceFactory.getService(type),
     /**
@@ -125,6 +125,9 @@ class ConnectionFlowViewModel(
         ExternalServerSaver.revoke(stale, refreshToken)
     },
 ) : ViewModel() {
+
+    /** What the flow is for: the view model outlives the sheet, so each presentation hands in its own ([present]) */
+    private var mode: ConnectionFlowMode = initialMode
 
     private val _uiState = MutableStateFlow(initialState(type, mode))
     val uiState: StateFlow<ConnectionFlowUiState> = _uiState.asStateFlow()
@@ -292,6 +295,17 @@ class ConnectionFlowViewModel(
     fun reset() {
         cancel()
         _uiState.value = initialState(type, mode)
+    }
+
+    /**
+     * The sheet is shown for [mode]. A re-auth's saved row may have changed since the view model was made (another
+     * re-auth, an edit): the form is prefilled again from the row passed now. The same [mode] (a configuration
+     * change) keeps what's been typed.
+     */
+    fun present(mode: ConnectionFlowMode) {
+        if (mode == this.mode) return
+        this.mode = mode
+        reset()
     }
 
     // MARK: - SSO (OpenID Connect)

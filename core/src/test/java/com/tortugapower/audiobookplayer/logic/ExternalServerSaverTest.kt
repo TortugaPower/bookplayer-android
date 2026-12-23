@@ -115,8 +115,10 @@ class ExternalServerSaverTest {
 
     private class MemoryStore : AbsSessionStore {
         var kept: Map<Long, AbsSession> = emptyMap()
-        override suspend fun read() = kept
-        override suspend fun write(sessions: Map<Long, AbsSession>) { kept = sessions }
+        override suspend fun read(): Map<Long, AbsSession?> = kept
+        override suspend fun write(serverId: Long, session: AbsSession?) {
+            kept = if (session == null) kept - serverId else kept + (serverId to session)
+        }
     }
 
     private fun sessions(store: AbsSessionStore) =

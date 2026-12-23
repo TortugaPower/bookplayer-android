@@ -16,8 +16,10 @@ internal fun installTestSessions(
     val refreshes = mutableListOf<String>()
     val store = object : AbsSessionStore {
         var kept: Map<Long, AbsSession> = emptyMap()
-        override suspend fun read() = kept
-        override suspend fun write(sessions: Map<Long, AbsSession>) { kept = sessions }
+        override suspend fun read(): Map<Long, AbsSession?> = kept
+        override suspend fun write(serverId: Long, session: AbsSession?) {
+            kept = if (session == null) kept - serverId else kept + (serverId to session)
+        }
     }
     val sessions = AbsSessions(store, servers = { null }, refresher = { _, refreshToken, _ ->
         refreshes += refreshToken

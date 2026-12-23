@@ -4,6 +4,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
 import com.tortugapower.audiobookplayer.network.SessionExpiredException
+import com.tortugapower.audiobookplayer.network.SessionRefreshFailedException
 import com.tortugapower.audiobookplayer.network.services.AbsRefresh
 import com.tortugapower.audiobookplayer.network.services.AudiobookshelfService
 import com.tortugapower.audiobookplayer.repository.ExternalLibraryRepository
@@ -61,20 +62,24 @@ class AbsSessionsTest {
     private lateinit var sessions: AbsSessions
 
     private class MemoryStore(var kept: Map<Long, AbsSession> = emptyMap()) : AbsSessionStore {
-        var writes = 0
+        val written = mutableListOf<Long>()
+        val writes get() = written.size
         var failReads = false
         var failWrites = 0
-        override suspend fun read(): Map<Long, AbsSession> {
+        /** Entries kept that can't be opened */
+        val unreadable = mutableSetOf<Long>()
+        override suspend fun read(): Map<Long, AbsSession?> {
             if (failReads) throw IllegalStateException("unreadable")
-            return kept
+            return kept + unreadable.associateWith { null }
         }
-        override suspend fun write(sessions: Map<Long, AbsSession>) {
+        override suspend fun write(serverId: Long, session: AbsSession?) {
             if (failWrites > 0) {
                 failWrites--
                 throw java.io.IOException("No space left on device")
             }
-            writes++
-            kept = sessions
+            written += serverId
+            unreadable -= serverId
+            kept = if (session == null) kept - serverId else kept + (serverId to session)
         }
     }
 
@@ -178,9 +183,55 @@ class AbsSessionsTest {
         assertEquals(old, sessions.tokenFor(connection))
         assertEquals("refresh-1", store.kept[connection.id]?.refreshToken)
 
+        now += AbsSessions.RETRY_PAUSE_MS
         server.shutdown()
         assertEquals(old, sessions.tokenFor(connection))
         assertEquals("unreachable keeps it too", "refresh-1", store.kept[connection.id]?.refreshToken)
+    }
+
+    /** While the server is down, requests don't each wait out a refresh of their own */
+    @Test fun `no refresh is sent for a while after one failed`() = runBlocking {
+        val old = jwt(USER, nowSeconds() + 60)
+        signIn(old)
+        refreshAnswer = { MockResponse().setResponseCode(502) }
+        assertEquals(old, sessions.tokenFor(connection))
+        assertEquals(old, sessions.tokenFor(connection))
+        assertEquals("one refresh within the pause", 1, refreshes().size)
+
+        now += AbsSessions.RETRY_PAUSE_MS
+        val fresh = jwt(USER, nowSeconds() + 3600)
+        refreshAnswer = { pair(fresh, "refresh-2") }
+        assertEquals("tried again after it", fresh, sessions.tokenFor(connection))
+        assertEquals(2, refreshes().size)
+    }
+
+    @Test fun `a re-auth isn't held back by its old session's failed refresh`() = runBlocking {
+        signIn(jwt(USER, nowSeconds() + 60))
+        refreshAnswer = { MockResponse().setResponseCode(502) }
+        sessions.tokenFor(connection)
+
+        signIn(jwt(USER, nowSeconds() + 60, "reauth"), "refresh-reauth")
+        val fresh = jwt(USER, nowSeconds() + 3600)
+        refreshAnswer = { pair(fresh, "refresh-2") }
+        assertEquals(fresh, sessions.tokenFor(connection))
+    }
+
+    /** Not a signed-out session: a push or a download is retried later, as for a server that didn't answer */
+    @Test fun `a 401 whose refresh failed is a retryable failure`() = runBlocking {
+        val token = jwt(USER, nowSeconds() + 3600)
+        signIn(token)
+        refreshAnswer = { MockResponse().setResponseCode(503) }
+
+        for (attempt in 1..2) {
+            try {
+                sessions.refreshedAfterRejection(connection, token)
+                fail("expected the refresh failure")
+            } catch (e: SessionRefreshFailedException) {
+                assertTrue(e is java.io.IOException)
+            }
+        }
+        assertEquals("the second within the pause sends none", 1, refreshes().size)
+        assertEquals("the session stays", "refresh-1", store.kept[connection.id]?.refreshToken)
     }
 
     @Test fun `a refresh never saves over a session a re-auth replaced meanwhile`() = runBlocking {
@@ -338,6 +389,30 @@ class AbsSessionsTest {
         assertEquals("r", store.kept[connection.id]?.refreshToken)
     }
 
+    /** A lost key or a damaged entry holds back only its own connection, and its next sign-in replaces it */
+    @Test fun `an entry that can't be opened is replaced by a sign-in and leaves the others alone`() = runBlocking {
+        val other = AbsSession("https://other.example.com/", USER, jwt(USER, nowSeconds() + 3600), "other-refresh")
+        store.kept = mapOf(9L to other)
+        store.unreadable += connection.id
+
+        assertEquals("its legacy token, as with no session", connection.token, sessions.tokenFor(connection))
+        assertEquals(other, sessions.session(9L))
+
+        val access = jwt(USER, nowSeconds() + 3600)
+        assertNull("nothing to end on the server", sessions.signedIn(connection.id, connection.url, USER, access, "refresh-new"))
+        assertEquals(AbsSession(connection.url, USER, access, "refresh-new"), store.kept[connection.id])
+        assertEquals(access, sessions.tokenFor(connection))
+        assertEquals("only the signed-in connection is written", listOf(connection.id), store.written)
+        assertEquals(other, store.kept[9L])
+    }
+
+    @Test fun `removing a connection deletes its entry that can't be opened`() = runBlocking {
+        store.unreadable += connection.id
+        assertNull(sessions.removed(connection.id))
+        assertTrue(store.unreadable.isEmpty())
+        assertEquals(listOf(connection.id), store.written)
+    }
+
     @Test fun `a re-auth returns the session it replaced and a removal the one it removed`() = runBlocking {
         signIn(jwt(USER, nowSeconds() + 3600), "refresh-1")
         val replaced = sessions.signedIn(connection.id, connection.url, USER, jwt(USER, nowSeconds() + 3600, "b"), "refresh-2")
@@ -357,17 +432,18 @@ class AbsSessionsTest {
         val disk = DataStoreAbsSessionStore(dataStore, cipher)
         assertEquals(emptyMap<Long, AbsSession>(), disk.read())
 
-        val kept = mapOf(3L to AbsSession("https://abs.example.com/", USER, "access", "refresh"))
-        disk.write(kept)
-        assertEquals(kept, disk.read())
+        val three = AbsSession("https://abs.example.com/", USER, "access", "refresh")
+        val four = AbsSession("https://abs.example.com/", "usr_2", "access-2", "refresh-2")
+        disk.write(3L, three)
+        disk.write(4L, four)
+        assertEquals(mapOf(3L to three, 4L to four), disk.read())
 
         opens = false
-        try {
-            disk.read()
-            fail("a value that can't be opened is a failed read, not an empty one")
-        } catch (e: IllegalStateException) {
-            // expected
-        }
+        assertEquals("kept, but not openable: not the same as none", mapOf(3L to null, 4L to null), disk.read())
+
+        opens = true
+        disk.write(4L, null)
+        assertEquals(mapOf(3L to three), disk.read())
         scope.cancel()
     }
 

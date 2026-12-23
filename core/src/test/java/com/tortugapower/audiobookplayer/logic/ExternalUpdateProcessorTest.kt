@@ -211,4 +211,18 @@ class ExternalUpdateProcessorTest {
             AbsSessions.install(null)
         }
     }
+
+    /** The session stays: the push is retried later, as for a server that didn't answer, not dropped as signed out */
+    @Test fun `an audiobookshelf push whose refresh failed is retried later`() = runBlocking {
+        insertAbsServer()
+        installTestSessions(2, server.url("/").toString(), goodJwt("old"), com.tortugapower.audiobookplayer.network.services.AbsRefresh.Failed)
+        try {
+            server.enqueue(MockResponse().setResponseCode(401))
+
+            assertFalse("kept for a retry", ExternalUpdateProcessor(context, serverRepository()).process(absTask()))
+            assertEquals(1, server.requestCount)
+        } finally {
+            AbsSessions.install(null)
+        }
+    }
 }
