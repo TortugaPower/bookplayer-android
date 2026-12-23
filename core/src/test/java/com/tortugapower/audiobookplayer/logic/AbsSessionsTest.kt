@@ -472,7 +472,9 @@ class AbsSessionsTest {
             refreshAnswer = { MockResponse().setResponseCode(307).setHeader("Location", elsewhere.url("/login").toString()) }
             elsewhere.enqueue(MockResponse().setResponseCode(401))
 
-            AudiobookshelfService().refreshSession(connection.url, "refresh-1", null)
+            val outcome = AudiobookshelfService().refreshSession(connection.url, "refresh-1", null)
+
+            assertEquals("the login host's 401 doesn't end the session", AbsRefresh.Failed, outcome)
 
             assertEquals("sent to the server itself", "refresh-1", refreshes().single().getHeader("x-refresh-token"))
             assertNull("not to the host it redirected to", elsewhere.takeRequest(5, TimeUnit.SECONDS)!!.getHeader("x-refresh-token"))

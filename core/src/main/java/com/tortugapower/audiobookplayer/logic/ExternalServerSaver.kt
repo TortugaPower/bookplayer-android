@@ -4,7 +4,9 @@ import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
 import com.tortugapower.audiobookplayer.network.ExternalServiceFactory
 import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 
 /**
  * Persists a successful media-server sign-in — the one place a new token lands in Room, whatever the
@@ -103,12 +105,21 @@ object ExternalServerSaver {
         ExternalServiceFactory.getService(server.type).revokeToken(server.url, token, server.customHeaders, refreshToken)
     }
 
+    /** A removed connection, with the tokens to end its sign-in on the server with ([revoke]) */
+    data class Removal(val server: ExternalServerEntity, val refreshToken: String?)
+
     /**
-     * [server] is being removed: its session goes ([AbsSessions.removed]), and the sign-in is ended on the server with
-     * the session's current token.
+     * Removes [server]: its session ([AbsSessions.removed]), then its row, as one, whatever happens to the caller. A
+     * removal cut short between the two can't leave a session no row points to: a later sign-in to the same account
+     * would have its requests' token swapped for that one's. Returns what to [revoke], best-effort.
      */
-    suspend fun removed(server: ExternalServerEntity, sessions: AbsSessions? = AbsSessions.currentOrNull) {
+    suspend fun delete(
+        repository: ExternalServerRepository,
+        server: ExternalServerEntity,
+        sessions: AbsSessions? = AbsSessions.currentOrNull,
+    ): Removal = withContext(NonCancellable) {
         val session = sessions?.removed(server.id)
-        revoke(server.copy(token = session?.accessToken ?: server.token), session?.refreshToken)
+        repository.deleteServer(server)
+        Removal(server.copy(token = session?.accessToken ?: server.token), session?.refreshToken)
     }
 }
