@@ -424,7 +424,8 @@ class AbsSessions(
             AbsRefresh.Ended -> {
                 Log.i(TAG, "The server ended a session")
                 change(server.id) { current -> if (current == session) null else current }
-                return Refresh.Ended
+                // A re-auth meanwhile is kept, and its token is the one to use
+                return session(server.id)?.accessToken?.let { Refresh.Token(it) } ?: Refresh.Ended
             }
             AbsRefresh.Failed -> {
                 synchronized(refreshes) { failedAt[server.id] = now() }
