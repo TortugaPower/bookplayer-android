@@ -188,6 +188,8 @@ fun MainScreen() {
     val externalStreamAuthError by PlaybackManager.externalStreamAuthError.collectAsStateWithLifecycle()
     var expiredServer by remember { mutableStateOf<com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity?>(null) }
     var reauthServer by remember { mutableStateOf<com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity?>(null) }
+    // The book that was rejected: only it plays again after the sign-in, not one picked meanwhile (Auto, a headset)
+    var reauthItemUuid by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(externalStreamAuthError) {
         expiredServer = if (externalStreamAuthError) PlaybackManager.currentItemServer() else null
     }
@@ -206,6 +208,7 @@ fun MainScreen() {
                 if (server != null) {
                     TextButton(onClick = {
                         PlaybackManager.clearExternalStreamAuthError()
+                        reauthItemUuid = PlaybackManager.currentItem.value?.uuid
                         reauthServer = server
                     }) {
                         Text(stringResource(id = R.string.media_servers_add_server_sign_in_button))
@@ -235,7 +238,9 @@ fun MainScreen() {
             onSignedIn = { signedIn ->
                 reauthServer = null
                 PlaybackManager.serverSignedIn(signedIn)
-                PlaybackManager.currentItem.value?.let { PlaybackManager.playItem(context, it) }
+                PlaybackManager.currentItem.value
+                    ?.takeIf { it.uuid == reauthItemUuid }
+                    ?.let { PlaybackManager.playItem(context, it) }
             },
         )
     }
