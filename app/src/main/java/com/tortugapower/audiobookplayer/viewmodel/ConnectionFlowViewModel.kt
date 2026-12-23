@@ -25,6 +25,7 @@ import com.tortugapower.audiobookplayer.network.WebAuthenticator
 import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import com.tortugapower.audiobookplayer.ui.UiText
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** How the connection flow was opened. Re-auth arrives prefilled from the saved row and replaces it on success. */
 sealed class ConnectionFlowMode {
@@ -457,7 +459,8 @@ class ConnectionFlowViewModel(
         url: String,
         stableId: String?,
     ) {
-        val saved = ExternalServerSaver.save(
+        // The row and its session as one: a dismissal meanwhile can't leave the row's new token beside the old session
+        val saved = withContext(NonCancellable) { ExternalServerSaver.save(
             repository,
             ExternalServerSaver.SignIn(
                 type = type,
@@ -471,7 +474,7 @@ class ConnectionFlowViewModel(
                 replacingId = (mode as? ConnectionFlowMode.Reauth)?.server?.id,
                 refreshToken = result.refreshToken,
             )
-        )
+        ) }
         saved.staleTokenToRevoke?.let { stale ->
             // Best-effort and detached from the flow: the sheet is about to close.
             viewModelScope.launch { runCatching { revokeStaleToken(stale, saved.staleRefreshToken) } }
