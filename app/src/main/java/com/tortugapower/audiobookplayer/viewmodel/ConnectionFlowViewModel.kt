@@ -26,6 +26,8 @@ import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import com.tortugapower.audiobookplayer.ui.UiText
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -479,6 +481,9 @@ class ConnectionFlowViewModel(
             // Best-effort and detached from the flow: the sheet is about to close.
             viewModelScope.launch { runCatching { revokeStaleToken(stale, saved.staleRefreshToken) } }
         }
+        // Saved whatever happened meanwhile; a flow left meanwhile (dismissed, reset) sends no SignedIn: the event
+        // would wait in the channel for the sheet's next opening, and close it
+        currentCoroutineContext().ensureActive()
         _uiState.update { it.copy(pending = null, route = null, password = "") }
         _events.send(ConnectionFlowEvent.SignedIn(saved.server))
     }

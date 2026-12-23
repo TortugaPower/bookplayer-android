@@ -25,18 +25,17 @@ interface AudiobookshelfApi {
     @POST("api/authorize")
     suspend fun authorize(@Header("Authorization") auth: String): Response<AudiobookshelfLoginResponse>
 
-    // Ends the session: the refresh token's (ABS 2.26+), or on older servers the one behind the bearer token. A null
-    // refresh token leaves the header out.
+    // Ends the session: the refresh token's (ABS 2.26+, its `x-refresh-token` header pinned to the server's origin by
+    // the client), or on older servers the one behind the bearer token.
     @POST("logout")
-    suspend fun logout(
-        @Header("Authorization") auth: String,
-        @Header("x-refresh-token") refreshToken: String? = null,
-    ): Response<Unit>
+    suspend fun logout(@Header("Authorization") auth: String): Response<Unit>
 
     // A new access token and a NEW refresh token (they rotate on every use), in the login answer's shape. 401: the
     // session is over (expired, revoked, the user gone).
+    // The refresh token goes in `x-refresh-token`, pinned to the server's origin by the client: OkHttp keeps every
+    // header but `Authorization` across a redirect to another host.
     @POST("auth/refresh")
-    suspend fun refresh(@Header("x-refresh-token") refreshToken: String): Response<AudiobookshelfLoginResponse>
+    suspend fun refresh(): Response<AudiobookshelfLoginResponse>
 
     @GET("api/libraries")
     suspend fun getLibraries(@Header("Authorization") auth: String): Response<AudiobookshelfLibrariesResponse>
