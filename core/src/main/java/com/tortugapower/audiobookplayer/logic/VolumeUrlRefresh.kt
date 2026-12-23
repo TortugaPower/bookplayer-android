@@ -64,13 +64,10 @@ internal fun reportsStreamAuthError(userInitiated: Boolean, lookupRejected: Bool
 
 /**
  * Whether [failed] not playing is the session-expired alert rather than the generic error: its media server rejected
- * the stored token on this load ([rejectedLookup], the uuid that happened to), leaving something only that server had
- * (the API links every book, but a streamed one's file is only there once it was downloaded and uploaded).
- * [networkFailure]: the connection dropped or timed out, which is that error whatever the session.
+ * the stored token on this load ([rejectedLookup], the uuid that happened to), and what it fell back to has no file
+ * ([noFile]: the cloud link answered with an error status, or nothing resolved at all): the API links every book, but a streamed one's file is only there
+ * once it was downloaded and uploaded. Any other failure (a dropped connection, a file that won't decode) is that
+ * error, whatever the session.
  */
-internal fun failedOnRejectedSession(rejectedLookup: String?, failed: String, networkFailure: Boolean = false): Boolean =
-    !networkFailure && rejectedLookup == failed
-
-/** What a load leaves marked as rejected: only a book whose cloud copy doesn't cover what its server would have played */
-internal fun rejectedLookupMark(uuid: String, lookupRejected: Boolean, cloudServed: Boolean): String? =
-    uuid.takeIf { lookupRejected && !cloudServed }
+internal fun failedOnRejectedSession(rejectedLookup: String?, failed: String, noFile: Boolean): Boolean =
+    noFile && rejectedLookup == failed

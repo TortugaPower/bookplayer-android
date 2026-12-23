@@ -113,16 +113,12 @@ class VolumeUrlRefreshTest {
 
     /** A streamed book's cloud link has no file: when it fails after its server rejected the sign-in, that's the alert */
     @Test fun `a failed fallback after a rejected sign-in is the session-expired alert`() {
-        assertTrue(failedOnRejectedSession(rejectedLookup = "book-1", failed = "book-1"))
-        assertFalse("another book's rejection", failedOnRejectedSession(rejectedLookup = "book-2", failed = "book-1"))
-        assertFalse("a load that wasn't rejected", failedOnRejectedSession(rejectedLookup = null, failed = "book-1"))
-        assertFalse("a dropped connection is that error", failedOnRejectedSession(rejectedLookup = "book-1", failed = "book-1", networkFailure = true))
-    }
-
-    /** A cloud copy that covers the book plays it: a later error there is that error, not the server's sign-in */
-    @Test fun `a rejected load stays marked only when the cloud doesn't cover it`() {
-        assertEquals("book-1", rejectedLookupMark("book-1", lookupRejected = true, cloudServed = false))
-        assertNull("the cloud plays it all", rejectedLookupMark("book-1", lookupRejected = true, cloudServed = true))
-        assertNull("not rejected", rejectedLookupMark("book-1", lookupRejected = false, cloudServed = false))
+        assertTrue(failedOnRejectedSession(rejectedLookup = "book-1", failed = "book-1", noFile = true))
+        assertFalse("another book's rejection", failedOnRejectedSession(rejectedLookup = "book-2", failed = "book-1", noFile = true))
+        assertFalse("a load that wasn't rejected", failedOnRejectedSession(rejectedLookup = null, failed = "book-1", noFile = true))
+        assertFalse(
+            "a dropped connection while the cloud copy plays is that error",
+            failedOnRejectedSession(rejectedLookup = "book-1", failed = "book-1", noFile = false),
+        )
     }
 }

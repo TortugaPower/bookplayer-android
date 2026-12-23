@@ -124,7 +124,7 @@ object PlaybackManager {
     fun hasHeadersForUri(uri: android.net.Uri): Boolean =
         hostKey(uri)?.let { externalHostHeaders.containsKey(it) } ?: false
 
-    /** The book whose media server rejected its stored token on its last load, with no cloud copy covering it; else null */
+    /** The book whose media server rejected its stored token on its last load; null once a load wasn't rejected */
     @Volatile private var rejectedLookupUuid: String? = null
 
     // Set when a media server rejects the book's stored token: its stream lookup, or a 401/403 mid-playback. The UI's
@@ -647,9 +647,9 @@ object PlaybackManager {
                                     return@launch
                                 }
                                 // Its server rejected the sign-in and the cloud link it fell back to has no file
-                                val networkFailure = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-                                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
-                                if (failedOnRejectedSession(rejectedLookupUuid, currentItem.uuid, networkFailure)) {
+                                // An error status is the link with no file behind it; a dropped connection isn't
+                                val noFile = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+                                if (failedOnRejectedSession(rejectedLookupUuid, currentItem.uuid, noFile)) {
                                     reportExternalStreamAuthError()
                                     return@launch
                                 }
@@ -1296,7 +1296,7 @@ object PlaybackManager {
                     val missing = missingExternalServerPrompt(context, refreshedItem, processedDir)
                     if (missing != null) {
                         _missingExternalServer.value = missing
-                    } else if (failedOnRejectedSession(rejectedLookupUuid, refreshedItem.uuid)) {
+                    } else if (failedOnRejectedSession(rejectedLookupUuid, refreshedItem.uuid, noFile = true)) {
                         reportExternalStreamAuthError()
                     } else {
                         val lastSource = determineLastTriedSource(context, refreshedItem, processedDir)
@@ -2032,7 +2032,7 @@ object PlaybackManager {
             }
             if (reportsStreamAuthError(userInitiated, lookupRejected, cloudServed)) reportExternalStreamAuthError()
         }
-        rejectedLookupUuid = rejectedLookupMark(item.uuid, lookupRejected, cloudServed)
+        rejectedLookupUuid = item.uuid.takeIf { lookupRejected }
         return repo.getItemById(item.uuid) ?: item
     }
 
