@@ -252,6 +252,24 @@ class AbsSessionsTest {
         assertEquals(AbsSession(connection.url, USER, reauthed, "refresh-reauth"), store.kept[connection.id])
     }
 
+    @Test fun `a re-auth during a refresh the server refuses is what the waiting request gets`() = runBlocking {
+        val rejected = jwt(USER, nowSeconds() + 3600)
+        signIn(rejected)
+        val reauthed = jwt(USER, nowSeconds() + 3600, "reauth")
+        val inFlight = CompletableDeferred<Unit>()
+        val raced = AbsSessions(store, { connection }, { _, _, _ ->
+            inFlight.await()
+            AbsRefresh.Ended
+        }, now = { now })
+        val call = async(Dispatchers.Default) { raced.refreshedAfterRejection(connection, rejected) }
+        Thread.sleep(100)
+        raced.signedIn(connection.id, connection.url, USER, reauthed, "refresh-reauth")
+        inFlight.complete(Unit)
+
+        assertEquals("not signed out", reauthed, call.await())
+        assertEquals("refresh-reauth", store.kept[connection.id]?.refreshToken)
+    }
+
     /** A lookup's timeout or a cover scrolled away cancels its caller: the rotated pair is stored all the same */
     @Test fun `a caller cancelled mid-refresh still has the rotated pair stored`() = runBlocking {
         val stale = jwt(USER, nowSeconds() + 60)
