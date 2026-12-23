@@ -124,7 +124,7 @@ class ConnectionFlowViewModel(
      * Whether this device has a browser that supports Auth Tab (Chrome 137+), the SSO browser leg. A hard
      * requirement: when false, SSO is not offered and an SSO-only server fails Connect with the reason.
      */
-    private val ssoAvailableOnDevice: () -> Boolean = { false },
+    private val ssoAvailableOnDevice: suspend () -> Boolean = { false },
     private val revokeStaleToken: suspend (ExternalServerEntity, String?) -> Unit = { stale, refreshToken ->
         ExternalServerSaver.revoke(stale, refreshToken)
     },
@@ -554,7 +554,7 @@ class ConnectionFlowViewModelFactory(
     private val type: ExternalServiceType,
     private val mode: ConnectionFlowMode,
     private val repository: ExternalServerRepository,
-    private val ssoAvailableOnDevice: () -> Boolean = { false },
+    private val ssoAvailableOnDevice: suspend () -> Boolean = { false },
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(ConnectionFlowViewModel::class.java)) {
