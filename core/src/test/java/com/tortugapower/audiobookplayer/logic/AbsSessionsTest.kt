@@ -464,6 +464,23 @@ class AbsSessionsTest {
         scope.cancel()
     }
 
+    /** OkHttp keeps every header but Authorization across a redirect to another host: the refresh token stays home */
+    @Test fun `a refresh token never follows a redirect to another host`() = runBlocking {
+        val elsewhere = MockWebServer()
+        elsewhere.start()
+        try {
+            refreshAnswer = { MockResponse().setResponseCode(307).setHeader("Location", elsewhere.url("/login").toString()) }
+            elsewhere.enqueue(MockResponse().setResponseCode(401))
+
+            AudiobookshelfService().refreshSession(connection.url, "refresh-1", null)
+
+            assertEquals("sent to the server itself", "refresh-1", refreshes().single().getHeader("x-refresh-token"))
+            assertNull("not to the host it redirected to", elsewhere.takeRequest(5, TimeUnit.SECONDS)!!.getHeader("x-refresh-token"))
+        } finally {
+            elsewhere.shutdown()
+        }
+    }
+
     @Test fun `jwt claims are read without a signature check`() {
         val token = jwt(USER, 1_900_000_000)
         assertEquals(1_900_000_000_000L, Jwt.expiresAtMs(token))

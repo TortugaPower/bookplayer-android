@@ -740,6 +740,37 @@ class ConnectionFlowViewModelTest {
         assertTrue(repository.allServers.first().isEmpty())
     }
 
+    /** The save finishes as one (row and session), but a flow left meanwhile sends no SignedIn for its next opening */
+    @Test fun `a sign-in dismissed while saving is saved and sends no event`() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val dao = db.externalServerDao()
+        repository = ExternalServerRepository(
+            object : com.tortugapower.audiobookplayer.database.dao.ExternalServerDao by dao {
+                override suspend fun insertServer(server: ExternalServerEntity): Long {
+                    gate.await()
+                    return dao.insertServer(server)
+                }
+            },
+            PlainCipher, dispatcher,
+        )
+        val vm = viewModel()
+        val events = eventsOf(vm)
+        vm.typeAddress()
+        vm.connect()
+        advanceUntilIdle()
+        vm.onUsernameChanged("gianni")
+        vm.onPasswordChanged("pw")
+        vm.signIn()
+        runCurrent()
+
+        vm.reset()
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals("tok", repository.allServers.first().single().token)
+        assertTrue(events.filterIsInstance<ConnectionFlowEvent.SignedIn>().isEmpty())
+    }
+
     @Test fun `dismissing the flow tears quick connect down too`() = runTest(dispatcher) {
         val (vm, _) = jellyfinOnMethodScreen()
         vm.startAlternativeSignIn()

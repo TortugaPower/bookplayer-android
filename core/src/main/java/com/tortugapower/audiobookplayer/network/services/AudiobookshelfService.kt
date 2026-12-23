@@ -25,12 +25,16 @@ import com.tortugapower.audiobookplayer.logic.ServerAddress
 
 class AudiobookshelfService : ExternalService, SsoCapable {
 
-    private fun getApi(url: String, headers: Map<String, String>? = null): AudiobookshelfApi {
+    /** [refreshToken]: sent as `x-refresh-token`, on the server's own hops only, like the custom headers */
+    private fun getApi(url: String, headers: Map<String, String>? = null, refreshToken: String? = null): AudiobookshelfApi {
         val sanitizedUrl = ExternalServiceUtils.sanitizeUrl(url)
 
         // Derived from one base client so calls share its connection pool (a file lookup runs on every play).
-        // Custom headers (often Cloudflare Access secrets) ride only the hops that stay on the server.
-        val okHttpClient = ExternalServiceUtils.sanitizeCustomHeaders(headers)?.takeIf { it.isNotEmpty() }
+        // Custom headers (often Cloudflare Access secrets) and a refresh token ride only the hops that stay on the
+        // server: OkHttp keeps every header but `Authorization` across a redirect to another host.
+        val pinned = ExternalServiceUtils.sanitizeCustomHeaders(headers).orEmpty() +
+            listOfNotNull(refreshToken?.takeIf { it.isNotBlank() }?.let { REFRESH_TOKEN_HEADER to it })
+        val okHttpClient = pinned.takeIf { it.isNotEmpty() }
             ?.let { baseHttpClient.newBuilder().addNetworkInterceptor(ExternalServiceUtils.originPinnedHeaders(sanitizedUrl, it)).build() }
             ?: baseHttpClient
 
@@ -290,7 +294,7 @@ class AudiobookshelfService : ExternalService, SsoCapable {
 
     override suspend fun revokeToken(url: String, token: String, headers: Map<String, String>?, refreshToken: String?) {
         try {
-            getApi(url, headers).logout(getAuthHeader(token), refreshToken?.takeIf { it.isNotBlank() })
+            getApi(url, headers, refreshToken).logout(getAuthHeader(token))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -303,7 +307,7 @@ class AudiobookshelfService : ExternalService, SsoCapable {
      */
     suspend fun refreshSession(url: String, refreshToken: String, headers: Map<String, String>?): AbsRefresh {
         return try {
-            val response = getApi(url, headers).refresh(refreshToken)
+            val response = getApi(url, headers, refreshToken).refresh()
             when {
                 response.code() == 401 -> AbsRefresh.Ended
                 !response.isSuccessful -> AbsRefresh.Failed
@@ -323,6 +327,8 @@ class AudiobookshelfService : ExternalService, SsoCapable {
     }
 
     companion object {
+        private const val REFRESH_TOKEN_HEADER = "x-refresh-token"
+
         private val baseHttpClient by lazy { OkHttpClient() }
 
         /**

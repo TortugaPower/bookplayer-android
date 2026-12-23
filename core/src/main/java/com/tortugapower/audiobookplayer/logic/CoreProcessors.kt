@@ -427,17 +427,17 @@ class DownloadFileProcessor(
             part.parentFile?.mkdirs()
             var httpResponse = execute(owner, remoteURL, offset, saved)
             if (httpResponse.code == 401 && owner != null &&
-                ExternalServiceUtils.sameOrigin(httpResponse.request.url, remoteURL.toHttpUrlOrNull()) &&
-                // The token it was rejected with: on the network request, where the origin-pinned headers went
-                ExternalServiceUtils.refreshAfterRejection(
-                    serverRepository, owner.resource,
-                    httpResponse.networkResponse?.request?.header("Authorization")?.removePrefix("Bearer "),
-                )
+                ExternalServiceUtils.sameOrigin(httpResponse.request.url, remoteURL.toHttpUrlOrNull())
             ) {
+                // The token it was rejected with: on the network request, where the origin-pinned headers went. Closed
+                // before the refresh, so one that throws can't leak it; a closed response still reports its 401 below.
+                val rejected = httpResponse.networkResponse?.request?.header("Authorization")?.removePrefix("Bearer ")
+                httpResponse.close()
                 // An AudiobookShelf token that expired since it was read: refreshed, and asked once more. A refresh that
                 // failed otherwise throws, and the download is retried later, like one whose server didn't answer
-                httpResponse.close()
-                httpResponse = execute(owner, remoteURL, offset, saved)
+                if (ExternalServiceUtils.refreshAfterRejection(serverRepository, owner.resource, rejected)) {
+                    httpResponse = execute(owner, remoteURL, offset, saved)
+                }
             }
             if (httpResponse.code == 404 && owner != null) {
                 // The file moved on the server since the URL was looked up: one fresh lookup, one retry. Closed
