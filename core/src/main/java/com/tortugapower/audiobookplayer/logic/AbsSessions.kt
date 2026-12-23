@@ -29,6 +29,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -165,6 +166,8 @@ class AbsSessions(
     private val now: () -> Long = System::currentTimeMillis,
     /** Where refreshes run: lives as long as the process */
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    /** Ends a rotated pair nothing will use (best effort: failures are the caller's to swallow) */
+    private val revoker: suspend (url: String, accessToken: String, refreshToken: String?, headers: Map<String, String>?) -> Unit = { _, _, _, _ -> },
 ) {
     private val lock = Mutex()
     /** Null until read; stays null while the store can't be read, and then nothing is written over it */
@@ -407,7 +410,8 @@ class AbsSessions(
     private suspend fun refreshNow(server: ExternalServerEntity, stale: String): Refresh {
         val session = session(server.id) ?: return Refresh.Ended
         if (session.accessToken != stale) return Refresh.Token(session.accessToken)
-        when (val outcome = refresher(session.serverUrl, session.refreshToken, ExternalServiceUtils.sanitizeCustomHeaders(server.customHeaders))) {
+        val headers = ExternalServiceUtils.sanitizeCustomHeaders(server.customHeaders)
+        when (val outcome = refresher(session.serverUrl, session.refreshToken, headers)) {
             is AbsRefresh.Refreshed -> {
                 synchronized(refreshes) { failedAt -= server.id }
                 val next = session.copy(accessToken = outcome.accessToken, refreshToken = outcome.refreshToken ?: session.refreshToken)
@@ -419,6 +423,9 @@ class AbsSessions(
                     next
                 }
                 if (kept) return Refresh.Token(outcome.accessToken)
+                // The pair this refresh got is never stored or used: ended now, as a removal's logout can't end it (it
+                // carried the refresh token this refresh had already spent)
+                scope.launch { revoker(session.serverUrl, outcome.accessToken, outcome.refreshToken, headers) }
                 return session(server.id)?.accessToken?.let { Refresh.Token(it) } ?: Refresh.Ended
             }
             AbsRefresh.Ended -> {
@@ -459,6 +466,7 @@ class AbsSessions(
                         store = DataStoreAbsSessionStore.forApp(context),
                         servers = { servers.getServerById(it) },
                         refresher = { url, refreshToken, headers -> AudiobookshelfService().refreshSession(url, refreshToken, headers) },
+                        revoker = { url, token, refreshToken, headers -> AudiobookshelfService().revokeToken(url, token, headers, refreshToken) },
                     )
                 }.also { instance = it }
             }
