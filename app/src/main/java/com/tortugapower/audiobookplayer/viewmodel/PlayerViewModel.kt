@@ -240,7 +240,13 @@ class PlayerViewModel(
     }
 
     fun seekToBookmark(bookmark: BookmarkEntity) {
-        PlaybackManager.seekTo((bookmark.time * 1000).toLong())
+        // One synced as a chapter starts is saved just before it, so open it at the chapter it's listed under
+        val timeline = currentPlayable.value?.timeline
+        val position = timeline?.chapterOfBookmark(bookmark.time)
+        PlaybackManager.seekTo(
+            if (position != null) timeline.wholeBookOfChapter(position.chapterIndex, position.positionMs)
+            else (bookmark.time * 1000).toLong()
+        )
         showBookmarksList = false
         notifySeek()
     }

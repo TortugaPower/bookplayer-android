@@ -1,5 +1,7 @@
 package com.tortugapower.audiobookplayer.logic
 
+import kotlin.math.roundToLong
+
 /**
  * The whole-book timeline for a book, converting between the Media3 player's per-FILE position and
  * whole-book ("absolute") time. Two layers, so a single file can contain several chapters:
@@ -102,6 +104,27 @@ class BoundTimeline private constructor(
         if (chapters.isEmpty()) return ChapterPosition(0, absoluteMs.coerceAtLeast(0L))
         val idx = indexAt(absoluteMs)
         return ChapterPosition(idx, (absoluteMs - chapterStartMs(idx)).coerceAtLeast(0L))
+    }
+
+    /**
+     * The chapter a bookmark at [seconds] falls in, and the time inside it. Null when no chapter covers it, or
+     * when the book has only one, which would just repeat the book's title and time. Mirrors iOS's
+     * `PlayableItem.chapterPosition(ofBookmarkAt:)`.
+     *
+     * A bookmark synced from another device is a whole second, which iOS rounds down: one made as a chapter
+     * starts is saved just before it, so a chapter that starts within that second is its chapter. Compared in ms,
+     * as the player seeks: a volume's summed chapter starts are often a hair past the ms the player stops at.
+     */
+    fun chapterOfBookmark(seconds: Double): ChapterPosition? {
+        if (chapters.size < 2) return null
+        val ms = (seconds * 1000).roundToLong()
+        val startingWithin =
+            if (ms % 1000 == 0L) chapters.indices.firstOrNull { chapterStartMs(it) in ms + 1 until ms + 1000 }
+            else null
+        val index = startingWithin
+            ?: chapters.indices.lastOrNull { chapterStartMs(it) <= ms && ms <= (chapters[it].end * 1000).toLong() }
+            ?: return null
+        return ChapterPosition(index, (ms - chapterStartMs(index)).coerceAtLeast(0L))
     }
 
     /** Duration (ms) of the chapter at [chapterIndex]. 0 when there are no chapters. */
