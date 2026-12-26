@@ -3,6 +3,7 @@ package com.tortugapower.audiobookplayer
 import com.tortugapower.audiobookplayer.logic.BoundTimeline
 import com.tortugapower.audiobookplayer.logic.PlayableChapter
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -186,5 +187,24 @@ class BoundTimelineTest {
             isBoundBook = false
         )
         assertEquals(0L, t.chapterDurationMs(1))
+    }
+
+    // 100.1 + 200.2 is 300.29999999999995 as a Double, which the player seeks to as 300,299 ms
+    private fun summedStarts() = BoundTimeline.of(
+        listOf(
+            chapter(0, 0.0, 100.1, "a.mp3"),
+            chapter(1, 100.1, 200.2, "b.mp3"),
+            chapter(2, 100.1 + 200.2, 100.0, "c.mp3")
+        ),
+        isBoundBook = true
+    )
+
+    @Test
+    fun indexAt_whereASeekToAChapterLandsIsThatChapter() {
+        val t = summedStarts()
+        assertTrue(t.wholeBookOfChapter(2, 0L) / 1000.0 < t.chapters[2].start)
+        for (index in 0..2) assertEquals(index, t.indexAt(t.wholeBookOfChapter(index, 0L)))
+        assertEquals(BoundTimeline.ChapterPosition(2, 0L), t.chapterLocalOf(300_299L))
+        assertEquals(1, t.indexAt(300_298L))
     }
 }

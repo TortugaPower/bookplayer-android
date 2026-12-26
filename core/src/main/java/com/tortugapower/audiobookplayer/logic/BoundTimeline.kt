@@ -39,6 +39,9 @@ class BoundTimeline private constructor(
      */
     fun indexAt(absoluteMs: Long): Int {
         if (chapters.isEmpty()) return -1
+        // A seek to a chapter lands on its start cut to the ms, often a hair before a volume's summed start: without
+        // this, a paused player shows the previous chapter there, and "next chapter" picks the same one again
+        chapters.indices.lastOrNull { chapterStartMs(it) == absoluteMs }?.let { return it }
         val sec = absoluteMs / 1000.0
         val idx = chapters.indexOfFirst { sec >= it.start && sec < it.start + it.duration }
         return when {

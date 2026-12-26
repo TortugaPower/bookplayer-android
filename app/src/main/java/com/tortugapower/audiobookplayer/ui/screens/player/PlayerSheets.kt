@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -137,10 +138,12 @@ internal fun ChaptersList(
     modifier: Modifier = Modifier
 ) {
     val chapters by viewModel.chapters.collectAsStateWithLifecycle()
+    val playable by viewModel.currentPlayable.collectAsStateWithLifecycle()
+    // The player's own lookup, so the check is always on the chapter its title names
+    val playingIndex = playable?.chapterIndexAt(absolutePosition)
     LazyColumn(modifier = modifier) {
-        items(chapters, key = { it.id }) { chapter ->
-            val isPlaying = absolutePosition >= (chapter.start * 1000) &&
-                            absolutePosition < ((chapter.start + chapter.duration) * 1000)
+        itemsIndexed(chapters, key = { _, chapter -> chapter.id }) { index, chapter ->
+            val isPlaying = index == playingIndex
 
             Surface(
                 onClick = { viewModel.seekToChapter(chapter) },
