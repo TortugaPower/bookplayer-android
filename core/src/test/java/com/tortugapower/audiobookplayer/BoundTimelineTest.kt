@@ -3,6 +3,8 @@ package com.tortugapower.audiobookplayer
 import com.tortugapower.audiobookplayer.logic.BoundTimeline
 import com.tortugapower.audiobookplayer.logic.PlayableChapter
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -186,5 +188,60 @@ class BoundTimelineTest {
             isBoundBook = false
         )
         assertEquals(0L, t.chapterDurationMs(1))
+    }
+
+    @Test
+    fun chapterOfBookmark_isTheChapterAndTheTimeInsideIt() {
+        val t = embeddedInOneFile()
+        assertEquals(BoundTimeline.ChapterPosition(0, 65_000L), t.chapterOfBookmark(65.0))
+        assertEquals(BoundTimeline.ChapterPosition(1, 0L), t.chapterOfBookmark(100.0))
+        // The time counts from the chapter, not from its file
+        assertEquals(BoundTimeline.ChapterPosition(2, 25_400L), t.chapterOfBookmark(225.4))
+        assertEquals(BoundTimeline.ChapterPosition(2, 100_000L), t.chapterOfBookmark(300.0))
+    }
+
+    @Test
+    fun chapterOfBookmark_noneWithOneChapterOrOutsideThem() {
+        assertNull(BoundTimeline.of(listOf(chapter(0, 0.0, 100.0, "a.mp3")), isBoundBook = false).chapterOfBookmark(65.0))
+        assertNull(embeddedInOneFile().chapterOfBookmark(305.0))
+    }
+
+    @Test
+    fun chapterOfBookmark_wholeSecondJustBeforeAChapterBelongsToIt() {
+        // iOS picks a chapter 0.1 s into it and saves the bookmark rounded down to the second
+        val t = BoundTimeline.of(
+            listOf(chapter(0, 0.0, 1800.5, "a.m4b"), chapter(1, 1800.5, 1800.0, "a.m4b", offset = 1800.5)),
+            isBoundBook = false
+        )
+        assertEquals(BoundTimeline.ChapterPosition(0, 1_799_000L), t.chapterOfBookmark(1799.0))
+        assertEquals(BoundTimeline.ChapterPosition(1, 0L), t.chapterOfBookmark(1800.0))
+        assertEquals(BoundTimeline.ChapterPosition(1, 500L), t.chapterOfBookmark(1801.0))
+        // One made here keeps its fraction, so it's known to be before the chapter
+        assertEquals(BoundTimeline.ChapterPosition(0, 1_800_200L), t.chapterOfBookmark(1800.2))
+    }
+
+    // 100.1 + 200.2 is 300.29999999999995 as a Double, which the player seeks to as 300,299 ms
+    private fun summedStarts() = BoundTimeline.of(
+        listOf(
+            chapter(0, 0.0, 100.1, "a.mp3"),
+            chapter(1, 100.1, 200.2, "b.mp3"),
+            chapter(2, 100.1 + 200.2, 100.0, "c.mp3")
+        ),
+        isBoundBook = true
+    )
+
+    @Test
+    fun indexAt_whereASeekToAChapterLandsIsThatChapter() {
+        val t = summedStarts()
+        assertTrue(t.wholeBookOfChapter(2, 0L) / 1000.0 < t.chapters[2].start)
+        for (index in 0..2) assertEquals(index, t.indexAt(t.wholeBookOfChapter(index, 0L)))
+        assertEquals(BoundTimeline.ChapterPosition(2, 0L), t.chapterLocalOf(300_299L))
+        assertEquals(1, t.indexAt(300_298L))
+    }
+
+    @Test
+    fun chapterOfBookmark_madeWhereTheVolumesChapterStarts() {
+        val t = summedStarts()
+        assertEquals(BoundTimeline.ChapterPosition(2, 0L), t.chapterOfBookmark(t.wholeBookOfChapter(2, 0L) / 1000.0))
     }
 }

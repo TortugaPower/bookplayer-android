@@ -198,6 +198,10 @@
     <string name="pro_welcome_description">We\'ll start syncing your library when WiFi is available</string>
     <string name="player_chapters_title">Chapters</string>
     <string name="player_chapter_details">Start: %1$s - Duration: %2$s</string>
+    <!-- A chapter without a title, by its place in the book (iOS "Chapter %d") -->
+    <string name="player_chapter_number">Chapter %1$d</string>
+    <!-- A bookmark's chapter and the time inside it, e.g. "Chapter 2 · 01:09" -->
+    <string name="player_bookmark_chapter">%1$s · %2$s</string>
     <string name="player_jump_to_start">Jump to start</string>
     <string name="player_mark_as_unfinished">Mark as Unfinished</string>
     <string name="player_mark_as_finished">Mark as Finished</string>

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -71,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tortugapower.audiobookplayer.R
 import com.tortugapower.audiobookplayer.database.entities.BookmarkEntity
+import com.tortugapower.audiobookplayer.logic.PlayableItem
 import com.tortugapower.audiobookplayer.logic.PlaybackManager
 import com.tortugapower.audiobookplayer.logic.PlaybackSettingsManager
 import com.tortugapower.audiobookplayer.ui.components.BookPlayerSlider
@@ -137,10 +139,12 @@ internal fun ChaptersList(
     modifier: Modifier = Modifier
 ) {
     val chapters by viewModel.chapters.collectAsStateWithLifecycle()
+    val playable by viewModel.currentPlayable.collectAsStateWithLifecycle()
+    // The player's own lookup, so the check is always on the chapter its title names
+    val playingIndex = playable?.chapterIndexAt(absolutePosition)
     LazyColumn(modifier = modifier) {
-        items(chapters, key = { it.id }) { chapter ->
-            val isPlaying = absolutePosition >= (chapter.start * 1000) &&
-                            absolutePosition < ((chapter.start + chapter.duration) * 1000)
+        itemsIndexed(chapters, key = { _, chapter -> chapter.id }) { index, chapter ->
+            val isPlaying = index == playingIndex
 
             Surface(
                 onClick = { viewModel.seekToChapter(chapter) },
@@ -156,7 +160,7 @@ internal fun ChaptersList(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = chapter.title,
+                            text = chapterTitle(chapter.title, chapter.index),
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                             fontWeight = if (isPlaying) FontWeight.Bold else FontWeight.Normal
@@ -185,6 +189,11 @@ internal fun ChaptersList(
         }
     }
 }
+
+/** A chapter's name in the chapters and bookmarks lists: its title, or "Chapter 2" without one */
+@Composable
+private fun chapterTitle(title: String, index: Int): String =
+    title.ifBlank { stringResource(R.string.player_chapter_number, index + 1) }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -297,6 +306,7 @@ internal fun BookmarksList(
     modifier: Modifier = Modifier
 ) {
     val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
+    val playable by viewModel.currentPlayable.collectAsStateWithLifecycle()
     var bookmarkToDelete by remember { mutableStateOf<BookmarkEntity?>(null) }
     // A confirmed delete keeps its row swiped away until Room drops it from the list; snapping it back
     // first would slide it in, then make it vanish.
@@ -322,6 +332,7 @@ internal fun BookmarksList(
             items(bookmarks, key = { it.id }) { bookmark ->
                 BookmarkRow(
                     bookmark = bookmark,
+                    chapter = bookmarkChapter(bookmark, playable),
                     pendingDelete = bookmarkToDelete?.id == bookmark.id || confirmedDeleteId == bookmark.id,
                     onSeek = { viewModel.seekToBookmark(bookmark) },
                     onEditNote = { viewModel.editBookmarkNote(bookmark) },
@@ -352,6 +363,22 @@ internal fun BookmarksList(
 }
 
 /**
+ * The bookmark's chapter and the time inside it, e.g. "Chapter 2 · 01:09", as iOS shows it. Null while the player
+ * still holds the previous book's chapters.
+ */
+@Composable
+private fun bookmarkChapter(bookmark: BookmarkEntity, playable: PlayableItem?): String? {
+    if (playable?.uuid != bookmark.bookUuid) return null
+    val position = playable.timeline.chapterOfBookmark(bookmark.time) ?: return null
+    val chapter = playable.chapters[position.chapterIndex]
+    return stringResource(
+        R.string.player_bookmark_chapter,
+        chapterTitle(chapter.title, chapter.index),
+        formatTime(position.positionMs)
+    )
+}
+
+/**
  * One bookmark: tap seeks, the pencil edits the note, an end-to-start swipe asks to delete (iOS's
  * swipe actions). Both actions are also exposed as accessibility actions, since a swipe is not
  * reachable with TalkBack or switch access.
@@ -360,6 +387,7 @@ internal fun BookmarksList(
 @Composable
 private fun BookmarkRow(
     bookmark: BookmarkEntity,
+    chapter: String?,
     pendingDelete: Boolean,
     onSeek: () -> Unit,
     onEditNote: () -> Unit,
@@ -443,19 +471,25 @@ private fun BookmarkRow(
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold
                 )
-                val note = bookmark.note
-                if (!note.isNullOrEmpty()) {
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text(
-                        text = note,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                } else {
-                    Spacer(modifier = Modifier.weight(1f))
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f).padding(vertical = 8.dp)) {
+                    val note = bookmark.note
+                    if (!note.isNullOrEmpty()) {
+                        Text(
+                            text = note,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (chapter != null) {
+                        Text(
+                            text = chapter,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                    }
                 }
                 IconButton(onClick = onEditNote) {
                     Icon(Icons.Default.Edit, contentDescription = editLabel, tint = MaterialTheme.colorScheme.primary)
