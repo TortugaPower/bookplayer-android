@@ -2,7 +2,6 @@ package com.tortugapower.audiobookplayer.logic
 
 import android.content.Context
 import android.net.Uri
-import android.media.MediaMetadataRetriever
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -645,13 +644,15 @@ object ImportManager : ImportService {
                                 val destinationFile = ImportArchiveUtils.uniqueDestination(processedDir, importFile.name)
                                 importFile.file.renameTo(destinationFile)
                                 currentMaxRank++
+                                val metadata = LocalBookMetadata.read(destinationFile)
                                 val entity = LibraryItemEntity(
                                     uuid = java.util.UUID.randomUUID().toString(),
-                                    title = destinationFile.name.substringBeforeLast('.'),
+                                    title = metadata.title,
+                                    author = metadata.author,
                                     originalFileName = destinationFile.name,
                                     relativePath = destinationFile.name,
                                     type = ItemType.BOOK,
-                                    duration = getDuration(destinationFile),
+                                    duration = metadata.duration,
                                     orderRank = currentMaxRank
                                 )
                                 libraryDao.insertItem(entity)
@@ -841,7 +842,7 @@ object ImportManager : ImportService {
         relativePath: String,
         orderRank: Int
     ): LibraryItemEntity {
-        val duration = getDuration(file)
+        val metadata = LocalBookMetadata.read(file)
 
         val artworkDir = File(context.filesDir, "Artworks")
         if (!artworkDir.exists()) artworkDir.mkdirs()
@@ -850,11 +851,12 @@ object ImportManager : ImportService {
 
         val entity = LibraryItemEntity(
             uuid = java.util.UUID.randomUUID().toString(),
-            title = file.name.substringBeforeLast('.'),
+            title = metadata.title,
+            author = metadata.author,
             originalFileName = file.name,
             relativePath = relativePath,
             type = ItemType.BOOK,
-            duration = duration,
+            duration = metadata.duration,
             artworkURL = if (hasArtwork) artworkFile.absolutePath else null,
             orderRank = orderRank
         )
@@ -862,7 +864,7 @@ object ImportManager : ImportService {
 
         // Extract & store embedded chapters (file-local; flattened at play time).
         val chapters = ChapterExtractionService.extractChapterEntities(
-            file, entity.uuid, (duration * 1000).toLong()
+            file, entity.uuid, (metadata.duration * 1000).toLong()
         )
         if (chapters.isNotEmpty()) libraryDao.insertChapters(chapters)
         return entity
@@ -1057,19 +1059,6 @@ object ImportManager : ImportService {
         } catch (e: Exception) {
             android.util.Log.e("ImportManager", "Artwork download failed for $url", e)
             null
-        }
-    }
-
-    private fun getDuration(file: File): Double {
-        val retriever = MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(file.absolutePath)
-            val time = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-            (time?.toLong() ?: 0L).toDouble() / 1000.0
-        } catch (e: Exception) {
-            0.0
-        } finally {
-            retriever.release()
         }
     }
 
