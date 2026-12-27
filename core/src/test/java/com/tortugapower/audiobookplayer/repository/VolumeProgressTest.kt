@@ -54,9 +54,13 @@ class VolumeProgressTest {
         insertBook("file-2", "$path/2.mp3")
     }
 
-    private suspend fun insertBook(uuid: String, path: String, currentTime: Double = 0.0) = db.libraryDao().insertItem(
-        LibraryItemEntity(uuid = uuid, title = uuid, relativePath = path, type = ItemType.BOOK, duration = 18_000.0, currentTime = currentTime)
-    )
+    private suspend fun insertBook(uuid: String, path: String, currentTime: Double = 0.0, isFinished: Boolean = false) =
+        db.libraryDao().insertItem(
+            LibraryItemEntity(
+                uuid = uuid, title = uuid, relativePath = path, type = ItemType.BOOK, duration = 18_000.0,
+                currentTime = currentTime, isFinished = isFinished
+            )
+        )
 
     private fun assertHalfHeard(volume: LibraryItemEntity) {
         assertEquals(18_000.0, volume.currentTime, 0.0)
@@ -170,5 +174,17 @@ class VolumeProgressTest {
         assertEquals(27_000.0, made.currentTime, 0.0)
         assertEquals(0.75, made.percentCompleted, 0.0)
         assertEquals("2", made.author)
+    }
+
+    /** Finishing a book keeps its position, so one heard elsewhere and marked here sits at 0 */
+    @Test fun `a file marked finished before its end counts whole in the volume made from it`() = runBlocking {
+        insertBook("file-1", "1.mp3", isFinished = true)
+        insertBook("file-2", "2.mp3", currentTime = 9_000.0)
+
+        repository.combineToVolume(context, db.libraryDao().getRootItemsSync(), "Dune")
+
+        val made = db.libraryDao().getItemByPath("Dune")!!
+        assertEquals(27_000.0, made.currentTime, 0.0)
+        assertEquals(false, made.isFinished)
     }
 }

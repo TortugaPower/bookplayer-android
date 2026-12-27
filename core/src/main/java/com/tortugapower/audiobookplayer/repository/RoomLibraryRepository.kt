@@ -429,7 +429,7 @@ class RoomLibraryRepository(
 
             // It starts where its files were left, played in order: from here on its position is its own
             val duration = items.sumOf { it.duration }
-            val position = items.sumOf { it.currentTime }
+            val position = heardSeconds(items)
             val volumeItem = LibraryItemEntity(
                 uuid = volumeUuid,
                 title = volumeName,
@@ -471,6 +471,13 @@ class RoomLibraryRepository(
             updateParentFolders(items.first().relativePath)
         }
     }
+
+    /**
+     * How far into the volume they make [files] were heard. A finished one counts whole: marking a book finished keeps
+     * its position, which can be anywhere.
+     */
+    private fun heardSeconds(files: List<LibraryItemEntity>): Double =
+        files.sumOf { if (it.isFinished) it.duration else it.currentTime }
 
     // The conversions change the stored rows, not the caller's items: those are the library list's own (changed in
     // place, the list would already hold the change and its cards wouldn't redraw), and saved whole they could put
@@ -520,7 +527,7 @@ class RoomLibraryRepository(
                     // position back to the server's, which never gets it. Further than its books, the position is
                     // from when it was a volume before.
                     item.duration = children.sumOf { it.duration }
-                    item.currentTime = maxOf(item.currentTime, children.sumOf { it.currentTime })
+                    item.currentTime = maxOf(item.currentTime, heardSeconds(children))
                     item.percentCompleted = FinishedPolicy.progressAt(item.currentTime, item.duration)
                     item.isFinished = item.isFinished || children.all { it.isFinished }
                     libraryDao.updateItem(item)

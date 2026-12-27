@@ -111,7 +111,10 @@ class LibraryViewModelTest {
             moves += items.map { it.uuid } to targetFolderPath
             return items.filter { it.uuid in takenAtDestination }
         }
-        override suspend fun combineToVolume(context: android.content.Context, items: List<LibraryItemEntity>, volumeName: String) {}
+        var combined: List<LibraryItemEntity> = emptyList()
+        override suspend fun combineToVolume(context: android.content.Context, items: List<LibraryItemEntity>, volumeName: String) {
+            combined = items
+        }
         override suspend fun convertVolumesToFolders(items: List<LibraryItemEntity>) {}
         override suspend fun convertFoldersToVolumes(context: android.content.Context, items: List<LibraryItemEntity>) {}
         override suspend fun reorderItems(items: List<LibraryItemEntity>) {}
@@ -606,6 +609,22 @@ class LibraryViewModelTest {
             listOf(listOf("v1", 18_000.0, true, 0.5), listOf("v1", 18_000.0, false, 0.5)),
             libraryRepo.finishedWrites,
         )
+    }
+
+    // The volume starts where its books were left, and the list's copies can be from before the player's last save.
+    @Test
+    fun combineToVolume_usesTheStoredPositions_inTheListsOrder() = runTest(dispatcher) {
+        val libraryRepo = FakeLibraryRepository()
+        val model = modelWith(libraryRepo = libraryRepo)
+        val listed = listOf("b2", "b1").map {
+            LibraryItemEntity(uuid = it, title = it, relativePath = "$it.mp3", type = ItemType.BOOK, orderRank = 0, currentTime = 10.0)
+        }
+        listed.forEach { libraryRepo.stored[it.uuid] = it.copy(currentTime = 20.0) }
+
+        model.combineToVolume(ApplicationProvider.getApplicationContext<android.content.Context>(), listed, "Volume")
+        advanceUntilIdle()
+
+        assertEquals(listOf("b2" to 20.0, "b1" to 20.0), libraryRepo.combined.map { it.uuid to it.currentTime })
     }
 
     // Un-finishing rewinds to 0 ONLY when the book actually sits at the end; a mid-book position survives.

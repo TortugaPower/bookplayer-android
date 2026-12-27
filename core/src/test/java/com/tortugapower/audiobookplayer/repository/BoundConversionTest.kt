@@ -127,6 +127,17 @@ class BoundConversionTest {
         assertEquals(false, volume.isFinished)
     }
 
+    // Finishing a book keeps its position, so one heard elsewhere and marked here sits at 0
+    @Test fun `a book marked finished before its end counts whole`() = runBlocking {
+        val folder = seed("f", "Series", ItemType.FOLDER)
+        seed("b1", "Series/One.mp3", ItemType.BOOK, currentTime = 0.0, isFinished = true)
+        seed("b2", "Series/Two.mp3", ItemType.BOOK, currentTime = 500.0)
+
+        repository.convertFoldersToVolumes(context, listOf(folder))
+
+        assertEquals(1_500.0, db.libraryDao().getItemById("f")!!.currentTime, 0.0)
+    }
+
     @Test fun `a folder with every book finished becomes a finished volume`() = runBlocking {
         val folder = seed("f", "Series", ItemType.FOLDER)
         seed("b1", "Series/One.mp3", ItemType.BOOK, currentTime = 1_000.0, isFinished = true)
