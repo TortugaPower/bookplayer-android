@@ -9,11 +9,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
 
 /** What the widget shows for a book or a volume, the same in all its parts */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
 class WidgetItemTest {
 
     private val context = ApplicationProvider.getApplicationContext<Application>()
