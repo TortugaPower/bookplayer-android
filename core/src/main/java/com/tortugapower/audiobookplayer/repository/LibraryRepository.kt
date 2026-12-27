@@ -79,6 +79,8 @@ interface LibraryRepository {
     suspend fun savePlaybackProgress(uuid: String, currentTime: Double, reachedEnd: Boolean) =
         updateItemProgress(uuid, currentTime, reachedEnd || getItemById(uuid)?.isFinished == true)
     suspend fun getDescendantBooks(item: LibraryItemEntity): List<LibraryItemEntity>
+    /** The books and volumes [item] stands for: itself, or for a folder every one inside it at any depth, never a volume's files. */
+    suspend fun getPlayableItems(item: LibraryItemEntity): List<LibraryItemEntity>
     suspend fun deleteItemWithFile(context: android.content.Context, item: LibraryItemEntity)
     suspend fun deleteItemsWithFiles(context: android.content.Context, items: List<LibraryItemEntity>)
     /**

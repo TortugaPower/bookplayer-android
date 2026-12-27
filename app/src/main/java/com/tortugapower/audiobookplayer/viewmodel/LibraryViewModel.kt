@@ -532,7 +532,10 @@ class LibraryViewModel(
 
     fun combineToVolume(context: android.content.Context, items: List<LibraryItemEntity>, volumeName: String) {
         viewModelScope.launch {
-            repository.combineToVolume(context, items, volumeName)
+            savePlaybackIfInside(items)
+            // The stored rows: the list's own copies can be from before that save
+            repository.combineToVolume(context, items.mapNotNull { repository.getItemById(it.uuid) }, volumeName)
+            stopPlaybackIfInside(items)
         }
     }
 
@@ -547,17 +550,28 @@ class LibraryViewModel(
     }
 
     /**
-     * iOS parity (ItemListViewModel.updateFolders): converting the container that holds the playing
-     * item — or the playing volume itself — invalidates the loaded timeline, so stop and unload it.
+     * iOS parity (LibraryOrganizer.convert, createFolder): converting the container that holds the playing
+     * item, or the playing volume itself, invalidates the loaded timeline, so stop and unload it. So does
+     * combining the playing book into a volume: it would play on as the book it was, and the volume wouldn't move.
      */
     private fun stopPlaybackIfInside(items: List<LibraryItemEntity>) {
-        val current = com.tortugapower.audiobookplayer.logic.PlaybackManager.currentItem.value ?: return
-        val affected = items.any { container ->
+        if (isLoadedInside(items)) {
+            com.tortugapower.audiobookplayer.logic.PlaybackManager.stopAndUnloadCurrentItem(appContext)
+        }
+    }
+
+    /** Before a volume is made: it starts where its books were left, the playing one included. */
+    private suspend fun savePlaybackIfInside(items: List<LibraryItemEntity>) {
+        if (isLoadedInside(items)) {
+            com.tortugapower.audiobookplayer.logic.PlaybackManager.saveProgressNow(appContext)
+        }
+    }
+
+    private fun isLoadedInside(items: List<LibraryItemEntity>): Boolean {
+        val current = com.tortugapower.audiobookplayer.logic.PlaybackManager.currentItem.value ?: return false
+        return items.any { container ->
             current.uuid == container.uuid ||
                 container.relativePath?.let { path -> current.relativePath?.startsWith("$path/") } == true
-        }
-        if (affected) {
-            com.tortugapower.audiobookplayer.logic.PlaybackManager.stopAndUnloadCurrentItem(appContext)
         }
     }
 
@@ -571,6 +585,7 @@ class LibraryViewModel(
     fun convertFoldersToVolumes(context: android.content.Context, items: List<LibraryItemEntity>) {
         viewModelScope.launch {
             try {
+                savePlaybackIfInside(items)
                 repository.convertFoldersToVolumes(context, items)
                 stopPlaybackIfInside(items)
             } catch (e: com.tortugapower.audiobookplayer.repository.BoundConversionException) {
@@ -620,7 +635,8 @@ class LibraryViewModel(
     fun setFinishedStatus(items: List<LibraryItemEntity>, isFinished: Boolean) {
         viewModelScope.launch {
             items.forEach { item ->
-                val books = repository.getDescendantBooks(item)
+                // A volume is marked on its own row, where its position is saved, as the player's Mark as finished does
+                val books = repository.getPlayableItems(item)
                 books.forEach { book ->
                     // The loaded book is where the player is, which the stored row can trail by a save's interval
                     val loaded = com.tortugapower.audiobookplayer.logic.PlaybackManager.currentItem.value

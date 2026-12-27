@@ -1026,20 +1026,30 @@ object PlaybackManager {
         }
     }
 
-    private fun updateProgress(context: Context, itemToUpdate: LibraryItemEntity? = null, forceFinished: Boolean = false) {
-        if (_isTransitioning.value) return
+    /** Saves where the loaded book is and waits for the save: its row can trail the player by a save's interval. */
+    suspend fun saveProgressNow(context: Context) {
+        updateProgress(context)?.join()
+    }
 
-        val item = itemToUpdate ?: _currentItem.value ?: return
-        val p = player ?: return
+    /** The save it started, or null when there was nothing to save. */
+    private fun updateProgress(
+        context: Context,
+        itemToUpdate: LibraryItemEntity? = null,
+        forceFinished: Boolean = false
+    ): kotlinx.coroutines.Job? {
+        if (_isTransitioning.value) return null
+
+        val item = itemToUpdate ?: _currentItem.value ?: return null
+        val p = player ?: return null
         
         // Safety: Only update if the player is actually on an item in this context
         val isPlayerActive = p.playbackState == Player.STATE_READY || p.playbackState == Player.STATE_BUFFERING
-        if (!isPlayerActive && !forceFinished) return
+        if (!isPlayerActive && !forceFinished) return null
 
         val timeline = _currentPlayable.value?.timeline
         if (item.type == com.tortugapower.audiobookplayer.database.entities.ItemType.BOUND &&
             (timeline == null || timeline.isEmpty)) {
-            return // timeline not built yet (rare, e.g. a persist racing the load); next tick persists
+            return null // timeline not built yet (rare, e.g. a persist racing the load); next tick persists
         }
         // Whole-book seconds, inverting whatever window the session presents (book/chapter/single) on the
         // calling (main) thread before any IO hop.
@@ -1052,7 +1062,7 @@ object PlaybackManager {
 
         // Never un-finishes the book, as iOS's playback saves don't: Mark as unfinished, the library's Jump to start
         // and a restart from 0 do
-        scope.launch(Dispatchers.IO) {
+        return scope.launch(Dispatchers.IO) {
             getRepository(context).savePlaybackProgress(item.uuid, currentPos, reachedEnd)
         }
     }
@@ -1947,9 +1957,8 @@ object PlaybackManager {
                                 contents.content.forEach { remoteSub ->
                                     if (known.none { it.uuid == remoteSub.uuid || it.relativePath == remoteSub.relativePath }) {
                                         // skipParentUpdate: recomputing the parent chain once per sub-item is
-                                        // O(items × siblings) DB round-trips during playback load AND transiently
-                                        // rewrites the playing bound book's own progress fields mid-load. One
-                                        // batch recompute below covers every inserted item (same shape as
+                                        // O(items × siblings) DB round-trips during playback load. One batch
+                                        // recompute below covers every inserted item (same shape as
                                         // FetchContentsProcessor).
                                         LibraryContentsSync.upsertItem(dao, null, remoteSub, generatedUuids, skipParentUpdate = true)
                                         upsertedPaths.add(remoteSub.relativePath)

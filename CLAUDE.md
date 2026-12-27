@@ -184,6 +184,12 @@ browserdrop/               # standalone library (no :core/:app deps), package co
 - Media3 `ExoPlayer` / `MediaSession` must be released on the appropriate lifecycle; the playback
   service must be started/stopped correctly to avoid leaks and stuck foreground notifications.
 - New repository / `logic` behavior should come with a unit test.
+- **A volume (BOUND) keeps its own position, progress and finished flag**, saved on its row, as on iOS; playing it
+  leaves its files as they were. A roll-up (`LibraryContentsSync.recomputeFolder`) takes only its length from them, and
+  the file count when it has no author. Rolled up like a folder, a new phone put it back to 0, and the next play sent
+  that to every device. So whatever makes a volume sets where it starts and sends it (`combineToVolume`,
+  `convertFoldersToVolumes`), and whatever marks progress acts on the volume's row (`getPlayableItems`);
+  `getDescendantBooks` is for files (offload).
 - **No library listing deletes before this device's first sync** (iOS `syncLibraryContents`, phone only).
   A listing removes the local items it lacks, and a device can hold items the server never got (imported
   while signed out or lapsed). So `FirstSyncCoordinator` runs on a root refresh, and right after a sign-in,

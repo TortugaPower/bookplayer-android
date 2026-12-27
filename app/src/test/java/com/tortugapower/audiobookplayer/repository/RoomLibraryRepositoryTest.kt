@@ -309,7 +309,7 @@ class RoomLibraryRepositoryTest {
         assertEquals(null, fakeDao.items["book-2"]?.speed)
     }
 
-    // getDescendantBooks drives the bulk mark-as-finished action: a BOOK short-circuits to itself,
+    // getDescendantBooks finds the books an offload removes the files of: a BOOK short-circuits to itself,
     // a container expands to its BOOK descendants at ANY depth (recursive), never folders/bounds.
     @Test
     fun testGetDescendantBooks_bookReturnsItself() = runBlocking {

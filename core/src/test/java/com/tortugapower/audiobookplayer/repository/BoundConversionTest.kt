@@ -44,6 +44,8 @@ class BoundConversionTest {
         path: String,
         type: ItemType,
         lastPlayDate: Long? = null,
+        currentTime: Double = 0.0,
+        isFinished: Boolean = false,
     ): LibraryItemEntity {
         val item = LibraryItemEntity(
             uuid = uuid,
@@ -52,6 +54,9 @@ class BoundConversionTest {
             type = type,
             orderRank = 0,
             lastPlayDate = lastPlayDate,
+            duration = if (type == ItemType.BOOK) 1_000.0 else 0.0,
+            currentTime = currentTime,
+            isFinished = isFinished,
         )
         db.libraryDao().insertItem(item)
         return item
@@ -106,6 +111,55 @@ class BoundConversionTest {
         val row = db.libraryDao().getItemById("v")!!
         assertEquals(ItemType.FOLDER, row.type)
         assertNull(row.lastPlayDate)
+    }
+
+    // The server never gets a folder's position, so a root listing puts the folder's own back to 0
+    @Test fun `a folder heard part-way becomes a volume at the same place`() = runBlocking {
+        val folder = seed("f", "Series", ItemType.FOLDER, currentTime = 0.0)
+        seed("b1", "Series/One.mp3", ItemType.BOOK, currentTime = 1_000.0, isFinished = true)
+        seed("b2", "Series/Two.mp3", ItemType.BOOK, currentTime = 500.0)
+
+        repository.convertFoldersToVolumes(context, listOf(folder))
+
+        val volume = db.libraryDao().getItemById("f")!!
+        assertEquals(1_500.0, volume.currentTime, 0.0)
+        assertEquals(0.75, volume.percentCompleted, 0.0)
+        assertEquals(false, volume.isFinished)
+    }
+
+    // Finishing a book keeps its position, so one heard elsewhere and marked here sits at 0
+    @Test fun `a book marked finished before its end counts whole`() = runBlocking {
+        val folder = seed("f", "Series", ItemType.FOLDER)
+        seed("b1", "Series/One.mp3", ItemType.BOOK, currentTime = 0.0, isFinished = true)
+        seed("b2", "Series/Two.mp3", ItemType.BOOK, currentTime = 500.0)
+
+        repository.convertFoldersToVolumes(context, listOf(folder))
+
+        assertEquals(1_500.0, db.libraryDao().getItemById("f")!!.currentTime, 0.0)
+    }
+
+    @Test fun `a folder with every book finished becomes a finished volume`() = runBlocking {
+        val folder = seed("f", "Series", ItemType.FOLDER)
+        seed("b1", "Series/One.mp3", ItemType.BOOK, currentTime = 1_000.0, isFinished = true)
+
+        repository.convertFoldersToVolumes(context, listOf(folder))
+
+        assertEquals(true, db.libraryDao().getItemById("f")!!.isFinished)
+    }
+
+    // Playing a volume leaves its files as they were, so only its row knows the place
+    @Test fun `a volume made a folder by mistake and back keeps its place`() = runBlocking {
+        val volume = seed("v", "Series", ItemType.BOUND, currentTime = 1_500.0)
+        seed("b1", "Series/One.mp3", ItemType.BOOK)
+        seed("b2", "Series/Two.mp3", ItemType.BOOK)
+
+        repository.convertVolumesToFolders(listOf(volume))
+        repository.convertFoldersToVolumes(context, listOf(volume))
+
+        val row = db.libraryDao().getItemById("v")!!
+        assertEquals(ItemType.BOUND, row.type)
+        assertEquals(1_500.0, row.currentTime, 0.0)
+        assertEquals(0.75, row.percentCompleted, 0.0)
     }
 
     // The stored rows convert, not the caller's items: those are the library list's own (changed in place, its cards

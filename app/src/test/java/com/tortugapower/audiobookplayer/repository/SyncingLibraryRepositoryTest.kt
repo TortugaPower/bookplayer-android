@@ -126,6 +126,7 @@ class SyncingLibraryRepositoryTest {
         }
         override suspend fun resolveStreamingUrls(items: List<LibraryItemEntity>): List<LibraryItemEntity> = items
         override suspend fun getDescendantBooks(item: LibraryItemEntity): List<LibraryItemEntity> = emptyList()
+        override suspend fun getPlayableItems(item: LibraryItemEntity): List<LibraryItemEntity> = emptyList()
 
         override suspend fun getExternalResource(itemUuid: String, provider: String): ExternalResourceEntity? {
             return existingResource
@@ -545,9 +546,9 @@ class SyncingLibraryRepositoryTest {
         assertEquals(setOf("uuid", "relativePath", "title", "details"), payloadKeys(syncTaskRepository.tasks.single()))
     }
 
-    /** A conversion sends the converted row's new type: the delegate converts the stored row, not the caller's item */
+    /** A conversion sends the converted row's type and count: the delegate converts the stored row, not the caller's item */
     @Test
-    fun convertVolumesToFolders_sendsTheConvertedRowsType() = runBlocking {
+    fun convertVolumesToFolders_sendsTheConvertedRowsTypeAndCount() = runBlocking {
         val volume = folder(uuid = "volume-1", path = "Volume", author = "2").copy(type = ItemType.BOUND)
         val delegate = FakeLibraryRepository().apply { items += volume.uuid to volume.copy() }
         val syncTaskRepository = FakeSyncTaskRepository()
@@ -559,7 +560,29 @@ class SyncingLibraryRepositoryTest {
             syncTaskRepository.tasks.single().payload, object : com.google.gson.reflect.TypeToken<Map<String, Any?>>() {}.type
         )
         assertEquals(ItemType.FOLDER.ordinal.toDouble(), (payload["type"] as Number).toDouble(), 0.0)
+        assertEquals("2 Files", payload["details"])
         assertEquals(ItemType.BOUND, volume.type)
+    }
+
+    /** The server never had the folder's position: without it, the next listing put the new volume back to its start */
+    @Test
+    fun convertFoldersToVolumes_sendsTheVolumesPositionAndCount() = runBlocking {
+        val folder = folder(uuid = "folder-1", path = "Folder", author = "2")
+            .copy(currentTime = 1_500.0, percentCompleted = 0.75)
+        val delegate = FakeLibraryRepository().apply { items += folder.uuid to folder }
+        val syncTaskRepository = FakeSyncTaskRepository()
+        val repository = SyncingLibraryRepository(delegate, syncTaskRepository, FakeAccountRepository(AccountTier.PRO))
+
+        repository.convertFoldersToVolumes(android.content.ContextWrapper(null), listOf(folder))
+
+        val payload = com.google.gson.Gson().fromJson<Map<String, Any?>>(
+            syncTaskRepository.tasks.single().payload, object : com.google.gson.reflect.TypeToken<Map<String, Any?>>() {}.type
+        )
+        assertEquals(ItemType.BOUND.ordinal.toDouble(), payload["type"])
+        assertEquals(1_500.0, payload["currentTime"])
+        assertEquals(75.0, payload["percentCompleted"])
+        assertEquals(false, payload["isFinished"])
+        assertEquals("2 Chapters", payload["details"])
     }
 
     /** A progress save sends the book's progress, and each folder above it its rolled-up progress and play date */
