@@ -107,6 +107,29 @@ class LibraryDaoTest {
         assertEquals(listOf("2", "1"), recent.map { it.uuid })
     }
 
+    // The home-screen widget's list. A volume plays as one book, so it's listed and its files never are.
+    @Test fun getRecentUnfinished_listsAVolumeAndNotItsFiles() = runBlocking {
+        dao.insertItem(item("volume", "Dune", "2", "Dune", ItemType.BOUND, lastPlay = 300))
+        dao.insertItem(item("file-1", "Part 1", null, "Dune/1.mp3", lastPlay = 400)) // played before it was in the volume
+        dao.insertItem(item("file-2", "Part 2", null, "Dune/2.mp3"))
+        dao.insertItem(item("folder", "Shelf", "2", "Shelf", ItemType.FOLDER, lastPlay = 500))
+        dao.insertItem(item("book", "Emma", null, "Shelf/Emma.m4b", lastPlay = 200))
+        dao.insertItem(item("nested", "Ivanhoe", "1", "Shelf/Ivanhoe", ItemType.BOUND, lastPlay = 100))
+        dao.insertItem(item("nested-file", "Ivanhoe 1", null, "Shelf/Ivanhoe/1.mp3", lastPlay = 600))
+        dao.insertItem(item("lookalike", "Dune 2", null, "Dune 2.mp3")) // its path only starts like the volume's
+
+        assertEquals(listOf("volume", "book", "nested", "lookalike"), dao.getRecentUnfinishedSync(10).map { it.uuid })
+        assertEquals(listOf("volume", "book"), dao.getRecentUnfinishedSync(2).map { it.uuid })
+    }
+
+    @Test fun getRecentUnfinished_leavesOutAFinishedVolumeAndItsFiles() = runBlocking {
+        dao.insertItem(item("volume", "Dune", "2", "Dune", ItemType.BOUND, lastPlay = 300).copy(isFinished = true))
+        dao.insertItem(item("file-1", "Part 1", null, "Dune/1.mp3", lastPlay = 400))
+        dao.insertItem(item("book", "Emma", null, "Emma.m4b"))
+
+        assertEquals(listOf("book"), dao.getRecentUnfinishedSync(10).map { it.uuid })
+    }
+
     // --- chapters written for a book that is gone (Sentry ANDROID-BOOKPLAYER-15) ---
 
     private fun chapter(bookUuid: String, index: Int) =
