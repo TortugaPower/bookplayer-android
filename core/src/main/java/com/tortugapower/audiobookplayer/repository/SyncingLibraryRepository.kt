@@ -274,9 +274,11 @@ class SyncingLibraryRepository(
         delegate.convertVolumesToFolders(items)
         if (isSubscribed()) {
             items.mapNotNull { delegate.getItemById(it.uuid) }.forEach { item ->
-                // Its new type, and the play date the delegate cleared, as an explicit 0 (iOS updateFolder).
+                // Its new type; the play date the delegate cleared, as an explicit 0 (iOS updateFolder); and its count,
+                // which the server has worded for a volume ("2 Chapters").
                 SyncTaskFactory.createUpdateTask(
-                    syncTaskRepository, item, ItemUpdateFields.type(item) + ItemUpdateFields.clearedLastPlayDate()
+                    syncTaskRepository, item,
+                    ItemUpdateFields.type(item) + ItemUpdateFields.clearedLastPlayDate() + ItemUpdateFields.folderDetails(item)
                 )
             }
         }

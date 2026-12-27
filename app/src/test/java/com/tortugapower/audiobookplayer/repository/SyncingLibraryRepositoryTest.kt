@@ -546,9 +546,9 @@ class SyncingLibraryRepositoryTest {
         assertEquals(setOf("uuid", "relativePath", "title", "details"), payloadKeys(syncTaskRepository.tasks.single()))
     }
 
-    /** A conversion sends the converted row's new type: the delegate converts the stored row, not the caller's item */
+    /** A conversion sends the converted row's type and count: the delegate converts the stored row, not the caller's item */
     @Test
-    fun convertVolumesToFolders_sendsTheConvertedRowsType() = runBlocking {
+    fun convertVolumesToFolders_sendsTheConvertedRowsTypeAndCount() = runBlocking {
         val volume = folder(uuid = "volume-1", path = "Volume", author = "2").copy(type = ItemType.BOUND)
         val delegate = FakeLibraryRepository().apply { items += volume.uuid to volume.copy() }
         val syncTaskRepository = FakeSyncTaskRepository()
@@ -560,6 +560,7 @@ class SyncingLibraryRepositoryTest {
             syncTaskRepository.tasks.single().payload, object : com.google.gson.reflect.TypeToken<Map<String, Any?>>() {}.type
         )
         assertEquals(ItemType.FOLDER.ordinal.toDouble(), (payload["type"] as Number).toDouble(), 0.0)
+        assertEquals("2 Files", payload["details"])
         assertEquals(ItemType.BOUND, volume.type)
     }
 
