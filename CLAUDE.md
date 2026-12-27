@@ -142,7 +142,8 @@ browserdrop/               # standalone library (no :core/:app deps), package co
 - **CI** (`.github/workflows/ci.yml`): `assembleDevDebug`, `testDevDebugUnitTest`, `lintDevDebug`, then an
   unsigned minified `assembleProdRelease` (app + wear) and the mapping audit, on JDK 17. It also runs the
   release scripts' unit tests (`node --test scripts/play-release.test.mjs scripts/play-rollout.test.mjs`, and
-  `python3 -I -B -m unittest discover -s` over `scripts/release-check` and `scripts/sentry-commits`).
+  `python3 -I -B -m unittest discover -s` over `scripts/release-check` and `scripts/sentry-commits`). The Android
+  builds Robolectric downloads while the tests run are cached there, and `release.yml` restores them.
 - **Release check** (`scripts/release-check/release_check.py`): the release skill runs it on the Mac before
   anything is committed or pushed; never CI. It builds HEAD's prodRelease phone and watch apps the way Play
   delivers them (R8, bundletool's universal APK; debug-signed; no Sentry mapping upload) and checks their 64-bit
