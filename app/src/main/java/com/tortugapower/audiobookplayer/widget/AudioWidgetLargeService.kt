@@ -31,7 +31,7 @@ class AudioWidgetLargeFactory(private val context: Context) : RemoteViewsService
         runBlocking {
             val db = AppDatabase.getDatabase(context)
             // Query 10 recently played unfinished books to fill the vertical list
-            itemsList = db.libraryDao().getRecentUnfinishedBooksSync(10)
+            itemsList = db.libraryDao().getRecentUnfinishedSync(10)
         }
     }
 
@@ -45,19 +45,9 @@ class AudioWidgetLargeFactory(private val context: Context) : RemoteViewsService
 
         val views = RemoteViews(context.packageName, R.layout.widget_large_list_item)
         views.setTextViewText(R.id.widget_item_title, item.title)
-        // Shared helper localizes a container's bare-count author ("N Chapters").
-        val authorText = com.tortugapower.audiobookplayer.logic.LibraryContentsSync
-            .displayDetails(context, item.type, item.author)
-            ?.takeIf { it.isNotBlank() }
-            ?: context.getString(R.string.library_unknown_author)
-        views.setTextViewText(R.id.widget_item_author, authorText)
+        views.setTextViewText(R.id.widget_item_author, widgetAuthor(context, item))
 
-        val artworkPath = item.artworkURL
-        val bitmap = if (!artworkPath.isNullOrEmpty()) {
-            runBlocking { loadArtworkBitmap(context, artworkPath, 150) }
-        } else {
-            null
-        }
+        val bitmap = runBlocking { loadArtworkBitmap(context, widgetArtwork(context, item), 150) }
         if (bitmap != null) {
             views.setImageViewBitmap(R.id.widget_item_artwork, bitmap)
             views.setViewVisibility(R.id.widget_item_artwork, View.VISIBLE)

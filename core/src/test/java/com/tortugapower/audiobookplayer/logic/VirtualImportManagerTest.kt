@@ -395,7 +395,7 @@ class VirtualImportManagerTest {
         override suspend fun getItemByIdWithResources(uuid: String): LibraryItemWithExternalResources? = TODO()
         override suspend fun getItemByPathWithResources(path: String): LibraryItemWithExternalResources? = TODO()
         override suspend fun getItemsInPathSyncWithResources(path: String): List<LibraryItemWithExternalResources> = TODO()
-        override suspend fun getRecentUnfinishedBooksSync(limit: Int): List<LibraryItemEntity> = TODO()
+        override suspend fun getRecentUnfinishedSync(limit: Int): List<LibraryItemEntity> = TODO()
         override suspend fun getRecentPlayedItemsSync(limit: Int): List<LibraryItemEntity> = TODO()
         override fun getRecentPlayedItems(limit: Int): kotlinx.coroutines.flow.Flow<List<LibraryItemEntity>> = TODO()
         override suspend fun searchAllBooksSync(query: String, limit: Int): List<LibraryItemEntity> = TODO()

@@ -128,17 +128,12 @@ internal object AudioWidgetLargeRenderer {
         // 1. Setup now playing details
         if (currentBook != null) {
             views.setTextViewText(R.id.widget_title, currentBook.title)
-            // Shared helper localizes a container's bare-count author ("N Chapters").
-            val authorText = com.tortugapower.audiobookplayer.logic.LibraryContentsSync
-                .displayDetails(context, currentBook.type, currentBook.author)
-                ?.takeIf { it.isNotBlank() }
-                ?: context.getString(R.string.library_unknown_author)
-            views.setTextViewText(R.id.widget_author, authorText)
+            views.setTextViewText(R.id.widget_author, widgetAuthor(context, currentBook))
             views.setTextColor(R.id.widget_title, colors.textColorPrimary)
             views.setTextColor(R.id.widget_author, colors.textColorSecondary)
 
             // Load artwork via Coil, falling back to the app icon.
-            val artwork = currentBook.artworkURL?.takeIf { it.isNotEmpty() }?.let { loadArtworkBitmap(context, it, 200) }
+            val artwork = loadArtworkBitmap(context, widgetArtwork(context, currentBook), 200)
             applyArtwork(context, views, R.id.widget_artwork, artwork, R.mipmap.ic_launcher, 200)
 
             views.setImageViewResource(
@@ -188,7 +183,7 @@ internal object AudioWidgetLargeRenderer {
 
         if (isSmallHeight) {
             val recentBooks = withContext(Dispatchers.IO) {
-                db.libraryDao().getRecentUnfinishedBooksSync(6)
+                db.libraryDao().getRecentUnfinishedSync(6)
             }
             val covers = decodeCovers(context, recentBooks, 96)
 
@@ -244,7 +239,7 @@ internal object AudioWidgetLargeRenderer {
             }
         } else if (!isTinyHeight) {
             val recentBooks = withContext(Dispatchers.IO) {
-                db.libraryDao().getRecentUnfinishedBooksSync(10)
+                db.libraryDao().getRecentUnfinishedSync(10)
             }
 
             // 4. Setup ListView adapter
@@ -257,7 +252,7 @@ internal object AudioWidgetLargeRenderer {
                     val book = recentBooks[i]
                     val itemViews = RemoteViews(context.packageName, R.layout.widget_large_list_item)
                     itemViews.setTextViewText(R.id.widget_item_title, book.title)
-                    itemViews.setTextViewText(R.id.widget_item_author, book.author ?: context.getString(R.string.library_unknown_author))
+                    itemViews.setTextViewText(R.id.widget_item_author, widgetAuthor(context, book))
                     itemViews.setTextColor(R.id.widget_item_title, colors.textColorPrimary)
                     itemViews.setTextColor(R.id.widget_item_author, colors.textColorSecondary)
                     itemViews.setTextColor(R.id.widget_item_placeholder_text, colors.textColorPrimary)
@@ -359,7 +354,7 @@ internal object AudioWidgetLargeRenderer {
     /**
      * Decode each book's primary cover CONCURRENTLY (the serial per-item decodes were the main
      * first-paint cost). One nullable bitmap per book, aligned by index; null when the book has no
-     * artwork path or decoding failed — the caller applies its own fallback.
+     * cover or decoding failed — the caller applies its own fallback.
      */
     private suspend fun decodeCovers(
         context: Context,
@@ -367,7 +362,7 @@ internal object AudioWidgetLargeRenderer {
         size: Int
     ): List<Bitmap?> = coroutineScope {
         books.map { book ->
-            async { book.artworkURL?.takeIf { it.isNotEmpty() }?.let { loadArtworkBitmap(context, it, size) } }
+            async { loadArtworkBitmap(context, widgetArtwork(context, book), size) }
         }.awaitAll()
     }
 

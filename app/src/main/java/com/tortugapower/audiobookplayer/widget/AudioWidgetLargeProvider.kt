@@ -7,6 +7,9 @@ import android.content.Intent
 import android.widget.RemoteViews
 import com.tortugapower.audiobookplayer.R
 import com.tortugapower.audiobookplayer.database.AppDatabase
+import com.tortugapower.audiobookplayer.database.entities.LibraryItemEntity
+import com.tortugapower.audiobookplayer.logic.CoverArtResolver
+import com.tortugapower.audiobookplayer.logic.LibraryContentsSync
 import com.tortugapower.audiobookplayer.logic.PlaybackManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -143,3 +146,15 @@ class AudioWidgetLargeProvider : AppWidgetProvider() {
  */
 internal fun widgetPlaceholderInitial(title: String): String =
     title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: ""
+
+/** The line under a title in every part of the widget: the author, or a volume's file count in words ("2 Chapters"). */
+internal fun widgetAuthor(context: Context, item: LibraryItemEntity): String =
+    LibraryContentsSync.displayDetails(context, item.type, item.author)?.takeIf { it.isNotBlank() }
+        ?: context.getString(R.string.library_unknown_author)
+
+/**
+ * The cover's path or URL. A volume mostly has none of its own: the library takes one from its files and saves it, so
+ * that file is used. Only looked up, never extracted here; a missing one gives the placeholder.
+ */
+internal fun widgetArtwork(context: Context, item: LibraryItemEntity): String =
+    item.artworkURL?.takeIf { it.isNotEmpty() } ?: CoverArtResolver.cacheFile(context, item.uuid).path

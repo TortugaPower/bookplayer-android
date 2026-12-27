@@ -359,12 +359,22 @@ interface LibraryDao {
     @Query("SELECT * FROM library_items WHERE relativePath LIKE :path || '/%' AND relativePath NOT LIKE :path || '/%/%' ORDER BY orderRank ASC")
     suspend fun getItemsInPathSyncWithResources(path: String): List<com.tortugapower.audiobookplayer.database.entities.LibraryItemWithExternalResources>
 
-    @Query("SELECT * FROM library_items WHERE type = 'BOOK' AND isFinished = 0 ORDER BY lastPlayDate IS NULL ASC, lastPlayDate DESC, title ASC LIMIT :limit")
-    suspend fun getRecentUnfinishedBooksSync(limit: Int): List<LibraryItemEntity>
+    /**
+     * The home-screen widget's list: unfinished books and volumes, the last played first, then the never played ones.
+     * A volume plays as one book, so its files are left out. The rtrim() is an item's folder, "Shelf/Dune/" for
+     * "Shelf/Dune/1.mp3" (it drops the characters after the last slash), as SQLite has no function for that.
+     */
+    @Query(
+        """SELECT * FROM library_items WHERE type IN ('BOOK', 'BOUND') AND isFinished = 0
+        AND rtrim(relativePath, replace(relativePath, '/', '')) NOT IN
+            (SELECT relativePath || '/' FROM library_items WHERE type = 'BOUND' AND relativePath IS NOT NULL)
+        ORDER BY lastPlayDate IS NULL ASC, lastPlayDate DESC, title ASC LIMIT :limit"""
+    )
+    suspend fun getRecentUnfinishedSync(limit: Int): List<LibraryItemEntity>
 
     // Recently played PLAYABLE items — BOOK and BOUND (a multi-file audiobook you're actively listening
     // to must appear in Android Auto's Recent tab). Only actually-played items (lastPlayDate set), newest
-    // first. Distinct from getRecentUnfinishedBooksSync (BOOK-only, used by the home-screen widget).
+    // first. Distinct from getRecentUnfinishedSync (unfinished only, used by the home-screen widget).
     @Query("SELECT * FROM library_items WHERE type IN ('BOOK', 'BOUND') AND lastPlayDate IS NOT NULL ORDER BY lastPlayDate DESC LIMIT :limit")
     suspend fun getRecentPlayedItemsSync(limit: Int): List<LibraryItemEntity>
 
