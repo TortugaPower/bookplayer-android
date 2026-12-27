@@ -247,4 +247,5 @@ private class FakeLibraryRepository(private val lookupDelayMs: Long = 0, private
     override suspend fun deleteExternalResource(itemUuid: String, provider: String) = error("unused")
     override suspend fun resolveStreamingUrls(items: List<LibraryItemEntity>): List<LibraryItemEntity> = error("unused")
     override suspend fun getDescendantBooks(item: LibraryItemEntity): List<LibraryItemEntity> = error("unused")
+    override suspend fun getPlayableItems(item: LibraryItemEntity): List<LibraryItemEntity> = error("unused")
 }

@@ -264,6 +264,18 @@ class RoomLibraryRepository(
         }
     }
 
+    override suspend fun getPlayableItems(item: LibraryItemEntity): List<LibraryItemEntity> {
+        if (item.type != ItemType.FOLDER) return listOf(item)
+        return withContext(Dispatchers.IO) {
+            val path = item.relativePath ?: return@withContext emptyList()
+            val inside = libraryDao.getDescendantsOfPath(path)
+            val volumes = inside.filter { it.type == ItemType.BOUND }.map { "${it.relativePath}/" }
+            inside.filter { playable ->
+                playable.type != ItemType.FOLDER && volumes.none { playable.relativePath.orEmpty().startsWith(it) }
+            }
+        }
+    }
+
     override suspend fun deleteItemWithFile(context: Context, item: LibraryItemEntity) {
         deleteItemsWithFiles(context, listOf(item))
     }
@@ -415,12 +427,18 @@ class RoomLibraryRepository(
             val currentMaxRank = if (currentPath.isEmpty()) libraryDao.getMaxRootOrderRank() 
                                  else libraryDao.getMaxPathOrderRank(currentPath)
 
+            // It starts where its files were left, played in order: from here on its position is its own
+            val duration = items.sumOf { it.duration }
+            val position = items.sumOf { it.currentTime }
             val volumeItem = LibraryItemEntity(
                 uuid = volumeUuid,
                 title = volumeName,
                 relativePath = volumePath,
                 type = ItemType.BOUND,
-                duration = items.sumOf { it.duration },
+                duration = duration,
+                currentTime = position,
+                percentCompleted = FinishedPolicy.progressAt(position, duration),
+                isFinished = items.all { it.isFinished },
                 // Bare count — the canonical local format (see LibraryContentsSync.recomputeFolder).
                 author = items.size.toString(),
                 orderRank = (currentMaxRank ?: -1) + 1
@@ -498,6 +516,13 @@ class RoomLibraryRepository(
                     item.type = ItemType.BOUND
                     // Bare count (canonical local format); FOLDER vs BOUND wording is render-time.
                     item.author = children.size.toString()
+                    // It starts where its books were left, as in combineToVolume: a root listing puts a folder's own
+                    // position back to the server's, which never gets it. Further than its books, the position is
+                    // from when it was a volume before.
+                    item.duration = children.sumOf { it.duration }
+                    item.currentTime = maxOf(item.currentTime, children.sumOf { it.currentTime })
+                    item.percentCompleted = FinishedPolicy.progressAt(item.currentTime, item.duration)
+                    item.isFinished = item.isFinished || children.all { it.isFinished }
                     libraryDao.updateItem(item)
                     updateParentFolders(item.relativePath)
                 }

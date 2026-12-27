@@ -158,9 +158,18 @@ object LibraryContentsSync {
      * resources), and the server push formats a display string at the boundary
      * ([serverFolderDetails]) — the server stores client-written display text (iOS writes its
      * locale's "N files" there), never the bare count.
+     *
+     * A volume plays as one book, so its position, progress and finished flag are its own, saved on its row, and
+     * playing it leaves its files as they were (as on iOS): only its length comes from them. Rolled up from its files,
+     * a volume went back to 0 when a newly signed-in phone listed them, and the next play sent that to the server. Its
+     * author can be one someone typed, so the count only fills in a missing one.
      */
     fun recomputeFolder(folder: LibraryItemEntity, children: FolderChildrenSummary) {
         folder.duration = children.duration
+        if (folder.type == ItemType.BOUND) {
+            if (folder.author.isNullOrBlank()) folder.author = children.count.toString()
+            return
+        }
         folder.currentTime = children.currentTime
         folder.author = children.count.toString()
         // iOS calculateFolderProgress: each child counts once, a finished one as all of it (a finished book keeps

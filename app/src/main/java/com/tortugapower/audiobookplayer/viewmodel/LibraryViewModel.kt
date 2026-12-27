@@ -620,7 +620,8 @@ class LibraryViewModel(
     fun setFinishedStatus(items: List<LibraryItemEntity>, isFinished: Boolean) {
         viewModelScope.launch {
             items.forEach { item ->
-                val books = repository.getDescendantBooks(item)
+                // A volume is marked on its own row, where its position is saved, as the player's Mark as finished does
+                val books = repository.getPlayableItems(item)
                 books.forEach { book ->
                     // The loaded book is where the player is, which the stored row can trail by a save's interval
                     val loaded = com.tortugapower.audiobookplayer.logic.PlaybackManager.currentItem.value

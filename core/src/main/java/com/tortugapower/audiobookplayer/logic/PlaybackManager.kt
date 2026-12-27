@@ -1947,9 +1947,8 @@ object PlaybackManager {
                                 contents.content.forEach { remoteSub ->
                                     if (known.none { it.uuid == remoteSub.uuid || it.relativePath == remoteSub.relativePath }) {
                                         // skipParentUpdate: recomputing the parent chain once per sub-item is
-                                        // O(items × siblings) DB round-trips during playback load AND transiently
-                                        // rewrites the playing bound book's own progress fields mid-load. One
-                                        // batch recompute below covers every inserted item (same shape as
+                                        // O(items × siblings) DB round-trips during playback load. One batch
+                                        // recompute below covers every inserted item (same shape as
                                         // FetchContentsProcessor).
                                         LibraryContentsSync.upsertItem(dao, null, remoteSub, generatedUuids, skipParentUpdate = true)
                                         upsertedPaths.add(remoteSub.relativePath)

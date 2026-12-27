@@ -95,6 +95,8 @@ class LibraryViewModelTest {
         }
         override suspend fun getDescendantBooks(item: LibraryItemEntity): List<LibraryItemEntity> =
             if (item.type == ItemType.BOOK) listOf(item) else descendantBooks
+        override suspend fun getPlayableItems(item: LibraryItemEntity): List<LibraryItemEntity> =
+            if (item.type == ItemType.FOLDER) descendantBooks else listOf(item)
         // Mark as finished's writes, (uuid, time, finished, progress)
         val finishedWrites = mutableListOf<List<Any>>()
         override suspend fun updateItemFinished(item: LibraryItemEntity) {
@@ -561,7 +563,7 @@ class LibraryViewModelTest {
 
     // Mark-as-finished (iOS parity, LibraryService.markAsFinished): finishing keeps each book's
     // listening position — isFinished alone drives the 100% display — and fans out over every
-    // descendant book of a container.
+    // book and volume inside a folder.
     @Test
     fun setFinishedStatus_finish_keepsPositionForEveryDescendant() = runTest(dispatcher) {
         val libraryRepo = FakeLibraryRepository()
@@ -582,6 +584,28 @@ class LibraryViewModelTest {
             libraryRepo.finishedWrites,
         )
         assertTrue(libraryRepo.progressUpdates.isEmpty())
+    }
+
+    // A volume is marked on its own row, where its position is saved: marking its files instead lost the position.
+    @Test
+    fun setFinishedStatus_aVolume_isMarkedItself_andKeepsItsPosition() = runTest(dispatcher) {
+        val libraryRepo = FakeLibraryRepository()
+        val model = modelWith(libraryRepo = libraryRepo)
+        val volume = LibraryItemEntity(
+            uuid = "v1", title = "V", relativePath = "V", type = ItemType.BOUND, orderRank = 0, duration = 36_000.0, currentTime = 18_000.0
+        )
+        libraryRepo.descendantBooks = listOf(
+            LibraryItemEntity(uuid = "b1", title = "b1", relativePath = "V/1.mp3", type = ItemType.BOOK, orderRank = 0, duration = 18_000.0),
+        )
+
+        model.setFinishedStatus(listOf(volume), isFinished = true)
+        model.setFinishedStatus(listOf(volume), isFinished = false)
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(listOf("v1", 18_000.0, true, 0.5), listOf("v1", 18_000.0, false, 0.5)),
+            libraryRepo.finishedWrites,
+        )
     }
 
     // Un-finishing rewinds to 0 ONLY when the book actually sits at the end; a mid-book position survives.

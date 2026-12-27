@@ -287,7 +287,12 @@ class SyncingLibraryRepository(
         delegate.convertFoldersToVolumes(context, items)
         if (isSubscribed()) {
             items.mapNotNull { delegate.getItemById(it.uuid) }.forEach { item ->
-                SyncTaskFactory.createUpdateTask(syncTaskRepository, item, ItemUpdateFields.type(item))
+                // Its new type; where it starts, as the server never gets a folder's position; and its count, which
+                // the server has worded for a folder ("2 Files").
+                SyncTaskFactory.createUpdateTask(
+                    syncTaskRepository, item,
+                    ItemUpdateFields.type(item) + ItemUpdateFields.finished(item) + ItemUpdateFields.folderDetails(item)
+                )
                 // The delegate cleared each book's lastPlayDate — push those too (iOS parity:
                 // updateFolder(.bound) sends a lastPlayDate: 0 metadata update per child).
                 item.relativePath?.let { path ->
