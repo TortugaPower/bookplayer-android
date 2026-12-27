@@ -60,7 +60,8 @@ class ImportManagerStreamTest {
         ImportManager.startStreamImport(context, listOf(item), "audiobookshelf", "https://abs.example.com", 0)
         awaitUntil { ImportManager.importedFiles.isNotEmpty() }
         ImportManager.acceptImport(context, null)
-        awaitUntil { runBlocking { dao.getItemByPath("Foxtrot") } != null && !ImportManager.isImporting }
+        // The import's end, not the volume's row: a test that ends first leaves the import's lock held for the next ones
+        awaitUntil { ImportManager.importCompletion != null && !ImportManager.isImporting }
 
         val volume = runBlocking { dao.getItemByPathWithResources("Foxtrot") }!!
         assertEquals(ItemType.BOUND, volume.item.type)
