@@ -288,6 +288,9 @@
     <string name="media_servers_add_button_description">Aggiungi</string>
     <string name="media_servers_no_servers_added">Nessun server aggiunto</string>
     <string name="media_servers_info_button_description">Info</string>
+    <string name="media_servers_remove_title">Rimuovere %1$s?</string>
+    <string name="media_servers_remove_message_everywhere">Verrà rimosso da tutti i tuoi dispositivi. I libri in streaming da questo server non saranno riproducibili finché non lo aggiungi di nuovo.</string>
+    <string name="media_servers_remove_message">I libri in streaming da questo server non saranno riproducibili finché non lo aggiungi di nuovo.</string>
     <string name="media_servers_delete_button_description">Elimina</string>
     <string name="media_servers_anonymous_username">Anonimo</string>
 
@@ -331,6 +334,7 @@
     <string name="media_servers_add_server_header_value_placeholder">Valore header</string>
     <string name="media_servers_add_server_add_header_button">Aggiungi header</string>
     <string name="media_servers_add_server_headers_description">Gli header aggiunti qui vengono allegati a ogni richiesta inviata a questo server.</string>
+    <string name="media_servers_header_values_missing">Questi valori degli header non sono stati sincronizzati con il tuo account. Inseriscili per raggiungere questo server.</string>
     <string name="media_servers_add_server_username_placeholder">Nome utente</string>
     <string name="media_servers_add_server_password_placeholder">Password</string>
     <string name="media_servers_error_server_not_found">Server non trovato</string>

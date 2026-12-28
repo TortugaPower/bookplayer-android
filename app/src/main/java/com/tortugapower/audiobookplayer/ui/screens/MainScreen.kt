@@ -40,10 +40,12 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.tortugapower.audiobookplayer.BookPlayerApplication
 import com.tortugapower.audiobookplayer.R
 import com.tortugapower.audiobookplayer.database.AppDatabase
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.repeatOnLifecycle
+import com.tortugapower.audiobookplayer.logic.ExternalServiceUtils
 import com.tortugapower.audiobookplayer.logic.PlaybackManager
 import com.tortugapower.audiobookplayer.logic.StorageMonitor
 import com.tortugapower.audiobookplayer.logic.SyncStatusManager
@@ -93,6 +95,7 @@ import com.tortugapower.audiobookplayer.ui.screens.synctasks.QueuedTasksScreen
 import com.tortugapower.audiobookplayer.ui.screens.themes.ThemesScreen
 import com.tortugapower.audiobookplayer.ui.screens.tipjar.TipJarScreen
 import com.tortugapower.audiobookplayer.viewmodel.*
+import kotlinx.coroutines.flow.first
 
 /**
  * A download dropped for good (DownloadFileProcessor) interrupts wherever the user is, as iOS's alert does: a
@@ -178,11 +181,19 @@ private fun MissingServerAlert(servers: ExternalServerRepository) {
     val missingServer by PlaybackManager.missingExternalServer.collectAsStateWithLifecycle()
     val missing = missingServer ?: return
     var signingIn by rememberSaveable(missing.bookUuid) { mutableStateOf(false) }
+    // With what the account's other devices know of the server, or else with the address the book carries
+    val lookedUp by produceState<ConnectionFlowMode?>(null, missing) {
+        val offered = BookPlayerApplication.instance.syncedMediaServers.offered.first()
+        value = ExternalServiceUtils.serverForHost(offered, missing.type, missing.hostId)?.let(ConnectionFlowMode::Reauth)
+            ?: missing.address?.let { ConnectionFlowMode.known(missing.type, it) }
+            ?: ConnectionFlowMode.AddServer
+    }
+    val signIn = lookedUp ?: return
 
     if (signingIn) {
         ConnectionFlowSheet(
             type = missing.type,
-            mode = missing.address?.let { ConnectionFlowMode.known(missing.type, it) } ?: ConnectionFlowMode.AddServer,
+            mode = signIn,
             externalServerRepository = servers,
             onDismiss = { PlaybackManager.clearMissingExternalServer() },
             onSignedIn = {
@@ -201,7 +212,8 @@ private fun MissingServerAlert(servers: ExternalServerRepository) {
         title = { Text(stringResource(id = R.string.external_server_missing_title)) },
         text = {
             Text(
-                missing.address?.let { stringResource(id = R.string.external_server_missing_message_address, provider, it) }
+                (signIn as? ConnectionFlowMode.Reauth)?.server?.url
+                    ?.let { stringResource(id = R.string.external_server_missing_message_address, provider, it) }
                     ?: stringResource(id = R.string.external_server_missing_message, provider)
             )
         },

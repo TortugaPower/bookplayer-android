@@ -115,21 +115,29 @@ object ExternalServiceUtils {
      * ciphertext token, which media servers reject with 401.
      */
     suspend fun serverForResource(servers: ExternalServerRepository, resource: ExternalResourceEntity): ExternalServerEntity? {
-        val hostId = resource.hostId ?: return null
         val type = serviceTypeFor(resource.providerName) ?: return null
-        val candidates = servers.allServers.first().filter { it.type == type }
-        candidates.find { it.stableId?.equals(hostId, ignoreCase = true) == true }?.let { return it }
-        return candidates.find { canonicalServerKey(it.url) == hostId }
+        return serverForHost(servers.allServers.first(), type, resource.hostId)
+    }
+
+    /** [serverForResource]'s rule, for the server among [servers] that books with this [hostId] are on */
+    fun serverForHost(servers: List<ExternalServerEntity>, type: ExternalServiceType, hostId: String?): ExternalServerEntity? {
+        if (hostId == null) return null
+        val candidates = servers.filter { it.type == type }
+        return candidates.find { it.stableId?.equals(hostId, ignoreCase = true) == true }
+            ?: candidates.find { canonicalServerKey(it.url) == hostId }
             ?: candidates.find { hostId in it.oldAddresses.orEmpty() }
     }
 
-    /**
-     * What the connect-your-server dialog needs: the provider type for its copy, and the address
-     * the book was imported from when its hostId is one (ABS always; Jellyfin when the server never
-     * reported an id) so the user knows which server to add. Null for an id-shaped hostId, which
-     * means nothing to the user. [bookUuid] plays once the server is connected.
-     */
-    data class MissingServer(val type: ExternalServiceType, val address: String?, val bookUuid: String)
+    /** What the connect-your-server dialog needs. [bookUuid] plays once the server is connected. */
+    data class MissingServer(val type: ExternalServiceType, val hostId: String?, val bookUuid: String) {
+        /**
+         * The address the book was imported from when its hostId is one (ABS always; Jellyfin when the server never
+         * reported an id), so the user knows which server to add. Null for an id, which means nothing to them.
+         */
+        val address: String? = hostId?.takeIf {
+            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+        }
+    }
 
     /**
      * The server to prompt "connect your server" for, or null when connecting one wouldn't help: the book has
@@ -153,13 +161,10 @@ object ExternalServiceUtils {
         if (hasRemoteUrl && (connectionLost || resource.syncStatus != ExternalResourceEntity.STATUS_STREAM)) return null
         if (serverForResource(servers, resource) != null) return null
         val type = serviceTypeFor(resource.providerName) ?: return null
-        val address = resource.hostId?.takeIf {
-            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
-        }
+        val missing = MissingServer(type, resource.hostId, resource.libraryItemUuid)
         // An ABS book knows its server by address only. 1.1.3 to 1.2.x stored "server-settings" for every server
         // (MIGRATION_10_11 leaves those books as they are): no sign-in would match it.
-        if (type == ExternalServiceType.AUDIOBOOKSHELF && address == null) return null
-        return MissingServer(type, address, resource.libraryItemUuid)
+        return missing.takeUnless { type == ExternalServiceType.AUDIOBOOKSHELF && it.address == null }
     }
 
     /**

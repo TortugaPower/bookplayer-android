@@ -52,6 +52,8 @@ fun CustomHeadersEditor(
     onRemove: (id: Long) -> Unit,
     /** Rows that won't be sent (see `ConnectionFlowViewModel.droppedHeaderIds`); their key is struck through. */
     dropped: Set<Long> = emptySet(),
+    /** Some came from another device, without their values */
+    missesValues: Boolean = false,
 ) {
     // The strikethrough waits until the row loses focus, so the user doesn't see "crossed-out" text
     // mid-typing. Focus is tracked per field (key and value separately): moving between the two fields
@@ -144,7 +146,9 @@ fun CustomHeadersEditor(
         }
 
         Text(
-            text = stringResource(R.string.media_servers_add_server_headers_description),
+            text = stringResource(
+                if (missesValues) R.string.media_servers_header_values_missing else R.string.media_servers_add_server_headers_description
+            ),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
         )

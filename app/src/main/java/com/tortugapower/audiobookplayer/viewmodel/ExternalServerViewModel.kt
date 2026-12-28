@@ -3,8 +3,9 @@ package com.tortugapower.audiobookplayer.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.tortugapower.audiobookplayer.BookPlayerApplication
 import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
-import com.tortugapower.audiobookplayer.logic.MediaServerSessions
+import com.tortugapower.audiobookplayer.logic.preferences.SyncedMediaServers
 import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -12,15 +13,30 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /**
- * The saved media servers for the Media Servers list. Adding and re-authenticating servers lives in
- * [ConnectionFlowViewModel] (persistence through `ExternalServerSaver`); this only lists and deletes.
+ * The media servers for the Media Servers list: the ones signed in to here, and the account's others. Adding and
+ * re-authenticating servers lives in [ConnectionFlowViewModel] (persistence through `ExternalServerSaver`); this only
+ * lists, renames and removes.
  */
-class ExternalServerViewModel(private val repository: ExternalServerRepository) : ViewModel() {
+class ExternalServerViewModel(
+    private val repository: ExternalServerRepository,
+    private val syncedServers: SyncedMediaServers,
+) : ViewModel() {
     val servers: StateFlow<List<ExternalServerEntity>> = repository.allServers.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
     )
+
+    /** The account's servers this device isn't signed in to: another one was, and only the password is missing */
+    val offered: StateFlow<List<ExternalServerEntity>> =
+        syncedServers.offered.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val syncs: StateFlow<Boolean> =
+        syncedServers.removesEverywhere.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    /** Whether removing [server] takes it off the account's other devices too: not while it's saved here at another address */
+    fun removesEverywhere(server: ExternalServerEntity): Boolean =
+        syncs.value && servers.value.none { it.id != server.id && SyncedMediaServers.isSame(it, server) }
 
     /**
      * The one editable field of a saved connection: its display name. Everything else (address, account,
@@ -29,16 +45,13 @@ class ExternalServerViewModel(private val repository: ExternalServerRepository) 
     fun renameServer(server: ExternalServerEntity, name: String) {
         val trimmed = name.trim()
         if (trimmed.isEmpty() || trimmed == server.name) return
-        viewModelScope.launch { repository.updateServer(server.id) { it.copy(name = trimmed) } }
+        viewModelScope.launch {
+            repository.updateServer(server.id) { it.copy(name = trimmed) }?.let { syncedServers.put(it) }
+        }
     }
 
-    fun deleteServer(server: ExternalServerEntity) {
-        viewModelScope.launch {
-            // Read again: the row on screen can be older than the session's last renewal
-            val saved = repository.getServerById(server.id) ?: return@launch
-            repository.deleteServer(saved)
-            MediaServerSessions.shared().end(saved)
-        }
+    fun removeServer(server: ExternalServerEntity) {
+        viewModelScope.launch { syncedServers.remove(server) }
     }
 }
 
@@ -46,7 +59,7 @@ class ExternalServerViewModelFactory(private val repository: ExternalServerRepos
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(ExternalServerViewModel::class.java)) {
             @Suppress("UNCHECKED_CAST")
-            return ExternalServerViewModel(repository) as T
+            return ExternalServerViewModel(repository, BookPlayerApplication.instance.syncedMediaServers) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")
     }

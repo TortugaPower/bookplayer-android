@@ -72,6 +72,7 @@ class ConnectionFlowViewModelTest {
     private lateinit var repository: ExternalServerRepository
     private lateinit var service: FakeService
     private val revoked = mutableListOf<ExternalServerEntity>()
+    private val shared = mutableListOf<ExternalServerEntity>()
 
     private object PlainCipher : TokenCipher {
         override fun encrypt(plaintext: String) = plaintext
@@ -167,6 +168,7 @@ class ConnectionFlowViewModelTest {
         type = type,
         initialMode = mode,
         repository = repository,
+        onSaved = { shared += it },
         service = service,
         ssoAvailableOnDevice = { ssoAvailable },
         revokeStaleToken = { revoked += it },
@@ -425,6 +427,42 @@ class ConnectionFlowViewModelTest {
         assertEquals("Home", saved.name) // the probed server's
         assertEquals(listOf("gianni", "a1", "r1"), listOf(saved.username, saved.token, saved.refreshToken))
         assertTrue("nothing to sign out of", revoked.isEmpty())
+    }
+
+    /** One of the account's servers (`SyncedMediaServers.offered`): its headers' values never leave a device */
+    @Test fun `a server from another device asks for its header values first, and keeps its name`() = runTest(dispatcher) {
+        val offered = ExternalServerEntity(
+            name = "Cabin", type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://abs.example.com", username = "gianni",
+            customHeaders = mapOf("X-Api-Key" to ""), oldAddresses = listOf("http://192.168.1.10:13378"),
+        )
+        val vm = viewModel(mode = ConnectionFlowMode.Reauth(offered))
+
+        vm.present(ConnectionFlowMode.Reauth(offered))
+        advanceUntilIdle()
+        assertNull("its proxy would refuse the check", vm.uiState.value.pending)
+        assertTrue(vm.uiState.value.missesHeaderValues)
+        assertEquals("not crossed out where its value is asked for", emptySet<Long>(), vm.uiState.value.droppedHeaderIds)
+        // One the user adds is theirs: nothing to do with the account
+        vm.onHeaderAdded()
+        val own = vm.uiState.value.headers.last().id
+        vm.onHeaderChanged(own, "X-Other", "")
+        assertEquals(setOf(own), vm.uiState.value.droppedHeaderIds)
+        vm.onHeaderRemoved(own)
+
+        vm.onHeaderChanged(vm.uiState.value.headers.single().id, "X-Api-Key", "k3y")
+        assertFalse(vm.uiState.value.missesHeaderValues)
+        vm.connect()
+        advanceUntilIdle()
+        service.connectResult = ConnectionResult.Success(token = "a1", name = "Server's own name", userId = "u1", refreshToken = "r1")
+        vm.onPasswordChanged("pw")
+        vm.signIn()
+        advanceUntilIdle()
+
+        val saved = repository.allServers.first().single()
+        assertEquals(listOf("Cabin", "gianni", "a1"), listOf(saved.name, saved.username, saved.token))
+        assertEquals(mapOf("X-Api-Key" to "k3y"), saved.customHeaders)
+        assertEquals("books added at its old address find it here too", listOf("http://192.168.1.10:13378"), saved.oldAddresses)
+        assertEquals("the account's other devices hear of it", listOf(saved), shared)
     }
 
     @Test fun `a new server isn't connected to by itself`() = runTest(dispatcher) {

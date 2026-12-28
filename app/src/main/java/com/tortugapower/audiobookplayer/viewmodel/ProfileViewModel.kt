@@ -147,6 +147,7 @@ class ProfileViewModel(
         cleanUp("clear the sort preferences") { BookPlayerApplication.instance.librarySortManager.clearLocalPreferences() }
         // The layout and display toggles too (iOS wipes every synced family): back to the list, toggles off
         cleanUp("clear the display preferences") { BookPlayerApplication.instance.libraryDisplayPreferences.clearLocal() }
+        cleanUp("clear the account's media servers") { BookPlayerApplication.instance.syncedMediaServers.clearLocal() }
         SubscriptionManager.logout()
         SyncStatusManager.updateLastSyncTimestamp(0) // Reset to effectively "Never"
         // AFTER the account row is gone: stop + unload the loaded book if it's now gate-blocked

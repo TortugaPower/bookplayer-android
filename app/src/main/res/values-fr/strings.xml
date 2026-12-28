@@ -288,6 +288,9 @@
     <string name="media_servers_add_button_description">Ajouter</string>
     <string name="media_servers_no_servers_added">Aucun serveur ajouté</string>
     <string name="media_servers_info_button_description">Info</string>
+    <string name="media_servers_remove_title">Retirer %1$s ?</string>
+    <string name="media_servers_remove_message_everywhere">Il sera retiré de tous vos appareils. Les livres diffusés depuis ce serveur ne pourront plus être lus tant que vous ne l\'aurez pas ajouté à nouveau.</string>
+    <string name="media_servers_remove_message">Les livres diffusés depuis ce serveur ne pourront plus être lus tant que vous ne l\'aurez pas ajouté à nouveau.</string>
     <string name="media_servers_delete_button_description">Supprimer</string>
     <string name="media_servers_anonymous_username">Anonyme</string>
 
@@ -331,6 +334,7 @@
     <string name="media_servers_add_server_header_value_placeholder">Valeur de l\'en-tête</string>
     <string name="media_servers_add_server_add_header_button">Ajouter un en-tête</string>
     <string name="media_servers_add_server_headers_description">Les en-têtes ajoutés ici sont attachés à chaque requête envoyée à ce serveur.</string>
+    <string name="media_servers_header_values_missing">Ces valeurs d\'en-tête n\'ont pas été synchronisées avec votre compte. Saisissez-les pour accéder à ce serveur.</string>
     <string name="media_servers_add_server_username_placeholder">Nom d\'utilisateur</string>
     <string name="media_servers_add_server_password_placeholder">Mot de passe</string>
     <string name="media_servers_error_server_not_found">Serveur introuvable</string>

@@ -33,6 +33,10 @@ class PreferenceWireShapeTest {
             body("library_display:title_source", mapOf("value" to false)),
             buildPreferencePushBody("library_display:title_source", "false"),
         )
+        assertEquals(
+            body("media_server:1f", mapOf("removed" to true)),
+            buildPreferencePushBody("media_server:1f", """{"removed":true}"""),
+        )
     }
 
     @Test fun `a key no family owns has no push body`() {

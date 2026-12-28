@@ -143,8 +143,15 @@ fun MediaServersFlow(
 
                     var showReauthSheet by remember { mutableStateOf(false) }
                     var showDetails by remember { mutableStateOf(false) }
+                    var removing by remember { mutableStateOf(false) }
                     val servers by externalServerViewModel.servers.collectAsState()
                     val liveServer = servers.find { it.id == serverId }
+                    // Signing out is deletion (iOS), here or on another device: the connection this library
+                    // describes no longer exists, so the library leaves with it.
+                    var wasSaved by remember { mutableStateOf(false) }
+                    LaunchedEffect(liveServer != null) {
+                        if (liveServer != null) wasSaved = true else if (wasSaved) navController.popBackStack()
+                    }
 
                     ExternalLibraryScreen(
                         viewModel = extLibViewModel,
@@ -165,13 +172,20 @@ fun MediaServersFlow(
                             server = liveServer,
                             onDismiss = { showDetails = false },
                             onRename = { name -> externalServerViewModel.renameServer(liveServer, name) },
-                            onLogout = {
-                                // Signing out is deletion (iOS): the connection this library describes
-                                // no longer exists, so the library leaves with it.
-                                externalServerViewModel.deleteServer(liveServer)
+                            onLogout = { removing = true }
+                        )
+                    }
+
+                    if (removing && liveServer != null) {
+                        RemoveServerDialog(
+                            server = liveServer,
+                            everywhere = externalServerViewModel.removesEverywhere(liveServer),
+                            onRemove = {
+                                externalServerViewModel.removeServer(liveServer)
+                                removing = false
                                 showDetails = false
-                                navController.popBackStack()
-                            }
+                            },
+                            onDismiss = { removing = false }
                         )
                     }
 

@@ -1562,9 +1562,8 @@ fun LibraryScreen(
                             val isCurrentlyPlaying = PlaybackManager.currentItem.value?.uuid == item.uuid
                             if (isCurrentlyPlaying) {
                                 PlaybackManager.setShowPlayer(true)
-                                if (PlaybackManager.player?.isPlaying == false) {
-                                    PlaybackManager.player?.play()
-                                }
+                                // Not the player's own play: one that failed is loaded again, its server signed in to since
+                                PlaybackManager.play()
                             } else {
                                 PlaybackManager.playItem(context, item)
                             }

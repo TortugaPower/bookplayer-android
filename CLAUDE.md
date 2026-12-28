@@ -311,7 +311,8 @@ browserdrop/               # standalone library (no :core/:app deps), package co
   start, after a cancel and after a sign-out. A cloud link is
   signed again on every attempt (`BookUrlRefresh`): a retry can come long after the queued one expired.
 - **Synced preferences follow iOS's `PreferencesSyncService`**: the library's sort rules, layout and display toggles
-  (`PreferenceFamily`), as key → JSON object on `/v1/user/preferences`.
+  (`PreferenceFamily`), as key → JSON object on `/v1/user/preferences`. The account's media servers too (below,
+  *The account's devices share*…).
   - Every local change is recorded with its time (`PreferenceChanges`, iOS's `userPreferences.dirty`), whatever the
     tier. An upload the server took clears the change it carried, not a later one.
   - A conflict goes to the newer change: a pull replaces a local change only when the entry's `updated_at` is later,
@@ -319,6 +320,8 @@ browserdrop/               # standalone library (no :core/:app deps), package co
     FREE, or wiped by a lapse).
   - Sign-out freezes each rule-sorted level's visible order into its ranks (iOS `freezeAutomaticSortsBeforeWipe`),
     then clears the values and the changes.
+  - A deleted entry reaches no other device: a pull applies what's there, and a missing one could as well be not sent
+    yet. A family whose entries can go away sends that as a value (`{"removed": true}`).
   - The engine waits for the account's token (`NetworkClient.awaitTokenLoaded`) before its first request: the
     target sets it from Room after launch, and a request without it gets 400 "the user is invalid".
 - **Covers ride the sync lane** (iOS): `upload_artwork` queues behind its item's registration, so the server
@@ -379,11 +382,30 @@ browserdrop/               # standalone library (no :core/:app deps), package co
       browsing's Sign In does the same.
     - A server that's away is asked again until the loaded audio runs out (50 s to a few minutes); a refusal is final
       (`StreamRetryPolicy`). The player never reloads a book by itself: Play on a book that failed does, as on iOS.
-  - **A streamed book whose server isn't on this phone** (connections don't sync, books do) asks for it
+  - **The account's devices share where their servers are, never their sign-ins** (`SyncedMediaServers`): one synced
+    preference per server and username, `media_server:<hash>` → `{"type", "name", "url", "username", "stableId",
+    "oldAddresses", "headers"}`, on the preferences store on purpose, since our server never talks to a media server.
+    iOS has to make the same key: the SHA-256 (hex) of `<type>|<stableHostId, lowercase>|<username, trimmed, lowercase>`.
+    - Never a password, a token or a custom header's value, which is often a proxy's password: only its name goes, and
+      the sign-in asks for the value on each device. An address with a password inside isn't shared at all.
+    - Media Servers lists the ones not signed in to here with Sign In, which opens the re-auth flow with an unsaved
+      server (id 0).
+    - **Removing a server removes it from every device**, sign-in included (Log out is the same): its entry becomes
+      `{"removed": true}`, and after each pull a device signs out of the servers whose entry says so (`afterPull`: a pull
+      stores its entries one by one, so nothing acts on them before it's done). A removal also marks the key of each
+      address the server had, for a device that hasn't synced yet. Without a subscription, or with the same server saved
+      here at another address too, only that row goes.
+    - Nothing else pulled changes a row of `external_servers`: a pulled address would get its token, and one device's
+      home address would cut off another away from home. A server that moved keeps its old address in the entry, so a
+      device still signed in there isn't offered it twice, and a removal reaches it.
+    - Only a sign-in or a rename writes an entry. The servers saved before this existed go up once per install, after a
+      pull too, so an older device that updates doesn't bring back a removed one, and the servers an account leaves on
+      the phone don't go to the next one's.
+  - **A streamed book whose server isn't on this phone** asks for it
     (`ExternalServiceUtils.missingServerPrompt`), only when connecting one would play it. A signed cloud URL is no
-    reason not to ask: every PRO book has one, and a `stream` book no file behind it. Connect opens the sign-in at the
-    address the book carries as its hostId (every ABS book, and Jellyfin books added where the server hadn't reported
-    its id), then plays the book. A sign-in that ends at another address than it started from keeps the first one
+    reason not to ask: every PRO book has one, and a `stream` book no file behind it. Connect opens the sign-in with
+    what the account knows of that server, or else at the address the book carries as its hostId (every ABS book, and
+    Jellyfin books added where the server hadn't reported its id), then plays the book. A sign-in that ends at another address than it started from keeps the first one
     (`ExternalServerEntity.oldAddresses`), so the books added there find the server; new books get its current identity.
   - **Virtual (stream) import never guesses a file extension.** List responses carry no audio-file
     metadata, so `ExternalLibraryViewModel.prepareStreamImport` hydrates the selection through

@@ -61,9 +61,18 @@ sealed class PreferenceFamily(val prefix: String) {
         }
     }
 
+    /** The account's media servers, one key each ([SyncedMediaServers]): [SyncedMediaServer]'s fields, stored here as JSON. */
+    data object MediaServer : PreferenceFamily("media_server:") {
+        override fun encode(value: String): Map<String, Any?> = SyncedMediaServer.toMap(value)
+        override fun decode(value: Map<String, Any?>?): String? = SyncedMediaServer.fromMap(value)
+    }
+
     companion object {
-        /** Every family this app syncs (the phone's; the watch keeps [Sort] alone). */
-        val ALL: List<PreferenceFamily> = listOf(Sort, Layout, Display)
+        /**
+         * Every family this app syncs (the phone's; the watch keeps [Sort] alone). Lazy: a family touched first starts
+         * this class before its own object is there, and the list would keep a null in its place.
+         */
+        val ALL: List<PreferenceFamily> by lazy { listOf(Sort, Layout, Display, MediaServer) }
 
         /** The family of [key] among [families], or null when none owns it. */
         fun of(key: String, families: List<PreferenceFamily> = ALL): PreferenceFamily? =

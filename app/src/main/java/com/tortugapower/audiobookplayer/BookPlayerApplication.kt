@@ -30,6 +30,7 @@ import com.tortugapower.audiobookplayer.logic.SyncKeepAliveService
 import com.tortugapower.audiobookplayer.logic.SyncTaskFactory
 import com.tortugapower.audiobookplayer.logic.TaskAccessPolicy
 import com.tortugapower.audiobookplayer.logic.TaskConcurrencyServiceHost
+import com.tortugapower.audiobookplayer.logic.preferences.SyncedMediaServers
 import com.tortugapower.audiobookplayer.network.NetworkClient
 import com.tortugapower.audiobookplayer.logic.SubscriptionManager
 import com.tortugapower.audiobookplayer.logic.SyncSessionHooks
@@ -80,6 +81,10 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
 
     /** The Library tab's synced layout and display toggles. Set in [onCreate]. */
     lateinit var libraryDisplayPreferences: LibraryDisplayPreferences
+        private set
+
+    /** The media servers the account's devices share. Set in [onCreate]. */
+    lateinit var syncedMediaServers: SyncedMediaServers
         private set
 
     /** The process's one sync engine. Set in [onCreate]. */
@@ -198,6 +203,9 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
             accountRepository
         )
         libraryDisplayPreferences = LibraryDisplayPreferences(DataStorePreferencesStore(this), syncTaskRepository, accountRepository)
+        syncedMediaServers = SyncedMediaServers(
+            DataStorePreferencesStore(this), MediaServerSessions.shared().servers, syncTaskRepository, accountRepository
+        )
         // Next/previous and end-of-book auto-advance follow the visible (effective) order.
         // Property-wired: the manager depends on the repository, so this can't be a constructor arg.
         baseLibraryRepository.effectiveSortResolver = librarySortManager::effectiveSort
@@ -250,7 +258,7 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
         syncRuntime = SyncRuntime(
             this, appScope,
             buildEngine = { onFailure ->
-                PhoneSyncEngine.build(this, syncTaskRepository, accountRepository, firstSync, syncPauseReporter, onFailure)
+                PhoneSyncEngine.build(this, syncTaskRepository, accountRepository, firstSync, syncPauseReporter, syncedMediaServers, onFailure)
             },
             onFailed = { io.sentry.Sentry.captureException(it) },
         )

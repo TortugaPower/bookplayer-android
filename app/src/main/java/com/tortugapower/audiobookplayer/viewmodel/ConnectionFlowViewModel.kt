@@ -3,6 +3,7 @@ package com.tortugapower.audiobookplayer.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.tortugapower.audiobookplayer.BookPlayerApplication
 import com.tortugapower.audiobookplayer.R
 import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
@@ -36,7 +37,10 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/** How the connection flow was opened. Re-auth arrives prefilled from the saved row and replaces it on success. */
+/**
+ * How the connection flow was opened. Re-auth arrives prefilled from the saved row and replaces it on success. An unsaved
+ * one (id 0) is signed in to the same way, and saved as new: [known], or one of the account's (`SyncedMediaServers.offered`).
+ */
 sealed class ConnectionFlowMode {
     data object AddServer : ConnectionFlowMode()
     data class Reauth(val server: ExternalServerEntity) : ConnectionFlowMode()
@@ -59,8 +63,13 @@ sealed class ConnectionFlowEvent {
     data class SignedIn(val server: ExternalServerEntity) : ConnectionFlowEvent()
 }
 
-/** One editable custom-header row. Keyed by [id] so Compose can track rows as they're added and removed. */
-data class HeaderEntry(val id: Long, val key: String = "", val value: String = "")
+/**
+ * One editable custom-header row. Keyed by [id] so Compose can track rows as they're added and removed. [needsValue]:
+ * one of the account's servers has it, and only its name syncs.
+ */
+data class HeaderEntry(val id: Long, val key: String = "", val value: String = "", val needsValue: Boolean = false) {
+    val missesValue: Boolean get() = needsValue && value.isBlank()
+}
 
 /**
  * Render state of an in-flight Quick Connect flow — what its sheet shows. Null when none is running.
@@ -110,6 +119,7 @@ data class ConnectionFlowUiState(
     val supportsPassword: Boolean get() = route?.supportsPassword ?: true
     /** Header rows that won't be sent — the editor strikes their key through as a hint. */
     val droppedHeaderIds: Set<Long> get() = ConnectionFlowViewModel.droppedHeaderIds(headers)
+    val missesHeaderValues: Boolean get() = headers.any { it.missesValue }
 }
 
 /**
@@ -122,6 +132,8 @@ class ConnectionFlowViewModel(
     val type: ExternalServiceType,
     initialMode: ConnectionFlowMode,
     private val repository: ExternalServerRepository,
+    /** A server was signed in to: the account's other devices hear of it (`SyncedMediaServers.put`) */
+    private val onSaved: suspend (ExternalServerEntity) -> Unit,
     private val service: ExternalService = ExternalServiceFactory.getService(type),
     /**
      * Whether this device has a browser that supports Auth Tab (Chrome 137+), the SSO browser leg. A hard
@@ -246,7 +258,8 @@ class ConnectionFlowViewModel(
      *
      * Signing in again starts at the sign-in step (iOS `SignInStep.reconnecting`): the saved address is checked by
      * itself as the flow opens, and only one that fails leaves the user on the address screen, to edit it. Once: a
-     * flow that already got an answer (the sheet shown again after a rotation) stays where it is.
+     * flow that already got an answer (the sheet shown again after a rotation) stays where it is. Nor with a header
+     * that has no value yet (another device's): the proxy it's for would refuse the check.
      */
     fun present(mode: ConnectionFlowMode) {
         if (mode != this.mode) {
@@ -254,7 +267,7 @@ class ConnectionFlowViewModel(
             reset()
         }
         val state = _uiState.value
-        if (state.isReauth && state.pending == null && state.error == null && !state.isLoading) connect()
+        if (state.isReauth && !state.missesHeaderValues && state.pending == null && state.error == null && !state.isLoading) connect()
     }
 
     /** Password sign-in against the probed server; persists and ends the flow on success. */
@@ -472,7 +485,8 @@ class ConnectionFlowViewModel(
             repository,
             ExternalServerSaver.SignIn(
                 type = type,
-                name = result.name ?: fallbackName,
+                // One of the account's keeps the name it has there
+                name = startedFrom?.takeIf { it.id == 0L }?.name?.ifBlank { null } ?: result.name ?: fallbackName,
                 url = url,
                 username = username,
                 token = result.token,
@@ -481,10 +495,11 @@ class ConnectionFlowViewModel(
                 userId = result.userId,
                 replacingId = startedFrom?.id,
                 refreshToken = result.refreshToken,
-                startedFrom = startedFrom?.url,
+                startedFrom = startedFrom?.let { it.oldAddresses.orEmpty() + it.url }.orEmpty(),
             )
         )
         saved.staleTokenToRevoke?.let(revokeStaleToken)
+        onSaved(saved.server)
         _uiState.update { it.copy(pending = null, route = null, password = "") }
         _events.send(ConnectionFlowEvent.SignedIn(saved.server))
     }
@@ -501,6 +516,7 @@ class ConnectionFlowViewModel(
             val dropped = mutableSetOf<Long>()
             val lastWinner = mutableMapOf<String, Long>()
             for (entry in headers) {
+                if (entry.missesValue) continue // asked for, not refused
                 val key = entry.key.trim()
                 val value = entry.value.trim()
                 if (key.isEmpty() || value.isEmpty() || ExternalServiceUtils.sanitizeCustomHeaders(mapOf(key to value)).isNullOrEmpty()) {
@@ -519,7 +535,7 @@ class ConnectionFlowViewModel(
             // Prefilled headers sort case-insensitively by key, as the iOS form does.
             val headers = server?.customHeaders.orEmpty().entries
                 .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.key })
-                .mapIndexed { index, (key, value) -> HeaderEntry(id = index + 1L, key = key, value = value) }
+                .mapIndexed { index, (key, value) -> HeaderEntry(id = index + 1L, key = key, value = value, needsValue = value.isBlank()) }
             return ConnectionFlowUiState(
                 type = type,
                 isReauth = server != null,
@@ -547,7 +563,11 @@ class ConnectionFlowViewModelFactory(
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(ConnectionFlowViewModel::class.java)) {
             @Suppress("UNCHECKED_CAST")
-            return ConnectionFlowViewModel(type, mode, repository, ssoAvailableOnDevice = ssoAvailableOnDevice) as T
+            return ConnectionFlowViewModel(
+                type, mode, repository,
+                onSaved = BookPlayerApplication.instance.syncedMediaServers::put,
+                ssoAvailableOnDevice = ssoAvailableOnDevice,
+            ) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")
     }
