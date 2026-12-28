@@ -1636,6 +1636,8 @@ object PlaybackManager {
      *  - CHAPTER playlist: `(chapterIndex, chapter-relative)` via the chapter layer.
      *  - whole-book window / single-book passthrough: `(fileIndex, per-file)` via the file layer (which
      *    is identity at file 0 for the 1-window/single-file cases).
+     * The session shows this controller its current entry alone, at index 0 (MediaPlaybackService.playerCommandsFor):
+     * the index is a file's only while the controller still shows the file playlist a load just sent.
      */
     private fun controllerToWholeBookMs(p: Player): Long {
         pendingWholeBookSeek.positionFor(_currentPlayable.value)?.let { return it }

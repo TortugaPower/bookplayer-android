@@ -435,6 +435,14 @@ abstract class MediaPlaybackService : MediaLibraryService() {
          * deliberately stays: in chapter context the session shows one playlist entry per chapter, and
          * Android Auto's queue picks a chapter through it — iOS likewise disables only the scrubber
          * (`changePlaybackPositionCommand`), never chapter selection.
+         *
+         * The app's own controller gets the current entry only, not the playlist (COMMAND_GET_TIMELINE): all it reads
+         * is on that entry, and media3 can leave it on a playlist that isn't the session's. After a load it shows the
+         * files it sent until the session's update arrives, and a command sent once the session has run the load but
+         * before that update (a second load, a volume change) makes media3 take those files for the session's playlist.
+         * A chapter's index was then read against them: past their count the app crashed ("Invalid PlayerInfo update",
+         * docs/crash-repro.md), within it the position was another file's. Without the command, every update carries
+         * the entry it's about.
          */
         fun playerCommandsFor(session: MediaSession, controller: MediaSession.ControllerInfo): Player.Commands {
             val builder = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
@@ -444,7 +452,9 @@ abstract class MediaPlaybackService : MediaLibraryService() {
                 .remove(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
                 .remove(Player.COMMAND_SEEK_BACK)
                 .remove(Player.COMMAND_SEEK_FORWARD)
-            if (!remoteSeekEnabled && !isInAppController(session, controller)) {
+            if (isInAppController(session, controller)) {
+                builder.remove(Player.COMMAND_GET_TIMELINE)
+            } else if (!remoteSeekEnabled) {
                 builder.remove(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
             }
             return builder.build()

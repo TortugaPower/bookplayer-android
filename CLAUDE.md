@@ -184,6 +184,10 @@ browserdrop/               # standalone library (no :core/:app deps), package co
   `contentDescription = null` deliberately.
 - Media3 `ExoPlayer` / `MediaSession` must be released on the appropriate lifecycle; the playback
   service must be started/stopped correctly to avoid leaks and stuck foreground notifications.
+- **The app's own `MediaController` sees the current entry, never the playlist**: `playerCommandsFor` withholds
+  `COMMAND_GET_TIMELINE` from it, since media3 can leave it on a playlist that isn't the session's
+  (ANDROID-BOOKPLAYER-Q, `docs/crash-repro.md`). `PlaybackManager.player` answers one item at index 0: read chapters and
+  files from `currentPlayable`, and seek by whole-book position. Other controllers (Android Auto) keep the playlist.
 - New repository / `logic` behavior should come with a unit test.
 - **A volume (BOUND) keeps its own position, progress and finished flag**, saved on its row, as on iOS; playing it
   leaves its files as they were. A roll-up (`LibraryContentsSync.recomputeFolder`) takes only its length from them, and
