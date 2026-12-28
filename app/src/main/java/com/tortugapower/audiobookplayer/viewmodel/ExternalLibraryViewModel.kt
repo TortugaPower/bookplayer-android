@@ -5,7 +5,6 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.database.entities.LibraryItemEntity
-import com.tortugapower.audiobookplayer.logic.ExternalServiceUtils
 import com.tortugapower.audiobookplayer.logic.VirtualImportManager
 import com.tortugapower.audiobookplayer.model.ExternalLibraryItem
 import com.tortugapower.audiobookplayer.network.ExternalLibraryInfo
@@ -20,7 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 class ExternalLibraryViewModel(
-    private val serverId: Long,
+    val serverId: Long,
     private val serverRepository: ExternalServerRepository,
     private val libraryRepository: ExternalLibraryRepository
 ) : ViewModel() {
@@ -55,10 +54,6 @@ class ExternalLibraryViewModel(
     private val _noLibraries = MutableStateFlow(false)
     val noLibraries: StateFlow<Boolean> = _noLibraries.asStateFlow()
 
-    /** Auth headers for loading picker artwork (Jellyfin view images); null until server loads. */
-    private val _serverHeaders = MutableStateFlow<Map<String, String>?>(null)
-    val serverHeaders: StateFlow<Map<String, String>?> = _serverHeaders.asStateFlow()
-
     /**
      * Non-null (the server's display name) when a saved token was rejected with 401/403 — the UI
      * shows the "sign in again" alert. Cleared by [retryAfterReauth]. Distinct from [error]:
@@ -92,11 +87,6 @@ class ExternalLibraryViewModel(
                 _error.value = UiText.StringResource(R.string.media_servers_error_server_not_found)
                 return
             }
-            _serverHeaders.value = ExternalServiceUtils.playbackHeaders(currentServer.type, ExternalServiceUtils.tokenFor(currentServer), currentServer.customHeaders)
-            // Keep the playback header map current for this host (covers re-auth token changes).
-            _serverHeaders.value?.let {
-                com.tortugapower.audiobookplayer.logic.PlaybackManager.registerHeadersForUri(android.net.Uri.parse(currentServer.url), it)
-            }
             libraries = libraryRepository.getLibraries(currentServer)
         } catch (e: SessionExpiredException) {
             _sessionExpiredServerName.value = server?.name.orEmpty()
@@ -129,9 +119,7 @@ class ExternalLibraryViewModel(
         viewModelScope.launch {
             val currentServer = server ?: return@launch
             if (currentServer.selectedLibraryId != libraryId) {
-                val updated = currentServer.copy(selectedLibraryId = libraryId)
-                serverRepository.updateServer(updated)
-                server = updated
+                server = serverRepository.updateServer(serverId) { it.copy(selectedLibraryId = libraryId) } ?: return@launch
             }
             _resolvedLibraryId.value = libraryId
             _items.value = emptyList()

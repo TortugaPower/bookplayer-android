@@ -14,7 +14,7 @@ interface AudiobookshelfApi {
     @GET("status")
     suspend fun status(): Response<AudiobookshelfStatusResponse>
 
-    // `x-return-tokens` puts the refresh token in the body (ABS 2.26+); without it, it goes into an HTTP-only cookie
+    // The refresh token in the body instead of a cookie, as ABS (2.26.0+) serves mobile apps
     @Headers("x-return-tokens: true")
     @POST("login")
     suspend fun login(@Body request: AudiobookshelfLoginRequest): Response<AudiobookshelfLoginResponse>
@@ -25,17 +25,14 @@ interface AudiobookshelfApi {
     @POST("api/authorize")
     suspend fun authorize(@Header("Authorization") auth: String): Response<AudiobookshelfLoginResponse>
 
-    // Ends the session: the refresh token's (ABS 2.26+, its `x-refresh-token` header pinned to the server's origin by
-    // the client), or on older servers the one behind the bearer token.
-    @POST("logout")
-    suspend fun logout(@Header("Authorization") auth: String): Response<Unit>
-
-    // A new access token and a NEW refresh token (they rotate on every use), in the login answer's shape. 401: the
-    // session is over (expired, revoked, the user gone).
-    // The refresh token goes in `x-refresh-token`, pinned to the server's origin by the client: OkHttp keeps every
-    // header but `Authorization` across a redirect to another host.
+    // Trades a session's refresh token (AudiobookshelfService.getApi sends it) for a new pair, which spends it.
+    // 401: the session is over.
     @POST("auth/refresh")
     suspend fun refresh(): Response<AudiobookshelfLoginResponse>
+
+    // Ends the session of the refresh token (2.26.0+), which is what ABS finds it by.
+    @POST("logout")
+    suspend fun logout(@Header("Authorization") auth: String): Response<Unit>
 
     @GET("api/libraries")
     suspend fun getLibraries(@Header("Authorization") auth: String): Response<AudiobookshelfLibrariesResponse>
@@ -112,21 +109,24 @@ data class AudiobookshelfLoginRequest(
 
 data class AudiobookshelfLoginResponse(
     @SerializedName("user") val user: AudiobookshelfUser,
-    @SerializedName("serverSettings") val serverSettings: AudiobookshelfServerSettings? = null
+    @SerializedName("serverSettings") val serverSettings: AudiobookshelfServerSettings?
 )
 
 data class AudiobookshelfUser(
     // The account's id on this server — the identity connections de-duplicate on.
     @SerializedName("id") val id: String? = null,
-    // The legacy API token: the only one before ABS 2.26.0, alongside the new pair until 3.0.0, gone since
+    // The legacy token, which never expires. ABS 3.0.0 removed it.
     @SerializedName("token") val token: String? = null,
-    // A JWT that expires (an hour by default), and the refresh token that gets the next one (ABS 2.26+)
+    @SerializedName("username") val username: String? = null,
+    // The session's pair, from 2.26.0
     @SerializedName("accessToken") val accessToken: String? = null,
-    @SerializedName("refreshToken") val refreshToken: String? = null,
-    @SerializedName("username") val username: String? = null
+    @SerializedName("refreshToken") val refreshToken: String? = null
 ) {
-    /** The token requests authenticate with: the access token, else the legacy one; null when there's neither */
-    fun signInToken(): String? = accessToken?.takeIf { it.isNotBlank() } ?: token?.takeIf { it.isNotBlank() }
+    /**
+     * What requests go out with. 2.26.0 to 2.x answer both kinds, and the session's is the one used: it goes on when
+     * the server moves to 3.0.0, which refuses the legacy one.
+     */
+    val currentToken: String? get() = accessToken?.takeIf { it.isNotEmpty() } ?: token?.takeIf { it.isNotEmpty() }
 }
 
 // Deliberately no `id`: ABS reports the constant "server-settings" there on every instance (it's

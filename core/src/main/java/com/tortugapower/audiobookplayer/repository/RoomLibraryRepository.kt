@@ -13,6 +13,7 @@ import com.tortugapower.audiobookplayer.logic.FinishedPolicy
 import com.tortugapower.audiobookplayer.logic.SyncTaskFactory
 import com.tortugapower.audiobookplayer.core.R
 import com.tortugapower.audiobookplayer.logic.ExternalServiceUtils
+import com.tortugapower.audiobookplayer.logic.MediaServerSessions
 import com.tortugapower.audiobookplayer.logic.MediaServerStreams
 import com.tortugapower.audiobookplayer.logic.sort.EffectiveSort
 import kotlinx.coroutines.Dispatchers
@@ -659,16 +660,11 @@ class RoomLibraryRepository(
     override suspend fun externalStreamUrlFor(item: LibraryItemEntity): String? =
         externalStreamUrlsFor(listOf(item))[item.uuid]
 
-    override suspend fun externalStreamUrlsFor(items: List<LibraryItemEntity>, onSessionExpired: (() -> Unit)?): Map<String, String> {
+    override suspend fun externalStreamUrlsFor(items: List<LibraryItemEntity>, onSessionExpired: ((serverId: Long) -> Unit)?): Map<String, String> {
         if (items.isEmpty()) return emptyMap()
         return try {
-            // Through the repository, not the DAO: stored credentials are encrypted at rest, and the token
-            // authenticates the lookup and the stream.
-            val servers = ExternalServerRepository(
-                com.tortugapower.audiobookplayer.database.AppDatabase.getDatabase(context).externalServerDao()
-            )
-            val lookup = MediaServerStreams.lookUp(items, libraryDao, servers)
-            if (lookup.sessionExpired) onSessionExpired?.invoke()
+            val lookup = MediaServerStreams.lookUp(items, libraryDao, MediaServerSessions.shared(context))
+            lookup.expiredServerId?.let { onSessionExpired?.invoke(it) }
             lookup.urls
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e

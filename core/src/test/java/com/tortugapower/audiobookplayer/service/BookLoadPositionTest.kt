@@ -98,7 +98,7 @@ class BookLoadPositionTest {
         assertEquals("local", PlaybackManager.currentItem.value?.uuid)
 
         // One picked in the car, until the session has put it in the player
-        runBlocking { PlaybackManager.resolveSessionMediaItems(app.context, "last.wav") }
+        runBlocking { PlaybackManager.resolveSessionMediaItems(app.context, "last.m4b") }
         PlaybackManager.pause()
         idle(300)
         assertEquals("the car's pick keeps its place", 700.0, saved("last"), 0.0)

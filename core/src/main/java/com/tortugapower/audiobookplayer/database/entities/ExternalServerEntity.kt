@@ -14,6 +14,9 @@ data class ExternalServerEntity(
     val type: ExternalServiceType,
     val url: String,
     val username: String? = null,
+    // What requests go out with: Jellyfin's token, an AudiobookShelf session's access token (JWT, an hour by
+    // default), or the legacy one of an AudiobookShelf older than 2.26.0. Read it through MediaServerSessions,
+    // which renews one about to expire.
     val token: String? = null,
     val customHeaders: Map<String, String>? = null,
     // Which of the server's libraries the user browses; null = not chosen yet (service default).
@@ -28,5 +31,9 @@ data class ExternalServerEntity(
     // identity a re-auth matches on so the same account replaces its row while a second account on
     // the same server stays separate (iOS keys its store on url + userID). Null for rows saved
     // before the column existed; those fall back to matching on username. Not a credential.
-    val userId: String? = null
+    val userId: String? = null,
+    // An AudiobookShelf session's refresh token: it buys the next pair, once (MediaServerSessions). Null for a
+    // token that has no session (Jellyfin, AudiobookShelf before 2.26.0), and once the server ended it.
+    // A credential: encrypted like the token.
+    val refreshToken: String? = null
 )

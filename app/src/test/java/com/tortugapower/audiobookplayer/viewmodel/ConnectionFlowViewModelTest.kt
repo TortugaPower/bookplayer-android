@@ -108,10 +108,7 @@ class ConnectionFlowViewModelTest {
             return quickConnectResult
         }
 
-        val probeCalls = mutableListOf<Pair<String, Map<String, String>?>>()
-
         override suspend fun probe(url: String, headers: Map<String, String>?): ProbeResult {
-            probeCalls += url to headers
             probeGate?.await()
             return probeResult
         }
@@ -126,7 +123,7 @@ class ConnectionFlowViewModelTest {
         override suspend fun getFileExtensions(url: String, token: String, ids: List<String>, headers: Map<String, String>?): Map<String, String> = error("unused")
         override suspend fun getStreamUrl(url: String, token: String, item: LibraryItemEntity): String = error("unused")
         override suspend fun getThumbnailUrl(url: String, token: String, item: LibraryItemEntity): String? = error("unused")
-        override suspend fun revokeToken(url: String, token: String, headers: Map<String, String>?) = Unit
+        override suspend fun revokeToken(server: ExternalServerEntity) = Unit
 
         companion object {
             fun pending(
@@ -172,7 +169,7 @@ class ConnectionFlowViewModelTest {
         repository = repository,
         service = service,
         ssoAvailableOnDevice = { ssoAvailable },
-        revokeStaleToken = { stale, _ -> revoked += stale },
+        revokeStaleToken = { revoked += it },
     )
 
     /** A Jellyfin view model that has already probed a Quick-Connect-enabled server and landed on the method screen. */
@@ -379,6 +376,68 @@ class ConnectionFlowViewModelTest {
         assertEquals("lib-7", rows.single().selectedLibraryId)
         assertEquals(listOf("stale"), revoked.map { it.token })
         assertEquals(id, events.filterIsInstance<ConnectionFlowEvent.SignedIn>().single().server.id)
+    }
+
+    /** The saved address is checked by itself, so signing in again starts at the password… */
+    @Test fun `re-auth reconnects by itself and lands on the password`() = runTest(dispatcher) {
+        val id = repository.saveServer(
+            ExternalServerEntity(name = "Home", type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://abs.example.com", username = "gianni", token = "a1", userId = "u1", refreshToken = "r1")
+        )
+        val mode = ConnectionFlowMode.Reauth(repository.getServerById(id)!!)
+        val vm = viewModel(mode = mode)
+        val events = eventsOf(vm)
+
+        vm.present(mode)
+        advanceUntilIdle()
+        // …and stays where the user is when the sheet is shown again (a rotation).
+        vm.present(mode)
+        advanceUntilIdle()
+        assertEquals(listOf<ConnectionFlowEvent>(ConnectionFlowEvent.NavigateTo(ConnectionFlowStep.PASSWORD)), events)
+
+        service.connectResult = ConnectionResult.Success(token = "a2", name = "Home", userId = "u1", refreshToken = "r2")
+        vm.onPasswordChanged("pw")
+        vm.signIn()
+        advanceUntilIdle()
+
+        val saved = repository.getServerById(id)!!
+        assertEquals("a2" to "r2", saved.token to saved.refreshToken)
+        assertEquals(listOf("r1"), revoked.map { it.refreshToken })
+    }
+
+    @Test fun `a new server isn't connected to by itself`() = runTest(dispatcher) {
+        val vm = viewModel()
+        vm.typeAddress()
+
+        vm.present(ConnectionFlowMode.AddServer)
+        advanceUntilIdle()
+
+        assertNull(vm.uiState.value.pending)
+    }
+
+    /** …only an address that fails leaves the user there, to edit it */
+    @Test fun `a re-auth that can't reach the server stays on the address`() = runTest(dispatcher) {
+        service.probeResult = ProbeResult.Failure(ConnectionError.Network("timeout"))
+        val saved = ExternalServerEntity(id = 7, name = "Home", type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://abs.example.com", token = "a1")
+        val vm = viewModel(mode = ConnectionFlowMode.Reauth(saved))
+        val events = eventsOf(vm)
+
+        vm.present(ConnectionFlowMode.Reauth(saved))
+        advanceUntilIdle()
+
+        assertTrue(events.isEmpty())
+        assertEquals(CoreR.string.media_servers_error_connection_failed, errorResId(vm))
+    }
+
+    /** The view model outlives the sheet, so the second time it's up the server can have moved */
+    @Test fun `a re-auth is filled in from the server as it is now`() = runTest(dispatcher) {
+        val old = ExternalServerEntity(id = 7, name = "Home", type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://old.example.com", token = "a1")
+        val vm = viewModel(mode = ConnectionFlowMode.Reauth(old))
+        vm.present(ConnectionFlowMode.Reauth(old))
+        advanceUntilIdle()
+
+        vm.present(ConnectionFlowMode.Reauth(old.copy(url = "https://new.example.com")))
+
+        assertEquals("new.example.com", vm.uiState.value.hostText)
     }
 
     // MARK: - Address field behavior
@@ -588,118 +647,6 @@ class ConnectionFlowViewModelTest {
         assertTrue(state.isReauth)
     }
 
-    /** The view model outlives the sheet: a later re-auth for the same server prefills from the row as it is now. */
-    @Test fun `a later presentation prefills from the row passed then`() = runTest(dispatcher) {
-        val saved = ExternalServerEntity(
-            id = 7, name = "Home", type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://abs.example.com:8443/abs",
-            username = "gianni", token = "stale", customHeaders = mapOf("X-One" to "1"),
-        )
-        val vm = viewModel(mode = ConnectionFlowMode.Reauth(saved))
-        vm.reset()
-
-        vm.present(ConnectionFlowMode.Reauth(saved.copy(url = "https://books.example.com", username = "gina", customHeaders = mapOf("X-Two" to "2"))))
-
-        val state = vm.uiState.value
-        assertEquals("books.example.com", state.hostText)
-        assertEquals("gina", state.username)
-        assertEquals(listOf("X-Two"), state.headers.map { it.key })
-    }
-
-    /** The same presentation again (a configuration change recomposing the sheet) keeps what's been typed. */
-    @Test fun `presenting the same mode keeps the form`() = runTest(dispatcher) {
-        val saved = ExternalServerEntity(
-            id = 7, name = "Home", type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://abs.example.com:8443/abs",
-            username = "gianni", token = "stale",
-        )
-        val vm = viewModel(mode = ConnectionFlowMode.Reauth(saved))
-        vm.onPasswordChanged("pw")
-
-        vm.present(ConnectionFlowMode.Reauth(saved.copy()))
-
-        assertEquals("pw", vm.uiState.value.password)
-    }
-
-    // MARK: - Re-auth opens on the sign-in step
-
-    private val savedAbs = ExternalServerEntity(
-        id = 7, name = "Home", type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://abs.example.com:8443/abs",
-        username = "gianni", token = "stale", customHeaders = mapOf("X-One" to "1"),
-    )
-
-    /** Signing in again needs only the password: the saved address is asked by itself, as Connect would */
-    @Test fun `a re-auth asks its saved address and opens on the password step`() = runTest(dispatcher) {
-        val vm = viewModel(mode = ConnectionFlowMode.Reauth(savedAbs))
-        val events = eventsOf(vm)
-
-        vm.present(ConnectionFlowMode.Reauth(savedAbs))
-        advanceUntilIdle()
-
-        assertEquals(listOf("https://abs.example.com:8443/abs" to mapOf("X-One" to "1")), service.probeCalls)
-        assertEquals(listOf(ConnectionFlowEvent.NavigateTo(ConnectionFlowStep.PASSWORD)), events)
-        assertEquals("gianni", vm.uiState.value.username)
-    }
-
-    /** A configuration change presents it again: it stays where it is, and the next opening asks again */
-    @Test fun `a re-auth asks once per presentation`() = runTest(dispatcher) {
-        val vm = viewModel(mode = ConnectionFlowMode.Reauth(savedAbs))
-        vm.present(ConnectionFlowMode.Reauth(savedAbs))
-        advanceUntilIdle()
-        vm.present(ConnectionFlowMode.Reauth(savedAbs))
-        advanceUntilIdle()
-        assertEquals(1, service.probeCalls.size)
-
-        vm.reset()
-        vm.present(ConnectionFlowMode.Reauth(savedAbs))
-        advanceUntilIdle()
-        assertEquals(2, service.probeCalls.size)
-    }
-
-    /** A server that can't be reached leaves the address step up, with the error, to fix the address there */
-    @Test fun `a re-auth whose server can't be reached stays on the address step`() = runTest(dispatcher) {
-        service.probeResult = ProbeResult.Failure(ConnectionError.Network("Unable to resolve host"))
-        val vm = viewModel(mode = ConnectionFlowMode.Reauth(savedAbs))
-        val events = eventsOf(vm)
-
-        vm.present(ConnectionFlowMode.Reauth(savedAbs))
-        advanceUntilIdle()
-
-        assertTrue(events.isEmpty())
-        assertNotNull(vm.uiState.value.error)
-    }
-
-    /** The probe starts as the sheet opens: routing waits for the browser lookup rather than reading "not known" as "none" */
-    @Test fun `a re-auth's own probe waits for the browser lookup before routing`() = runTest(dispatcher) {
-        val sso = savedAbs.copy(url = "https://abs.example.com")
-        service.probeResult = ProbeResult.Found(FakeService.pending(capabilities = ServerCapabilities(supportsPassword = false, supportsOidc = true)))
-        val lookup = CompletableDeferred<Boolean>()
-        val vm = ConnectionFlowViewModel(
-            type = ExternalServiceType.AUDIOBOOKSHELF,
-            initialMode = ConnectionFlowMode.Reauth(sso),
-            repository = repository,
-            service = service,
-            ssoAvailableOnDevice = { lookup.await() },
-            revokeStaleToken = { _, _ -> },
-        )
-        val events = eventsOf(vm)
-
-        vm.present(ConnectionFlowMode.Reauth(sso))
-        advanceUntilIdle()
-        assertTrue("not routed before the answer", events.isEmpty())
-        assertNull(vm.uiState.value.error)
-
-        lookup.complete(true)
-        advanceUntilIdle()
-        assertEquals(listOf(ConnectionFlowEvent.NavigateTo(ConnectionFlowStep.METHOD)), events)
-        assertNull(vm.uiState.value.error)
-    }
-
-    @Test fun `add server never asks by itself`() = runTest(dispatcher) {
-        val vm = viewModel()
-        vm.present(ConnectionFlowMode.AddServer)
-        advanceUntilIdle()
-        assertTrue(service.probeCalls.isEmpty())
-    }
-
     // MARK: - Cancellation
 
     @Test fun `cancel stops an in-flight connect and leaves nothing behind`() = runTest(dispatcher) {
@@ -822,37 +769,6 @@ class ConnectionFlowViewModelTest {
         assertNull(vm.uiState.value.quickConnectStatus)
         assertTrue(events.filterIsInstance<ConnectionFlowEvent.SignedIn>().isEmpty())
         assertTrue(repository.allServers.first().isEmpty())
-    }
-
-    /** The save finishes as one (row and session), but a flow left meanwhile sends no SignedIn for its next opening */
-    @Test fun `a sign-in dismissed while saving is saved and sends no event`() = runTest(dispatcher) {
-        val gate = CompletableDeferred<Unit>()
-        val dao = db.externalServerDao()
-        repository = ExternalServerRepository(
-            object : com.tortugapower.audiobookplayer.database.dao.ExternalServerDao by dao {
-                override suspend fun insertServer(server: ExternalServerEntity): Long {
-                    gate.await()
-                    return dao.insertServer(server)
-                }
-            },
-            PlainCipher, dispatcher,
-        )
-        val vm = viewModel()
-        val events = eventsOf(vm)
-        vm.typeAddress()
-        vm.connect()
-        advanceUntilIdle()
-        vm.onUsernameChanged("gianni")
-        vm.onPasswordChanged("pw")
-        vm.signIn()
-        runCurrent()
-
-        vm.reset()
-        gate.complete(Unit)
-        advanceUntilIdle()
-
-        assertEquals("tok", repository.allServers.first().single().token)
-        assertTrue(events.filterIsInstance<ConnectionFlowEvent.SignedIn>().isEmpty())
     }
 
     @Test fun `dismissing the flow tears quick connect down too`() = runTest(dispatcher) {

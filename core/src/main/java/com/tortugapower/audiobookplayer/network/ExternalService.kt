@@ -1,7 +1,9 @@
 package com.tortugapower.audiobookplayer.network
 
+import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.database.entities.LibraryItemEntity
 import com.tortugapower.audiobookplayer.model.ExternalLibraryItem
+import java.io.IOException
 
 interface ExternalService {
     /**
@@ -51,15 +53,10 @@ interface ExternalService {
     suspend fun getThumbnailUrl(url: String, token: String, item: LibraryItemEntity): String?
 
     /**
-     * Best-effort revocation of a token that is being discarded (server deleted, or replaced by a
-     * re-auth). Fire-and-forget: implementations swallow failures — the token is being dropped
-     * locally either way.
+     * Best-effort revocation of [server]'s sign-in, which is being discarded (server deleted, or replaced by a
+     * re-auth). Fire-and-forget: implementations swallow failures — it is being dropped locally either way.
      */
-    suspend fun revokeToken(url: String, token: String, headers: Map<String, String>? = null)
-
-    /** [revokeToken], ending the session behind [refreshToken] too where the server has one (AudiobookShelf 2.26+) */
-    suspend fun revokeToken(url: String, token: String, headers: Map<String, String>?, refreshToken: String?) =
-        revokeToken(url, token, headers)
+    suspend fun revokeToken(server: ExternalServerEntity)
 }
 
 /**
@@ -87,18 +84,13 @@ data class ExternalLibraryInfo(
 )
 
 /**
- * Thrown when an authenticated call to a SAVED external server returns 401/403 — the stored token
- * is no longer valid and the user must sign in again. Never thrown from [ExternalService.connect]
- * (pre-save sign-in failures stay [ConnectionResult.Failure], matching iOS).
+ * Thrown when an authenticated call to a SAVED external server returns 401/403: the token it was sent with is no
+ * longer valid. From [com.tortugapower.audiobookplayer.logic.MediaServerSessions], which tried another one, it means
+ * the user must sign in again to the server saved as [serverId]. Never thrown from [ExternalService.connect]
+ * (pre-save sign-in failures stay [ConnectionResult.Failure], matching iOS). An [IOException], so that it can
+ * come out of an OkHttp call or a player's data source.
  */
-class SessionExpiredException : Exception("Session expired")
-
-/**
- * An AudiobookShelf session couldn't be refreshed after a 401, but wasn't ended: the server didn't answer, or failed.
- * An [java.io.IOException], so callers retry it later as they would a server they couldn't reach. No message: screens
- * show their own text for it.
- */
-class SessionRefreshFailedException : java.io.IOException()
+class SessionExpiredException(val serverId: Long? = null) : IOException("Session expired")
 
 /**
  * What a server told us it can do, so the UI only offers sign-in methods that can actually work.
@@ -205,10 +197,7 @@ sealed class ConnectionResult {
         val userId: String? = null,
         /** The account's display name from the auth response — Quick Connect never asks for one up front. */
         val userName: String? = null,
-        /**
-         * AudiobookShelf 2.26+: what gets the next [token] when it expires ([com.tortugapower.audiobookplayer.logic.AbsSessions]).
-         * Null for a server that has none: its token doesn't expire.
-         */
+        /** AudiobookShelf 2.26.0 and later: what renews [token], which then expires. */
         val refreshToken: String? = null,
     ) : ConnectionResult()
     data class Failure(

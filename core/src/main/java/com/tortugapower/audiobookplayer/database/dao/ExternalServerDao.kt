@@ -18,6 +18,11 @@ interface ExternalServerDao {
     @Update
     suspend fun updateServer(server: ExternalServerEntity)
 
+    /** Rewrites the row as it is now, in one transaction. Returns what was saved, or null when the row is gone. */
+    @Transaction
+    suspend fun updateServer(id: Long, change: (ExternalServerEntity) -> ExternalServerEntity): ExternalServerEntity? =
+        getServerById(id)?.let(change)?.also { updateServer(it) }
+
     @Delete
     suspend fun deleteServer(server: ExternalServerEntity)
 }

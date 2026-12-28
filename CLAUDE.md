@@ -52,7 +52,8 @@ core/                      # shared Android library — NO Compose, NO app types
                            #   PlaybackManager + SleepTimerManager (the shared Media3 player orchestration,
                            #   a MediaController client — the target injects its session service),
                            #   media-server connection: ServerAddress, ConnectionRouting, ExternalServerSaver
-                           #   + ExternalServerUpsert, JellyfinQuickConnect (poller), AbsOidcFlow (OIDC handshake)
+                           #   + ExternalServerUpsert, JellyfinQuickConnect (poller), AbsOidcFlow (OIDC handshake),
+                           #   MediaServerSessions (the only source of a saved server's token)
     service/               # abstract MediaPlaybackService (MediaLibraryService base: ExoPlayer build +
                            #   auth data source + BookTimelinePlayer + transport session callback) +
                            #   BookTimelinePlayer. Concrete registered services stay per-target.
@@ -348,6 +349,33 @@ browserdrop/               # standalone library (no :core/:app deps), package co
     `connect.sid`), only the IdP URL goes to the browser, and the exchange runs on the same client.
     Never log the authorization code, the PKCE verifier, or a token. Device testing recipe:
     `docs/media-servers-testing.md`.
+  - **A saved server's token comes from `MediaServerSessions` only, as the request is sent** (iOS
+    `AudiobookShelfSessions`). An ABS sign-in is a session since 2.26.0, and nothing else from 3.0.0 (which removed the
+    legacy token that never expired): an access token of an hour (`token`) and a refresh token of 30 days, single use
+    (`refreshToken`), both in the server's row. Jellyfin and an older ABS have no refresh token, and their token goes out
+    as it is. On 2.26.0 to 2.x, which answer both kinds, the session's is kept: it goes on when the server moves to 3.0.0.
+    - Nothing carries a token or ready-made headers ahead of time. Requests carry the saved server's id:
+      `sessions.send(id) { server -> … }`, or an OkHttp request tagged `SavedServer(id)` on a client built with
+      `authorizeSavedServers()` (downloads, covers, the image loader). A stream's URL names its server
+      (`serverFor`), asked each time the player opens a request (`MediaServerDataSource`); a cloud link goes out bare.
+    - `send` renews a token with under 5 minutes left first, one refresh per server at a time, in a scope of its own (the
+      server has already replaced the pair when a caller gives up). A request answered 401 gets another token and is sent
+      once more, once.
+    - Only a 401 from the refresh, or a refused token with no session, is `SessionExpiredException`: ask to sign in. A
+      refresh that couldn't be done is an `IOException`: the session is kept, a lookup counts as unreachable, a push or a
+      download retries.
+    - Edit a saved server with `ExternalServerRepository.updateServer(id) { … }`, never by saving back a copy read
+      earlier: its token may have been renewed since. Only a sign-in replaces the row.
+    - `/auth/refresh` and `/logout` keep and send no cookies: ABS also sets the refresh token as one, per host, and
+      `/logout` ends the cookie's session before the header's.
+    - Sessions nothing used for a day are renewed when the app is opened (`renewUnused`), or a server that's only saved
+      would ask for the password after 30 days (7 before 2.31.0).
+    - A book whose session is over plays its cloud copy if that really loads: the cloud signs a URL even for a streamed
+      book it has no file of. If the book fails, the alert's Sign In opens that server's sign-in, which checks the saved
+      address by itself and lands on the password, then plays the book (`PlaybackManager.expiredStream`). Library
+      browsing's Sign In does the same.
+    - A server that's away is asked again until the loaded audio runs out (50 s to a few minutes); a refusal is final
+      (`StreamRetryPolicy`). The player never reloads a book by itself: Play on a book that failed does, as on iOS.
   - **Virtual (stream) import never guesses a file extension.** List responses carry no audio-file
     metadata, so `ExternalLibraryViewModel.prepareStreamImport` hydrates the selection through
     `ExternalService.getStreamImportInfo` (Jellyfin `Items?Ids=…&Fields=MediaSources,Path`, ABS

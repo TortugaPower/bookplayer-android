@@ -29,11 +29,11 @@ class ImportViewModel(
         context: Context,
         url: String,
         fileName: String,
-        headers: Map<String, String>? = null,
+        serverId: Long? = null,
         providerName: String? = null,
         providerId: String? = null,
         hostId: String? = null
-    ) = importService.startDownload(context, url, fileName, headers, providerName, providerId, hostId)
+    ) = importService.startDownload(context, url, fileName, serverId, providerName, providerId, hostId)
 
     fun startStreamImport(
         context: Context,

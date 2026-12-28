@@ -21,7 +21,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DataSourceBitmapLoader
-import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
@@ -37,9 +36,11 @@ import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.tortugapower.audiobookplayer.logic.MediaServerSessions
 import com.tortugapower.audiobookplayer.logic.PlaybackForeground
 import com.tortugapower.audiobookplayer.logic.PlaybackManager
 import com.tortugapower.audiobookplayer.logic.PlaybackSettingsManager
+import com.tortugapower.audiobookplayer.network.SessionExpiredException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -55,8 +56,8 @@ import kotlinx.coroutines.launch
  * fork its watch player for `AVAudioSession`:
  *
  *  - the ExoPlayer build (audio attributes + focus, "becoming noisy", per-item wake mode);
- *  - the auth [HttpDataSource.Factory] that attaches [PlaybackManager]'s per-host headers so
- *    external-server streams (and their notification cover art) authenticate;
+ *  - the [MediaServerDataSource] that authorises each request of an external-server stream (and of its
+ *    notification cover art) as it's opened, and the [StreamRetryPolicy] that takes a refusal as final;
  *  - the [BookTimelinePlayer] wrap that gives the OS notification / lock-screen scrubber the in-app
  *    player's whole-book / chapter context;
  *  - the [LoudnessBooster] volume boost, wired to the shared volume-boost setting;
@@ -181,21 +182,10 @@ abstract class MediaPlaybackService : MediaLibraryService() {
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(false)
 
-        val customHttpDataSourceFactory = object : HttpDataSource.Factory {
-            override fun createDataSource(): HttpDataSource = AuthorizedHttpDataSource(
-                httpDataSourceFactory.createDataSource(),
-                headersFor = PlaybackManager::getHeadersForUri,
-                headersAfterRejection = PlaybackManager::headersAfterRejection,
-            )
-
-            override fun setDefaultRequestProperties(defaultRequestProperties: MutableMap<String, String>): HttpDataSource.Factory {
-                httpDataSourceFactory.setDefaultRequestProperties(defaultRequestProperties)
-                return this
-            }
-        }
-
         // DefaultDataSource handles file://, asset://, etc. automatically
-        val dataSourceFactory = DefaultDataSource.Factory(this, customHttpDataSourceFactory)
+        val dataSourceFactory = DefaultDataSource.Factory(this) {
+            MediaServerDataSource(httpDataSourceFactory.createDataSource(), MediaServerSessions.shared(this))
+        }
 
         player = ExoPlayer.Builder(this)
             // handleAudioFocus = true: ExoPlayer requests/holds audio focus while playing. Required for
@@ -208,7 +198,11 @@ abstract class MediaPlaybackService : MediaLibraryService() {
             // only needed while actually streaming). Requires only the WAKE_LOCK permission; ExoPlayer
             // acquires/releases the wake lock (and Wi-Fi lock, in NETWORK mode) with the play state.
             .setWakeMode(C.WAKE_MODE_NETWORK)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(dataSourceFactory))
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(this)
+                    .setDataSourceFactory(dataSourceFactory)
+                    .setLoadErrorHandlingPolicy(StreamRetryPolicy())
+            )
             .build()
 
         player?.let { p ->
@@ -228,23 +222,16 @@ abstract class MediaPlaybackService : MediaLibraryService() {
                     loudnessBooster.attach(audioSessionId)
                 }
 
-                // Surface a 401/403 on an external-server stream as an app-level error (the stored
-                // session died mid-playback). Detected here on the REAL player — the full cause
-                // chain doesn't survive the session-controller bundling that PlaybackManager sees.
+                // Read here on the REAL player: the cause chain doesn't survive the session-controller
+                // bundling that PlaybackManager, told of the same error right after, sees.
                 override fun onPlayerError(error: PlaybackException) {
-                    var cause: Throwable? = error
-                    while (cause != null) {
-                        if (cause is HttpDataSource.InvalidResponseCodeException &&
-                            (cause.responseCode == 401 || cause.responseCode == 403)
-                        ) {
-                            val uri = p.currentMediaItem?.localConfiguration?.uri
-                            if (uri != null && PlaybackManager.hasHeadersForUri(uri)) {
-                                PlaybackManager.reportExternalStreamAuthError()
-                            }
-                            return
-                        }
-                        cause = cause.cause
-                    }
+                    val causes = generateSequence<Throwable>(error) { it.cause }
+                    PlaybackManager.noteStreamFailure(
+                        expiredServerId = causes.firstNotNullOfOrNull { it as? SessionExpiredException }?.serverId,
+                        connectionLost = causes.any {
+                            it is HttpDataSource.HttpDataSourceException && it !is HttpDataSource.InvalidResponseCodeException
+                        },
+                    )
                 }
             })
 

@@ -10,6 +10,7 @@ import com.tortugapower.audiobookplayer.logic.ConnectionRouting
 import com.tortugapower.audiobookplayer.logic.ExternalServerSaver
 import com.tortugapower.audiobookplayer.logic.ExternalServiceUtils
 import com.tortugapower.audiobookplayer.logic.JellyfinQuickConnect
+import com.tortugapower.audiobookplayer.logic.MediaServerSessions
 import com.tortugapower.audiobookplayer.logic.ServerAddress
 import com.tortugapower.audiobookplayer.network.AlternativeSignIn
 import com.tortugapower.audiobookplayer.network.ConnectionError
@@ -25,9 +26,6 @@ import com.tortugapower.audiobookplayer.network.WebAuthenticator
 import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import com.tortugapower.audiobookplayer.ui.UiText
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,7 +35,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** How the connection flow was opened. Re-auth arrives prefilled from the saved row and replaces it on success. */
 sealed class ConnectionFlowMode {
@@ -124,17 +121,12 @@ class ConnectionFlowViewModel(
      * Whether this device has a browser that supports Auth Tab (Chrome 137+), the SSO browser leg. A hard
      * requirement: when false, SSO is not offered and an SSO-only server fails Connect with the reason.
      */
-    private val ssoAvailableOnDevice: suspend () -> Boolean = { false },
-    private val revokeStaleToken: suspend (ExternalServerEntity, String?) -> Unit = { stale, refreshToken ->
-        ExternalServerSaver.revoke(stale, refreshToken)
-    },
+    private val ssoAvailableOnDevice: () -> Boolean = { false },
+    private val revokeStaleToken: (ExternalServerEntity) -> Unit = { MediaServerSessions.shared().end(it) },
 ) : ViewModel() {
 
-    /** What the flow is for: the view model outlives the sheet, so each presentation hands in its own ([present]) */
-    private var mode: ConnectionFlowMode = initialMode
-
-    /** Whether this presentation's re-auth already asked its saved address ([present]) */
-    private var reauthProbed = false
+    /** What the sheet is up for. It outlives the sheet, so each [present] brings its own. */
+    private var mode = initialMode
 
     private val _uiState = MutableStateFlow(initialState(type, mode))
     val uiState: StateFlow<ConnectionFlowUiState> = _uiState.asStateFlow()
@@ -243,6 +235,22 @@ class ConnectionFlowViewModel(
         }
     }
 
+    /**
+     * The sheet is up for [mode]: a server edited since the last time (its address, say) fills the form again.
+     *
+     * Signing in again starts at the sign-in step (iOS `SignInStep.reconnecting`): the saved address is checked by
+     * itself as the flow opens, and only one that fails leaves the user on the address screen, to edit it. Once: a
+     * flow that already got an answer (the sheet shown again after a rotation) stays where it is.
+     */
+    fun present(mode: ConnectionFlowMode) {
+        if (mode != this.mode) {
+            this.mode = mode
+            reset()
+        }
+        val state = _uiState.value
+        if (state.isReauth && state.pending == null && state.error == null && !state.isLoading) connect()
+    }
+
     /** Password sign-in against the probed server; persists and ends the flow on success. */
     fun signIn() {
         val state = _uiState.value
@@ -302,27 +310,6 @@ class ConnectionFlowViewModel(
     fun reset() {
         cancel()
         _uiState.value = initialState(type, mode)
-        reauthProbed = false
-    }
-
-    /**
-     * The sheet is shown for [mode]. A re-auth's saved row may have changed since the view model was made (another
-     * re-auth, an edit): the form is prefilled again from the row passed now. The same [mode] (a configuration
-     * change) keeps what's been typed.
-     *
-     * A re-auth then goes straight to signing in: its saved address is asked once per presentation, as Connect
-     * would, and lands on the password (or sign-in method) step. One the server can't answer stays on the address
-     * step with the error, to fix the address there.
-     */
-    fun present(mode: ConnectionFlowMode) {
-        if (mode != this.mode) {
-            this.mode = mode
-            reset()
-        }
-        if (mode is ConnectionFlowMode.Reauth && !reauthProbed) {
-            reauthProbed = true
-            connect()
-        }
     }
 
     // MARK: - SSO (OpenID Connect)
@@ -474,8 +461,7 @@ class ConnectionFlowViewModel(
         url: String,
         stableId: String?,
     ) {
-        // The row and its session as one: a dismissal meanwhile can't leave the row's new token beside the old session
-        val saved = withContext(NonCancellable) { ExternalServerSaver.save(
+        val saved = ExternalServerSaver.save(
             repository,
             ExternalServerSaver.SignIn(
                 type = type,
@@ -489,14 +475,8 @@ class ConnectionFlowViewModel(
                 replacingId = (mode as? ConnectionFlowMode.Reauth)?.server?.id,
                 refreshToken = result.refreshToken,
             )
-        ) }
-        saved.staleTokenToRevoke?.let { stale ->
-            // Best-effort and detached from the flow: the sheet is about to close.
-            viewModelScope.launch { runCatching { revokeStaleToken(stale, saved.staleRefreshToken) } }
-        }
-        // Saved whatever happened meanwhile; a flow left meanwhile (dismissed, reset) sends no SignedIn: the event
-        // would wait in the channel for the sheet's next opening, and close it
-        currentCoroutineContext().ensureActive()
+        )
+        saved.staleTokenToRevoke?.let(revokeStaleToken)
         _uiState.update { it.copy(pending = null, route = null, password = "") }
         _events.send(ConnectionFlowEvent.SignedIn(saved.server))
     }
@@ -554,7 +534,7 @@ class ConnectionFlowViewModelFactory(
     private val type: ExternalServiceType,
     private val mode: ConnectionFlowMode,
     private val repository: ExternalServerRepository,
-    private val ssoAvailableOnDevice: suspend () -> Boolean = { false },
+    private val ssoAvailableOnDevice: () -> Boolean = { false },
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(ConnectionFlowViewModel::class.java)) {

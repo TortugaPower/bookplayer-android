@@ -67,10 +67,8 @@ object ExternalServiceUtils {
         value.all { it == '\t' || it.code in 0x20..0x7e }
 
     /**
-     * The headers to attach to stream/download/artwork requests for an external server: the user's
-     * custom headers plus the service-specific Authorization header. The single source for playback
-     * auth — used both when a library item is fetched and when headers are re-derived from the
-     * persisted server (e.g. session restore), so the two can never drift.
+     * The headers of a stream/download/artwork request to an external server: the user's custom headers plus
+     * the service-specific Authorization header.
      */
     fun playbackHeaders(type: ExternalServiceType, token: String?, headers: Map<String, String>? = null): Map<String, String>? {
         if (token == null) return headers
@@ -80,6 +78,13 @@ object ExternalServiceUtils {
         }
         return mergeHeaders(headers, "Authorization", auth)
     }
+
+    /**
+     * [playbackHeaders] for [server], whose token must be good now: only the server [MediaServerSessions] hands out
+     * is, never a copy kept from earlier.
+     */
+    fun requestHeaders(server: ExternalServerEntity): Map<String, String> =
+        playbackHeaders(server.type, server.token, sanitizeCustomHeaders(server.customHeaders)).orEmpty()
 
     /** The service type behind a resource's `providerName`, or null for other providers (hardcover). */
     fun serviceTypeFor(providerName: String): ExternalServiceType? = when (providerName.lowercase()) {
@@ -156,8 +161,7 @@ object ExternalServiceUtils {
      * Jellyfin book streams and downloads from ([MediaServerStreams]). AudiobookShelf has none — its item
      * download is a zip for any book in a folder — so its books stream per file ([MediaServerStreams]).
      * The Jellyfin URL carries no token — Jellyfin 12 ignores `api_key`, and a URL token leaks into logs
-     * and the task table — so every request for it needs the provider's header auth: playback via
-     * PlaybackManager's host registry, downloads via [downloadHeadersFor].
+     * and the task table — so every request for it needs the provider's header auth ([MediaServerSessions]).
      */
     fun downloadUrlFor(server: ExternalServerEntity, resource: ExternalResourceEntity): String? {
         val path = when (serviceTypeFor(resource.providerName)) {
@@ -168,41 +172,16 @@ object ExternalServiceUtils {
     }
 
     /**
-     * The headers a download of [url] must carry when it comes from the saved server behind [resource]:
-     * the provider's Authorization header plus the user's custom headers, like playback.
-     * The query token alone isn't enough — Jellyfin 12 rejects it (401), as do newer ABS versions.
+     * The saved server behind [resource] when [url] is on it, so a download of [url] goes out as a request to it.
      * Null when [url] is anywhere else: a BookPlayer-cloud presigned URL must go out bare, since S3
      * rejects a request that carries a second auth mechanism.
      */
-    suspend fun downloadHeadersFor(
+    suspend fun serverServing(
         servers: ExternalServerRepository,
         resource: ExternalResourceEntity,
         url: String,
-    ): Map<String, String>? {
-        val server = serverForResource(servers, resource) ?: return null
-        if (!url.startsWith(sanitizeUrl(server.url))) return null
-        val type = serviceTypeFor(resource.providerName) ?: return null
-        return playbackHeaders(type, tokenFor(server), sanitizeCustomHeaders(server.customHeaders))
-    }
-
-    /**
-     * The token [server]'s requests carry now: an AudiobookShelf session's current access token, refreshed first when
-     * it's about to expire ([AbsSessions]); otherwise the one saved with the connection.
-     */
-    suspend fun tokenFor(server: ExternalServerEntity): String? =
-        AbsSessions.currentOrNull?.tokenFor(server) ?: server.token
-
-    /**
-     * A request to the server behind [resource] was answered 401: whether a refreshed token is there to send it once
-     * more with (an AudiobookShelf session the server hasn't ended). [rejected] is the token it carried.
-     *
-     * @throws com.tortugapower.audiobookplayer.network.SessionRefreshFailedException when the refresh failed but the
-     * session stays: the request is retried later.
-     */
-    suspend fun refreshAfterRejection(servers: ExternalServerRepository, resource: ExternalResourceEntity, rejected: String?): Boolean {
-        val server = serverForResource(servers, resource) ?: return false
-        return AbsSessions.currentOrNull?.refreshedAfterRejection(server, rejected) != null
-    }
+    ): ExternalServerEntity? =
+        serverForResource(servers, resource)?.takeIf { url.startsWith(sanitizeUrl(it.url)) }
 
     /**
      * A network interceptor that adds [headers] to each hop of a request only while it stays on [url]'s

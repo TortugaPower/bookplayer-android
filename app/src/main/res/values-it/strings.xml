@@ -336,7 +336,6 @@
     <string name="media_servers_error_server_not_found">Server non trovato</string>
     <string name="media_servers_error_failed_to_fetch_library">Impossibile recuperare la libreria</string>
     <string name="media_servers_error_session_expired">La tua sessione per %1$s è scaduta. Accedi di nuovo per continuare.</string>
-    <string name="playback_error_session_expired">Riproduzione non riuscita: la sessione del server multimediale è scaduta. Accedi di nuovo da Server multimediali.</string>
 
     <!-- External Library Screen -->
     <string name="external_library_selected_items_count">%1$d selezionati</string>

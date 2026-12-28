@@ -19,7 +19,6 @@ import com.tortugapower.audiobookplayer.network.StreamFile
 import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import com.tortugapower.audiobookplayer.repository.TokenCipher
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -42,6 +41,7 @@ class MediaServerStreamsTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private lateinit var db: AppDatabase
     private lateinit var servers: ExternalServerRepository
+    private lateinit var sessions: MediaServerSessions
     private val absUrl = "https://abs.example.com/sub"
 
     private val cipher = object : TokenCipher {
@@ -57,9 +57,6 @@ class MediaServerStreamsTest {
         var stall = false
         var unreachable = false
         var answerError: Exception? = null
-        /** A token the server rejects; [tokens] records what each lookup carried */
-        var rejected: String? = null
-        val tokens = mutableListOf<String>()
 
         override suspend fun getStreamFiles(url: String, token: String, itemId: String, headers: Map<String, String>?): List<StreamFile>? {
             if (type == ExternalServiceType.JELLYFIN) return null
@@ -67,8 +64,6 @@ class MediaServerStreamsTest {
             if (stall) awaitCancellation()
             if (unreachable) throw java.net.ConnectException("Failed to connect")
             if (rejectToken) throw SessionExpiredException()
-            tokens += token
-            if (token == rejected) throw SessionExpiredException()
             answerError?.let { throw it }
             return files[itemId].orEmpty()
         }
@@ -80,7 +75,7 @@ class MediaServerStreamsTest {
         override suspend fun getFileExtensions(url: String, token: String, ids: List<String>, headers: Map<String, String>?): Map<String, String> = error("unused")
         override suspend fun getStreamUrl(url: String, token: String, item: LibraryItemEntity): String = error("unused")
         override suspend fun getThumbnailUrl(url: String, token: String, item: LibraryItemEntity): String? = error("unused")
-        override suspend fun revokeToken(url: String, token: String, headers: Map<String, String>?) = Unit
+        override suspend fun revokeToken(server: ExternalServerEntity) = Unit
     }
 
     private val abs = FakeService(ExternalServiceType.AUDIOBOOKSHELF)
@@ -91,6 +86,7 @@ class MediaServerStreamsTest {
     @Before fun setUp() {
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
         servers = ExternalServerRepository(db.externalServerDao(), cipher)
+        sessions = MediaServerSessions(servers)
         runBlocking {
             servers.saveServer(ExternalServerEntity(name = "abs", type = ExternalServiceType.AUDIOBOOKSHELF, url = absUrl, token = "tok"))
             servers.saveServer(ExternalServerEntity(name = "jf", type = ExternalServiceType.JELLYFIN, url = "https://jf.example.com", token = "jf-tok", stableId = "jf-guid"))
@@ -122,7 +118,7 @@ class MediaServerStreamsTest {
     }
 
     private suspend fun lookUp(vararg uuids: String) =
-        MediaServerStreams.lookUp(uuids.map { loaded(it) }, db.libraryDao(), servers, ::serviceFor)
+        MediaServerStreams.lookUp(uuids.map { loaded(it) }, db.libraryDao(), sessions, ::serviceFor)
 
     private val absHost = ExternalServiceUtils.canonicalServerKey(absUrl)
 
@@ -222,7 +218,7 @@ class MediaServerStreamsTest {
         abs.files["abs-6"] = (0..2).map { file("abs-6", "$it", "0$it.mp3") }
         val dao = CountingDao(db.libraryDao())
 
-        val lookup = MediaServerStreams.lookUp(listOf("c0", "c1", "c2").map { loaded(it) }, dao, servers, ::serviceFor)
+        val lookup = MediaServerStreams.lookUp(listOf("c0", "c1", "c2").map { loaded(it) }, dao, sessions, ::serviceFor)
 
         assertEquals(3, lookup.urls.size)
         assertEquals(1, dao.parentReads)
@@ -237,7 +233,7 @@ class MediaServerStreamsTest {
         }
         val dao = CountingDao(db.libraryDao())
 
-        val lookup = MediaServerStreams.lookUp(listOf("c0", "c1", "c2").map { loaded(it) }, dao, servers, ::serviceFor)
+        val lookup = MediaServerStreams.lookUp(listOf("c0", "c1", "c2").map { loaded(it) }, dao, sessions, ::serviceFor)
 
         assertTrue(lookup.urls.isEmpty())
         assertEquals(1, dao.parentReads)
@@ -267,7 +263,7 @@ class MediaServerStreamsTest {
         val items = listOf(loaded("b1"), loaded("j1"))
         // Without its own limit the lookup would wait forever: fail instead of hanging.
         val lookup = withTimeout(5_000) {
-            MediaServerStreams.lookUp(items, db.libraryDao(), servers, ::serviceFor, timeoutMs = 50)
+            MediaServerStreams.lookUp(items, db.libraryDao(), sessions, ::serviceFor, timeoutMs = 50)
         }
 
         // The stalled server is skipped, the other still answers.
@@ -285,7 +281,7 @@ class MediaServerStreamsTest {
 
         abs.stall = true
         val items = listOf(loaded("b1"), loaded("b2"))
-        val stalled = MediaServerStreams.lookUp(items, db.libraryDao(), servers, ::serviceFor, timeoutMs = 50)
+        val stalled = MediaServerStreams.lookUp(items, db.libraryDao(), sessions, ::serviceFor, timeoutMs = 50)
         assertTrue(stalled.urls.isEmpty())
         assertEquals(listOf("abs-1"), abs.lookups)
         // The book never asked for is as unreachable as the one that was.
@@ -324,7 +320,7 @@ class MediaServerStreamsTest {
 
         val lookup = lookUp("b1", "b2")
 
-        assertTrue(lookup.sessionExpired)
+        assertEquals("the server to sign in to", 1L, lookup.expiredServerId)
         assertTrue(lookup.urls.isEmpty())
         assertTrue(lookup.noFile.isEmpty())
         assertTrue(lookup.unreachable.isEmpty())
@@ -359,58 +355,5 @@ class MediaServerStreamsTest {
         assertFalse(MediaServerStreams.isStreamed("hardcover", dao))
         assertFalse(MediaServerStreams.isStreamed("plain", dao))
         assertFalse(MediaServerStreams.isStreamed("missing", dao))
-    }
-
-    // MARK: - AudiobookShelf sessions (2.26+)
-
-    private suspend fun absServerId() = servers.allServers.first().first { it.type == ExternalServiceType.AUDIOBOOKSHELF }.id
-
-    @Test fun `a lookup answered 401 is refreshed and asked once more`() = runBlocking {
-        insert(LibraryItemEntity(uuid = "b1", title = "Charlie", relativePath = "Charlie.m4b", type = ItemType.BOOK), "audiobookshelf", "abs-1", absHost)
-        abs.files["abs-1"] = listOf(file("abs-1", "470", "Charlie.m4b"))
-        val (old, fresh) = goodJwt("old") to goodJwt("fresh")
-        installTestSessions(absServerId(), absUrl, old, com.tortugapower.audiobookplayer.network.services.AbsRefresh.Refreshed(fresh, "refresh-2"))
-        abs.rejected = old
-        try {
-            val lookup = lookUp("b1")
-
-            assertEquals(listOf(old, fresh), abs.tokens)
-            assertEquals(mapOf("b1" to "https://abs.example.com/sub/api/items/abs-1/file/470"), lookup.urls)
-            assertFalse(lookup.sessionExpired)
-        } finally {
-            AbsSessions.install(null)
-        }
-    }
-
-    @Test fun `a lookup whose session the server ended is an expired session`() = runBlocking {
-        insert(LibraryItemEntity(uuid = "b1", title = "Charlie", relativePath = "Charlie.m4b", type = ItemType.BOOK), "audiobookshelf", "abs-1", absHost)
-        val old = goodJwt("old")
-        installTestSessions(absServerId(), absUrl, old, com.tortugapower.audiobookplayer.network.services.AbsRefresh.Ended)
-        abs.rejected = old
-        try {
-            val lookup = lookUp("b1")
-
-            assertEquals("asked once", listOf(old), abs.tokens)
-            assertTrue(lookup.sessionExpired)
-        } finally {
-            AbsSessions.install(null)
-        }
-    }
-
-    /** The session stays: the server counts as unreachable (the cloud copy plays, a download waits), not signed out */
-    @Test fun `a lookup whose refresh failed is unreachable, not an expired session`() = runBlocking {
-        insert(LibraryItemEntity(uuid = "b1", title = "Charlie", relativePath = "Charlie.m4b", type = ItemType.BOOK), "audiobookshelf", "abs-1", absHost)
-        val old = goodJwt("old")
-        installTestSessions(absServerId(), absUrl, old, com.tortugapower.audiobookplayer.network.services.AbsRefresh.Failed)
-        abs.rejected = old
-        try {
-            val lookup = lookUp("b1")
-
-            assertEquals(listOf(old), abs.tokens)
-            assertFalse(lookup.sessionExpired)
-            assertEquals(setOf("b1"), lookup.unreachable.toSet())
-        } finally {
-            AbsSessions.install(null)
-        }
     }
 }

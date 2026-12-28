@@ -133,7 +133,7 @@ class DownloadFileProcessorTest {
         // The cloud signs nothing unless a test says so: the task's queued link is used
         fetchCloudFile: suspend (LibraryItemEntity) -> ContentsResponse? = { null },
     ) = DownloadFileProcessor(
-        context, serverRepository(), durationOf = durationOf,
+        context, MediaServerSessions(serverRepository()), durationOf = durationOf,
         onFailedForGood = { failures += it.title; expiredServers += it.expiredServer },
         syncTasks = syncTasks, queuesUploads = queuesUploads, fetchCloudFile = fetchCloudFile,
     )
@@ -311,6 +311,41 @@ class DownloadFileProcessorTest {
         assertEquals("Bearer abs-tok", get.getHeader("Authorization"))
         assertEquals("cf-id", get.getHeader("CF-Access-Client-Id"))
         assertEquals("audio-bytes", OfflineDownloadManager.processedFile(context, childPath).readText())
+    }
+
+    private val abs = AbsTestServer(accessToken = jwt("first", expiresInMinutes = 60), refreshToken = "r1")
+
+    /** The streamed volume's server, with a session whose token expired while the download waited in the queue */
+    private suspend fun insertExpiredSession() {
+        insertStreamedVolume()
+        serverRepository().updateServer(2) { it.copy(token = jwt("old", expiresInMinutes = -60), refreshToken = "r1") }
+        mediaServer.dispatcher = abs
+    }
+
+    @Test fun `a download that waited past its token's life goes out with a new one`() = runBlocking {
+        insertExpiredSession()
+        abs.answer = { MockResponse().setBody("audio-bytes") }
+
+        assertTrue(processor().process(childDownloadTask(mediaServer.url("/api/items/abs-1/file/222").toString())))
+
+        assertEquals("Bearer ${abs.accessToken}", abs.seen("/api/items/abs-1/file/222").single().getHeader("Authorization"))
+        assertEquals("audio-bytes", OfflineDownloadManager.processedFile(context, childPath).readText())
+    }
+
+    @Test fun `a download waits for a server that can't renew the session, and names one whose session is over`() = runBlocking {
+        insertExpiredSession()
+        val expiredServers = mutableListOf<String?>()
+        val processor = processor(expiredServers = expiredServers)
+        val task = childDownloadTask(mediaServer.url("/api/items/abs-1/file/222").toString())
+
+        abs.refreshStatus = 503
+        assertFalse("kept in the queue", processor.process(task))
+        assertTrue(expiredServers.isEmpty())
+        abs.refreshStatus = 401
+        assertTrue(processor.process(task))
+
+        assertEquals(listOf<String?>("abs"), expiredServers)
+        assertTrue(abs.seen("/api/items/abs-1/file/222").isEmpty())
     }
 
     @Test fun `a file that moved on the server is looked up again and downloaded`() = runBlocking {
@@ -1023,60 +1058,5 @@ class DownloadFileProcessorTest {
         assertTrue(processor(fetchCloudFile = { asked++; null }).process(bookDownloadTask(mediaServer.url("/Items/jf-9/Download").toString())))
 
         assertEquals(0, asked)
-    }
-
-    // MARK: - AudiobookShelf sessions (2.26+)
-
-    /** A token that expired since it was read: refreshed, and the file asked for once more with the new one */
-    @Test fun `a download answered 401 is refreshed and asked once more`() = runBlocking {
-        insertStreamedVolume()
-        val (old, fresh) = goodJwt("old") to goodJwt("fresh")
-        val refreshes = installTestSessions(2, mediaServer.url("/").toString(), old, com.tortugapower.audiobookplayer.network.services.AbsRefresh.Refreshed(fresh, "refresh-2"))
-        try {
-            mediaServer.enqueue(MockResponse().setResponseCode(401))
-            mediaServer.enqueue(MockResponse().setBody("audio-bytes"))
-
-            assertTrue(processor().process(childDownloadTask(mediaServer.url("/api/items/abs-1/file/222").toString())))
-
-            assertEquals("Bearer $old", mediaServer.takeRequest().getHeader("Authorization"))
-            assertEquals("Bearer $fresh", mediaServer.takeRequest().getHeader("Authorization"))
-            assertEquals(listOf("refresh-1"), refreshes)
-            assertEquals("audio-bytes", OfflineDownloadManager.processedFile(context, childPath).readText())
-        } finally {
-            AbsSessions.install(null)
-        }
-    }
-
-    @Test fun `a download whose session the server ended names the server`() = runBlocking {
-        insertStreamedVolume()
-        installTestSessions(2, mediaServer.url("/").toString(), goodJwt("old"), com.tortugapower.audiobookplayer.network.services.AbsRefresh.Ended)
-        try {
-            mediaServer.enqueue(MockResponse().setResponseCode(401))
-            val expiredServers = mutableListOf<String?>()
-
-            assertTrue(processor(expiredServers = expiredServers).process(childDownloadTask(mediaServer.url("/api/items/abs-1/file/222").toString())))
-
-            assertEquals(listOf("abs"), expiredServers)
-            assertEquals("asked once", 1, mediaServer.requestCount)
-        } finally {
-            AbsSessions.install(null)
-        }
-    }
-
-    /** The session stays: the download is retried later, like one whose server didn't answer, and asks no sign-in */
-    @Test fun `a download whose refresh failed is retried later`() = runBlocking {
-        insertStreamedVolume()
-        installTestSessions(2, mediaServer.url("/").toString(), goodJwt("old"), com.tortugapower.audiobookplayer.network.services.AbsRefresh.Failed)
-        try {
-            mediaServer.enqueue(MockResponse().setResponseCode(401))
-            val expiredServers = mutableListOf<String?>()
-
-            assertFalse("kept for a retry", processor(expiredServers = expiredServers).process(childDownloadTask(mediaServer.url("/api/items/abs-1/file/222").toString())))
-
-            assertTrue(expiredServers.isEmpty())
-            assertEquals("asked once", 1, mediaServer.requestCount)
-        } finally {
-            AbsSessions.install(null)
-        }
     }
 }

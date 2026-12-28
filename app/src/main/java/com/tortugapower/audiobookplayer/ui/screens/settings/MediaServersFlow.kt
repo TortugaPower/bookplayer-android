@@ -181,19 +181,14 @@ fun MediaServersFlow(
                     if (showReauthSheet) {
                         val expiredServer = liveServer
                         if (expiredServer != null) {
-                            // Same flow as Add Server, prefilled from the saved row and opened on its
-                            // password step (the address stays one step back, editable — a server that
-                            // moved host updates its row instead of forking). The saved row is written
-                            // before SignedIn fires, so the reload reads the new token.
+                            // Same flow as Add Server, prefilled from the saved row (URL editable — a
+                            // server that moved host updates its row instead of forking). The saved
+                            // row is written before SignedIn fires, so the reload reads the new token.
                             ConnectionFlowSheet(
                                 type = expiredServer.type,
                                 mode = ConnectionFlowMode.Reauth(expiredServer),
                                 externalServerRepository = externalServerRepository,
-                                onDismiss = {
-                                    showReauthSheet = false
-                                    // Not signed in: the library can't load, so it's left
-                                    if (extLibViewModel.sessionExpiredServerName.value != null) navController.popBackStack()
-                                },
+                                onDismiss = { showReauthSheet = false },
                                 onSignedIn = {
                                     showReauthSheet = false
                                     extLibViewModel.retryAfterReauth()
@@ -275,7 +270,7 @@ fun MediaServersFlow(
                             if (server == null) {
                                 // The saved server row hasn't resolved (shouldn't happen once the
                                 // library is loaded) — stream directly without importing.
-                                PlaybackManager.playItem(context, item.entity, headers = item.customHeaders)
+                                PlaybackManager.playItem(context, item.entity)
                                 onDismiss()
                             } else {
                                 scope.launch {
@@ -355,7 +350,7 @@ fun MediaServersFlow(
                                             context = context,
                                             url = url,
                                             fileName = fileName,
-                                            headers = item.customHeaders,
+                                            serverId = item.serverId,
                                             providerName = extLibViewModel.server?.type?.name?.lowercase(),
                                             providerId = item.entity.uuid,
                                             hostId = extLibViewModel.server?.let { ExternalServiceUtils.stableHostId(it) }

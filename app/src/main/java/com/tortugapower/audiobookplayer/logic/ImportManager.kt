@@ -77,7 +77,11 @@ object ImportManager : ImportService {
     // One shared client for all downloads (per-instance connection pools/dispatchers are wasteful).
     // Default timeouts are deliberate: the 10s read timeout surfaces stalled servers, while the
     // absence of a whole-call timeout keeps multi-minute audiobook downloads legal.
-    private val downloadClient by lazy { okhttp3.OkHttpClient() }
+    private val downloadClient by lazy { okhttp3.OkHttpClient.Builder().authorizeSavedServers().build() }
+
+    /** A request to [url], which gets the headers of the saved media server [serverId] as it's sent */
+    private fun requestTo(url: String, serverId: Long?): okhttp3.Request =
+        okhttp3.Request.Builder().url(url).tag(SavedServer::class.java, serverId?.let(::SavedServer)).build()
 
     override fun startImport(context: Context, uris: List<Uri>) {
         scope.launch {
@@ -187,7 +191,7 @@ object ImportManager : ImportService {
         context: Context,
         url: String,
         fileName: String,
-        headers: Map<String, String>?,
+        serverId: Long?,
         providerName: String?,
         providerId: String?,
         hostId: String?
@@ -253,13 +257,7 @@ object ImportManager : ImportService {
 
                 try {
                     withContext(Dispatchers.IO) {
-                        val requestBuilder = okhttp3.Request.Builder().url(url)
-                        // Built when the list loaded: an AudiobookShelf session's token may have been replaced since
-                        val current = AbsSessions.currentOrNull?.currentHeaders(url, headers) ?: headers
-                        current?.forEach { (key, value) ->
-                            requestBuilder.addHeader(key, value)
-                        }
-                        val response = downloadClient.newCall(requestBuilder.build()).execute()
+                        val response = downloadClient.newCall(requestTo(url, serverId)).execute()
                         response.use { // Ensure response is closed
                             if (response.isSuccessful && response.body != null) {
                                 // The server's name beats our pre-request guess (an Audiobookshelf book
@@ -408,7 +406,7 @@ object ImportManager : ImportService {
                             providerId = providerId,
                             hostId = hostId,
                             streamEntity = item.entity,
-                            artworkHeaders = item.customHeaders,
+                            serverId = item.serverId,
                             streamFiles = item.streamFiles
                         )
                     )
@@ -592,7 +590,7 @@ object ImportManager : ImportService {
                     if (streamEntity != null && !importFile.providerName.isNullOrBlank()) {
                         // Virtual import: no audio download. Fetch the (small) cover so the
                         // library shows artwork without the server's auth headers.
-                        val artworkPath = downloadArtwork(context, streamEntity.artworkURL, importFile.artworkHeaders)
+                        val artworkPath = downloadArtwork(context, streamEntity.artworkURL, importFile.serverId)
                         val result = VirtualImportManager.importStreamItem(
                             libraryDao = libraryDao,
                             syncTaskRepository = syncTaskRepository,
@@ -1038,17 +1036,13 @@ object ImportManager : ImportService {
 
     // Fetches a media server's cover thumbnail into Artworks/ so streamed items display artwork
     // without the server's auth headers. Best effort: returns null on any failure.
-    private suspend fun downloadArtwork(context: Context, url: String?, headers: Map<String, String>?): String? {
+    private fun downloadArtwork(context: Context, url: String?, serverId: Long?): String? {
         if (url.isNullOrBlank()) return null
         return try {
             val artworkDir = File(context.filesDir, "Artworks")
             if (!artworkDir.exists()) artworkDir.mkdirs()
             val artworkFile = File(artworkDir, "${java.util.UUID.randomUUID()}.jpg")
-            val requestBuilder = okhttp3.Request.Builder().url(url)
-            // Built when the list loaded: an AudiobookShelf session's token may have been replaced since
-            val current = AbsSessions.currentOrNull?.currentHeaders(url, headers) ?: headers
-            current?.forEach { (key, value) -> requestBuilder.addHeader(key, value) }
-            downloadClient.newCall(requestBuilder.build()).execute().use { response ->
+            downloadClient.newCall(requestTo(url, serverId)).execute().use { response ->
                 if (response.isSuccessful && response.body != null) {
                     response.body!!.byteStream().use { input ->
                         FileOutputStream(artworkFile).use { output -> input.copyTo(output) }

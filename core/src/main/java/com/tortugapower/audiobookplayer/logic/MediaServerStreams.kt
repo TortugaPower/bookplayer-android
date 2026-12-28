@@ -11,7 +11,6 @@ import com.tortugapower.audiobookplayer.network.ExternalService
 import com.tortugapower.audiobookplayer.network.ExternalServiceFactory
 import com.tortugapower.audiobookplayer.network.SessionExpiredException
 import com.tortugapower.audiobookplayer.network.StreamFile
-import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
@@ -39,8 +38,8 @@ object MediaServerStreams {
     data class Owner(val item: LibraryItemEntity, val resource: ExternalResourceEntity)
 
     /**
-     * URLs keyed by item uuid; items no saved server can serve are absent. [sessionExpired] is true when a
-     * server rejected the stored token, so playback can say so instead of reporting a generic failure.
+     * URLs keyed by item uuid; items no saved server can serve are absent. [expiredServerId] is the saved server
+     * whose session is over, so playback can offer to sign in again instead of reporting a generic failure.
      * [noFile] holds the items whose server answered but has no file for them (the item is gone, or has
      * several files but was imported as one book): asking again won't change that, unlike a failed lookup.
      * [unreachable] holds the items whose server timed out or couldn't be reached: asking later may work,
@@ -48,15 +47,17 @@ object MediaServerStreams {
      */
     data class Lookup(
         val urls: Map<String, String>,
-        val sessionExpired: Boolean,
+        val expiredServerId: Long?,
         val noFile: Set<String>,
         val unreachable: Set<String> = emptySet(),
-    )
+    ) {
+        val sessionExpired: Boolean get() = expiredServerId != null
+    }
 
     suspend fun lookUp(
         items: List<LibraryItemEntity>,
         libraryDao: LibraryDao,
-        servers: ExternalServerRepository,
+        sessions: MediaServerSessions,
         serviceFor: (ExternalServiceType) -> ExternalService = ExternalServiceFactory::getService,
         timeoutMs: Long = LOOKUP_TIMEOUT_MS,
     ): Lookup {
@@ -72,7 +73,7 @@ object MediaServerStreams {
         val urls = mutableMapOf<String, String>()
         val noFile = mutableSetOf<String>()
         val unreachable = mutableSetOf<String>()
-        var sessionExpired = false
+        var expiredServerId: Long? = null
         // Servers that timed out, couldn't be reached or rejected the token: their other items would fail
         // the same way, one wait each (a folder of single books is one lookup per book).
         val skippedServers = mutableSetOf<Long>()
@@ -81,26 +82,19 @@ object MediaServerStreams {
             // A volume has no file of its own: asked for itself, there's nothing to look up.
             val members = allMembers.filterNot { it.uuid == owner.item.uuid && owner.item.type == ItemType.BOUND }
             if (members.isEmpty()) continue
-            val server = ExternalServiceUtils.serverForResource(servers, owner.resource) ?: continue
+            val server = ExternalServiceUtils.serverForResource(sessions.servers, owner.resource) ?: continue
             if (server.id in skippedServers) {
                 if (server.id in unreachableServers) members.mapTo(unreachable) { it.uuid }
                 continue
             }
             val service = serviceFor(server.type)
             val files = try {
-                // A timeout is a lookup that failed, not one the service answered with "one URL per item".
+                // A timeout is a lookup that failed, not one the service answered with "one URL per item". It covers
+                // renewing the token too, which goes on for the next one to ask.
                 val answer = withTimeoutOrNull(timeoutMs) {
-                    // The session's current token; a 401 is refreshed and asked once more (AbsSessions)
-                    val ask: suspend (String) -> List<StreamFile>? = { service.getStreamFiles(server.url, it, owner.resource.providerId, server.customHeaders) }
-                    val sessions = AbsSessions.currentOrNull
-                    val token = sessions?.tokenFor(server) ?: server.token.orEmpty()
-                    Answer(
-                        try {
-                            ask(token)
-                        } catch (e: SessionExpiredException) {
-                            ask(sessions?.refreshedAfterRejection(server, token) ?: throw e)
-                        }
-                    )
+                    sessions.send(server.id) { ready ->
+                        Answer(service.getStreamFiles(ready.url, ready.token.orEmpty(), owner.resource.providerId, ready.customHeaders))
+                    }
                 }
                 if (answer == null) {
                     Log.w("MediaServerStreams", "Timed out looking up the files of ${owner.resource.providerId}")
@@ -113,7 +107,7 @@ object MediaServerStreams {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SessionExpiredException) {
-                sessionExpired = true
+                expiredServerId = server.id
                 skippedServers += server.id
                 continue
             } catch (e: MalformedJsonException) {
@@ -152,7 +146,7 @@ object MediaServerStreams {
                 if (file != null) urls[member.uuid] = base + file.path else noFile += member.uuid
             }
         }
-        return Lookup(urls, sessionExpired, noFile, unreachable)
+        return Lookup(urls, expiredServerId, noFile, unreachable)
     }
 
     /**
