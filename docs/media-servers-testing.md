@@ -76,3 +76,11 @@ works until it expires, so wait that long before expecting the alert (steps 12 a
 18. Queue several downloads, wait past the token's life: the later ones still download.
 19. Sign in to a 2.x server, update it to 3.0.0: the app keeps working without a password. Signed in with an app from
     before sessions: nothing is said at launch, and playing the book asks to sign in, once.
+
+**A book whose server isn't on this phone** (added on another one; or remove the server here)
+
+20. On PRO and on LITE, play an ABS book → "Server not connected", with the address. Connect goes to the sign-in by
+    itself, and signed in, the book plays. Not with the server's library opening over it.
+21. The same with an address that doesn't answer: the address screen, filled in, with the error. Correct it and sign in:
+    the book plays, and playing it later doesn't ask again.
+22. A Jellyfin book: Connect opens the empty form, and signed in, the book plays.

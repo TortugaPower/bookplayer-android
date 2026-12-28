@@ -372,6 +372,7 @@ class ConnectionFlowViewModelTest {
         assertEquals("the moved server must update its row, not fork", 1, rows.size)
         assertEquals(id, rows.single().id)
         assertEquals("https://moved.example.com:8443/abs", rows.single().url)
+        assertEquals("the books added there still find it", listOf("https://old.example.com:8443/abs"), rows.single().oldAddresses)
         assertEquals("fresh", rows.single().token)
         assertEquals("lib-7", rows.single().selectedLibraryId)
         assertEquals(listOf("stale"), revoked.map { it.token })
@@ -402,6 +403,28 @@ class ConnectionFlowViewModelTest {
         val saved = repository.getServerById(id)!!
         assertEquals("a2" to "r2", saved.token to saved.refreshToken)
         assertEquals(listOf("r1"), revoked.map { it.refreshToken })
+    }
+
+    /** A book's server that isn't on this phone, but whose address the book carries: only the sign-in is left */
+    @Test fun `a server known by its address lands on the password and is saved as a new one`() = runTest(dispatcher) {
+        val mode = ConnectionFlowMode.known(ExternalServiceType.AUDIOBOOKSHELF, "https://abs.example.com")
+        val vm = viewModel(mode = mode)
+        val events = eventsOf(vm)
+
+        vm.present(mode)
+        advanceUntilIdle()
+        assertEquals(listOf<ConnectionFlowEvent>(ConnectionFlowEvent.NavigateTo(ConnectionFlowStep.PASSWORD)), events)
+
+        service.connectResult = ConnectionResult.Success(token = "a1", name = null, userId = "u1", refreshToken = "r1")
+        vm.onUsernameChanged("gianni")
+        vm.onPasswordChanged("pw")
+        vm.signIn()
+        advanceUntilIdle()
+
+        val saved = repository.allServers.first().single()
+        assertEquals("Home", saved.name) // the probed server's
+        assertEquals(listOf("gianni", "a1", "r1"), listOf(saved.username, saved.token, saved.refreshToken))
+        assertTrue("nothing to sign out of", revoked.isEmpty())
     }
 
     @Test fun `a new server isn't connected to by itself`() = runTest(dispatcher) {

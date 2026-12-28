@@ -29,10 +29,6 @@ import java.util.Locale
  * The saved media servers, one section per integration, each with an add button. Adding a server
  * runs the connection flow ([ConnectionFlowSheet]); on success the sheet has already hidden itself
  * and the new server's library opens through [onServerClick].
- *
- * @param initialAddServerType opens the add-server flow for that integration as soon as the screen
- *   appears — the "connect your server" prompt deep-links here for a synced-down book whose server
- *   isn't configured on this device.
  */
 @Composable
 fun MediaServersScreen(
@@ -40,16 +36,11 @@ fun MediaServersScreen(
     externalServerRepository: ExternalServerRepository,
     onBack: () -> Unit,
     onServerClick: (ExternalServerEntity) -> Unit,
-    initialAddServerType: ExternalServiceType? = null,
 ) {
     val servers by viewModel.servers.collectAsState()
     var addServerType by remember { mutableStateOf<ExternalServiceType?>(null) }
     var showServerInfo by remember { mutableStateOf<ExternalServerEntity?>(null) }
     var isEditing by remember { mutableStateOf(false) }
-
-    LaunchedEffect(initialAddServerType) {
-        if (initialAddServerType != null) addServerType = initialAddServerType
-    }
 
     Scaffold(
         topBar = {

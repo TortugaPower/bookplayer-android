@@ -376,6 +376,12 @@ browserdrop/               # standalone library (no :core/:app deps), package co
       browsing's Sign In does the same.
     - A server that's away is asked again until the loaded audio runs out (50 s to a few minutes); a refusal is final
       (`StreamRetryPolicy`). The player never reloads a book by itself: Play on a book that failed does, as on iOS.
+  - **A streamed book whose server isn't on this phone** (connections don't sync, books do) asks for it
+    (`ExternalServiceUtils.missingServerPrompt`), only when connecting one would play it. A signed cloud URL is no
+    reason not to ask: every PRO book has one, and a `stream` book no file behind it. Connect opens the sign-in at the
+    address the book carries as its hostId (every ABS book, and Jellyfin books added where the server hadn't reported
+    its id), then plays the book. A sign-in that ends at another address than it started from keeps the first one
+    (`ExternalServerEntity.oldAddresses`), so the books added there find the server; new books get its current identity.
   - **Virtual (stream) import never guesses a file extension.** List responses carry no audio-file
     metadata, so `ExternalLibraryViewModel.prepareStreamImport` hydrates the selection through
     `ExternalService.getStreamImportInfo` (Jellyfin `Items?Ids=…&Fields=MediaSources,Path`, ABS

@@ -105,7 +105,8 @@ object ExternalServiceUtils {
      * The saved server that can serve [resource], by the stable hostId contract. Candidates are
      * limited to the resource's provider type, then matched by the server's self-reported stable
      * id (case-insensitive — Jellyfin reports lowercase hex; ABS has no id), then by canonical
-     * URL key (covers ABS, servers that never reported an id, and URL-fallback hostIds). No other
+     * URL key (covers ABS, servers that never reported an id, and URL-fallback hostIds), then by an
+     * address the server had before ([ExternalServerEntity.oldAddresses]). No other
      * fallback: null means "this device has no matching server configured", which playback turns
      * into the connect-your-server prompt. The single resolution used by streaming-URL rebuild,
      * downloads, artwork backfill, and external progress push, so "which server
@@ -119,41 +120,46 @@ object ExternalServiceUtils {
         val candidates = servers.allServers.first().filter { it.type == type }
         candidates.find { it.stableId?.equals(hostId, ignoreCase = true) == true }?.let { return it }
         return candidates.find { canonicalServerKey(it.url) == hostId }
+            ?: candidates.find { hostId in it.oldAddresses.orEmpty() }
     }
 
     /**
      * What the connect-your-server dialog needs: the provider type for its copy, and the address
      * the book was imported from when its hostId is one (ABS always; Jellyfin when the server never
      * reported an id) so the user knows which server to add. Null for an id-shaped hostId, which
-     * means nothing to the user.
+     * means nothing to the user. [bookUuid] plays once the server is connected.
      */
-    data class MissingServer(val type: ExternalServiceType, val address: String?)
+    data class MissingServer(val type: ExternalServiceType, val address: String?, val bookUuid: String)
 
     /**
-     * The server to prompt "connect your server" for, or null when this isn't that case: the
-     * item is a media-server item (has a non-hardcover resource), has no local audio, and no
-     * configured server resolves its hostId — i.e. the book synced down but the server config
-     * (per-device) didn't. The pure decision behind PlaybackManager's connect-your-server dialog,
-     * extracted here so it's testable without the playback singleton.
+     * The server to prompt "connect your server" for, or null when connecting one wouldn't help: the book has
+     * local audio, isn't one that streams, may have a cloud copy, or its server is configured. The pure decision
+     * behind PlaybackManager's connect-your-server dialog, extracted here so it's testable without the playback
+     * singleton.
+     *
+     * [hasRemoteUrl] alone doesn't make a cloud copy: the API signs a link for every PRO book, and one that was only
+     * ever streamed has no file behind it. [connectionLost]: the link failed for lack of a connection, so it may have
+     * (a volume keeps its stream link after its files are uploaded).
      */
     suspend fun missingServerPrompt(
         servers: ExternalServerRepository,
         resources: List<ExternalResourceEntity>,
         hasLocalFile: Boolean,
         hasRemoteUrl: Boolean,
+        connectionLost: Boolean = false,
     ): MissingServer? {
-        // Any other playback source disqualifies the prompt: local audio, or a cloud copy
-        // (a streamed book whose file is in the cloud — uploaded after a download, or piped by 1.2 —
-        // keeps a BookPlayer remoteURL: a transient failure there must show the generic error, not
-        // "connect your server").
-        if (hasLocalFile || hasRemoteUrl) return null
-        val resource = resources.firstOrNull { it.providerName != "hardcover" } ?: return null
+        if (hasLocalFile) return null
+        val resource = resources.firstOrNull(MediaServerStreams::streams) ?: return null
+        if (hasRemoteUrl && (connectionLost || resource.syncStatus != ExternalResourceEntity.STATUS_STREAM)) return null
         if (serverForResource(servers, resource) != null) return null
         val type = serviceTypeFor(resource.providerName) ?: return null
         val address = resource.hostId?.takeIf {
             it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
         }
-        return MissingServer(type, address)
+        // An ABS book knows its server by address only. 1.1.3 to 1.2.x stored "server-settings" for every server
+        // (MIGRATION_10_11 leaves those books as they are): no sign-in would match it.
+        if (type == ExternalServiceType.AUDIOBOOKSHELF && address == null) return null
+        return MissingServer(type, address, resource.libraryItemUuid)
     }
 
     /**

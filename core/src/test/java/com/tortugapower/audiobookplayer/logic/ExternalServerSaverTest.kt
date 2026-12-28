@@ -68,6 +68,27 @@ class ExternalServerSaverTest {
         assertEquals(mapOf("CF-Access-Client-Id" to "abc"), stored.customHeaders)
     }
 
+    /** Its books carry the address they were added from, so they have to find it after it moves, also twice and back */
+    @Test fun `a server that moves keeps the addresses it had`() = runBlocking {
+        suspend fun movedTo(url: String, from: String) =
+            ExternalServerSaver.save(repository, signIn().copy(url = url, startedFrom = from, replacingId = rows().single().id)).server.oldAddresses
+
+        ExternalServerSaver.save(repository, signIn(url = "http://192.168.1.10:13378"))
+        assertNull(rows().single().oldAddresses)
+
+        assertEquals(listOf("http://192.168.1.10:13378"), movedTo("http://192.168.1.23:13378", from = "http://192.168.1.10:13378/"))
+        assertEquals(
+            listOf("http://192.168.1.10:13378", "http://192.168.1.23:13378"),
+            movedTo("https://abs.example.com", from = "http://192.168.1.23:13378")
+        )
+        assertEquals("signed in again where it is", 2, movedTo("https://abs.example.com", from = "https://abs.example.com")?.size)
+        assertEquals(
+            listOf("http://192.168.1.23:13378", "https://abs.example.com"),
+            movedTo("http://192.168.1.10:13378", from = "https://abs.example.com")
+        )
+        assertEquals(1, rows().size)
+    }
+
     @Test fun `re-auth of the same account replaces the row and keeps id, library and stable id`() = runBlocking {
         val first = ExternalServerSaver.save(repository, signIn(token = "old")).server
         repository.updateServer(first.id) { it.copy(name = "Cabin", selectedLibraryId = "lib-7") }

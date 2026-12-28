@@ -1,5 +1,6 @@
 package com.tortugapower.audiobookplayer.ui.screens
 
+import android.content.Context
 import android.app.Application
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
@@ -59,6 +60,7 @@ import com.tortugapower.audiobookplayer.repository.RoomSyncTaskRepository
 import com.tortugapower.audiobookplayer.repository.SyncingLibraryRepository
 import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
+import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
 import com.tortugapower.audiobookplayer.ui.screens.settings.connection.ConnectionFlowSheet
 import com.tortugapower.audiobookplayer.viewmodel.ConnectionFlowMode
 import androidx.compose.ui.unit.dp
@@ -144,8 +146,7 @@ private fun ExpiredStreamAlert(servers: ExternalServerRepository) {
             onDismiss = { PlaybackManager.clearExpiredStream() },
             onSignedIn = {
                 PlaybackManager.clearExpiredStream()
-                // Unless another one was started meanwhile, in the car say
-                if (PlaybackManager.currentItem.value?.uuid == stream.bookUuid) PlaybackManager.playItemByPath(context, stream.bookUuid)
+                playUnlessPlaying(context, stream.bookUuid)
             },
         )
         return
@@ -165,6 +166,64 @@ private fun ExpiredStreamAlert(servers: ExternalServerRepository) {
             }
         }
     )
+}
+
+/**
+ * A streamed book whose media server isn't on this phone: connections stay on the phone that made them, only the book
+ * syncs. Connect opens the sign-in, at the server's address when the book carries it, and then plays the book.
+ */
+@Composable
+private fun MissingServerAlert(servers: ExternalServerRepository) {
+    val context = LocalContext.current
+    val missingServer by PlaybackManager.missingExternalServer.collectAsStateWithLifecycle()
+    val missing = missingServer ?: return
+    var signingIn by rememberSaveable(missing.bookUuid) { mutableStateOf(false) }
+
+    if (signingIn) {
+        ConnectionFlowSheet(
+            type = missing.type,
+            mode = missing.address?.let { ConnectionFlowMode.known(missing.type, it) } ?: ConnectionFlowMode.AddServer,
+            externalServerRepository = servers,
+            onDismiss = { PlaybackManager.clearMissingExternalServer() },
+            onSignedIn = {
+                PlaybackManager.clearMissingExternalServer()
+                playUnlessPlaying(context, missing.bookUuid)
+            },
+        )
+        return
+    }
+    val provider = when (missing.type) {
+        ExternalServiceType.JELLYFIN -> "Jellyfin"
+        ExternalServiceType.AUDIOBOOKSHELF -> "Audiobookshelf"
+    }
+    AlertDialog(
+        onDismissRequest = { PlaybackManager.clearMissingExternalServer() },
+        title = { Text(stringResource(id = R.string.external_server_missing_title)) },
+        text = {
+            Text(
+                missing.address?.let { stringResource(id = R.string.external_server_missing_message_address, provider, it) }
+                    ?: stringResource(id = R.string.external_server_missing_message, provider)
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { signingIn = true }) {
+                Text(stringResource(id = R.string.external_server_missing_connect))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { PlaybackManager.clearMissingExternalServer() }) {
+                Text(stringResource(id = R.string.common_cancel))
+            }
+        }
+    )
+}
+
+/**
+ * After a sign-in, plays the book it was for, unless another one was started meanwhile, in the car say. Only a playing
+ * one counts: coming back from a password manager can sync, which makes the account's last played book the current one.
+ */
+private fun playUnlessPlaying(context: Context, bookUuid: String) {
+    if (!PlaybackManager.isPlaying.value) PlaybackManager.playItemByPath(context, bookUuid)
 }
 
 @Composable
@@ -278,44 +337,8 @@ fun MainScreen() {
     var showMediaServersFlow by remember { mutableStateOf(false) }
     // The open Transfer from Computer session, if any: a new key per opening is a new session.
     var transferSessionKey by rememberSaveable { mutableStateOf<String?>(null) }
-    var mediaServersInitialType by remember { mutableStateOf<com.tortugapower.audiobookplayer.database.entities.ExternalServiceType?>(null) }
 
-    // A synced-down media-server book whose server isn't configured on THIS device (configs are
-    // per-device; only the stable hostId syncs): prompt to connect it, deep-linking into the
-    // Media Servers flow. Emitted only from a real play attempt, mutually exclusive with the
-    // generic playback error.
-    val missingExternalServer by PlaybackManager.missingExternalServer.collectAsStateWithLifecycle()
-    missingExternalServer?.let { missing ->
-        val providerType = missing.type
-        val providerName = when (providerType) {
-            com.tortugapower.audiobookplayer.database.entities.ExternalServiceType.JELLYFIN -> "Jellyfin"
-            com.tortugapower.audiobookplayer.database.entities.ExternalServiceType.AUDIOBOOKSHELF -> "Audiobookshelf"
-        }
-        AlertDialog(
-            onDismissRequest = { PlaybackManager.clearMissingExternalServer() },
-            title = { Text(stringResource(id = R.string.external_server_missing_title)) },
-            text = {
-                Text(
-                    missing.address?.let { stringResource(id = R.string.external_server_missing_message_address, providerName, it) }
-                        ?: stringResource(id = R.string.external_server_missing_message, providerName)
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    PlaybackManager.clearMissingExternalServer()
-                    mediaServersInitialType = providerType
-                    showMediaServersFlow = true
-                }) {
-                    Text(stringResource(id = R.string.external_server_missing_connect))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { PlaybackManager.clearMissingExternalServer() }) {
-                    Text(stringResource(id = R.string.common_cancel))
-                }
-            }
-        )
-    }
+    MissingServerAlert(externalServerRepository)
 
     // Cold-start readiness (first local library load) is handled by MainActivity holding the OS splash
     // (setKeepOnScreenCondition on libraryViewModel.isReady): the real splash stays up until the library
@@ -726,11 +749,7 @@ fun MainScreen() {
                         externalServerRepository = externalServerRepository,
                         externalLibraryRepository = externalLibraryRepository,
                         importViewModel = importViewModel,
-                        onDismiss = {
-                            showMediaServersFlow = false
-                            mediaServersInitialType = null
-                        },
-                        initialAddServerType = mediaServersInitialType,
+                        onDismiss = { showMediaServersFlow = false },
                     )
                 }
               }
