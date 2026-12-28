@@ -206,8 +206,7 @@ class PlayerViewModel(
     fun toggleFinished() {
         val item = PlaybackManager.currentItem.value ?: return
         viewModelScope.launch {
-            // Not ready (loading, a stream that failed): the stored row's, which playback saves keep; this copy's is
-            // the position it loaded at
+            // Not ready (loading, a stream that failed): the stored row's, which playback saves keep
             val position = PlaybackManager.loadedPositionSeconds()
                 ?: repository.getItemById(item.uuid)?.currentTime
                 ?: item.currentTime

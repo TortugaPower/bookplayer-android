@@ -1042,7 +1042,8 @@ object PlaybackManager {
         val totalDuration = item?.duration ?: playable.duration
         val reachedEnd = forceFinished || FinishedPolicy.isAtEnd(currentPos, totalDuration)
         // The player's copy too, as on iOS: the player's Mark as finished/unfinished reads the flag, and a listing asks
-        // it whether the server's last play is newer (ContentsListing), which this device's own isn't
+        // it whether the server's last play is newer (ContentsListing), which this device's own isn't. Not its
+        // percentage, which nothing reads from it.
         if (reachedEnd) item?.isFinished = true
         item?.currentTime = currentPos
         item?.lastPlayDate = System.currentTimeMillis()
