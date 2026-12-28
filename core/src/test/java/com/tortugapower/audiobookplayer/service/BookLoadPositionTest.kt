@@ -97,18 +97,20 @@ class BookLoadPositionTest {
         assertEquals("the book left behind doesn't take the player back", "local", loaded())
         assertEquals("local", PlaybackManager.currentItem.value?.uuid)
 
-        // One picked in the car, until the session has put it in the player
-        runBlocking { PlaybackManager.resolveSessionMediaItems(app.context, "last.m4b") }
-        PlaybackManager.pause()
+        // In the car a book is picked by its path. A row can be older than the library: its book is gone since.
+        val listenedTo = PlaybackManager.currentWholeBookMs()
+        pickInTheCar("gone.wav")
         idle(300)
-        assertEquals("the car's pick keeps its place", 700.0, saved("last"), 0.0)
-        play("local")
-        waitUntil("the second book plays") { isPlaying("local") }
+        assertEquals("the book playing plays on", "local", loaded())
+        assertTrue("from where it was", PlaybackManager.currentWholeBookMs() >= listenedTo)
 
-        // A slow book left for one picked in the car, then for none (its file is being deleted)
-        play("left-in-car")
-        runBlocking { PlaybackManager.resolveSessionMediaItems(app.context, "local.wav") }
+        // A slow book picked there is left for another pick, then a slow one for none (its file is being deleted)
+        pickInTheCar("left-in-car.m4b")
+        waitUntil("it's the current one") { PlaybackManager.currentItem.value?.uuid == "left-in-car" }
+        pickInTheCar("local.wav")
+        waitUntil("the second one is") { PlaybackManager.currentItem.value?.uuid == "local" }
         answer("left-in-car")
+        assertEquals("the first doesn't take the player back", "local", loaded())
         assertEquals("local", PlaybackManager.currentItem.value?.uuid)
         play("unloaded")
         PlaybackManager.stopAndUnloadCurrentItem(app.context)
@@ -151,6 +153,7 @@ class BookLoadPositionTest {
     }
 
     private fun play(uuid: String) = app.play(uuid)
+    private fun pickInTheCar(path: String) = PlaybackManager.playItemByPath(app.context, path, showPlayer = false)
     private fun isPlaying(uuid: String) = app.isPlaying(uuid)
     private fun loaded() = app.loaded()
     private fun saved(uuid: String) = app.saved(uuid)

@@ -1351,7 +1351,7 @@ object PlaybackManager {
     }
 
     /** Builds the in-memory playback model (chapters, artwork back-fill, timeline) for [item]. Off the
-     *  main thread. Shared by [playItem] and the Android Auto browse resolver. */
+     *  main thread. */
     private suspend fun buildPlayableModel(
         context: Context,
         item: LibraryItemEntity,
@@ -1378,57 +1378,6 @@ object PlaybackManager {
         // (doesn't block play start). Single book refreshes its timeline live; bound persists for reload.
         extractRemoteChaptersInBackground(context, refreshedItem, isBound)
         Pair(p, refreshedItem)
-    }
-
-    /** File media items + start position, for an external session (Android Auto) to set on the player. */
-    data class SessionMediaItems(val items: List<MediaItem>, val startIndex: Int, val startPositionMs: Long)
-
-    /**
-     * Android Auto browse-play: load [path], set up the playback MODEL + player settings (currentItem/
-     * playable/timeline for [com.tortugapower.audiobookplayer.service.BookTimelinePlayer] virtualization,
-     * speed/volume), and RETURN the file media items + start position for the SESSION to set on its player
-     * itself. We must NOT set the player here (the session does that from the return value): pushing an
-     * empty/non-idle playlist would crash `SimpleBasePlayer.getState`. Returns null if [path] can't resolve.
-     */
-    suspend fun resolveSessionMediaItems(context: Context, path: String): SessionMediaItems? {
-        val item = getRepository(context).getItemByPath(path) ?: return null
-        if (_currentItem.value?.uuid != item.uuid) updateProgress(context)
-        // A browse-play is a MANUAL tap, never an autoplay transition — same rule as playItem (a
-        // finished book restarts from 0:00 regardless of the autoplay-restart preference). Picking
-        // another book is a load, though: its play doesn't re-arm the auto sleep timer (iOS CarPlay).
-        val isLoad = isLoadPlay(autoplay = true, item.uuid, _currentItem.value?.uuid)
-        if (shouldRestartFromZero(item.isFinished, fromBeginning = false, isAutoplayTransition = false, autoplayRestartFinished = autoplayRestartFinished)) {
-            item.currentTime = 0.0; item.isFinished = false; item.percentCompleted = 0.0
-            getRepository(context).updateItemProgress(item.uuid, 0.0, false)
-        }
-        val processedDir = File(context.filesDir, "Processed")
-        val isBound = item.type == com.tortugapower.audiobookplayer.database.entities.ItemType.BOUND
-        // A browse-play in the car is the user's own pick.
-        val load = Load(userInitiated = true)
-        val (playable, refreshedItem) = buildPlayableModel(context, item, isBound, processedDir, load)
-        val mediaItems = buildMediaItems(playable, processedDir)
-        if (mediaItems.isEmpty()) return null
-        // Only a pick that resolved loads anything: after a failed one the session keeps the loaded book
-        PlaybackSettingsManager.setLastItemUuid(context, item.uuid)
-        val speed = speedFor(context, refreshedItem)
-
-        // As in playItem: the player still holds the book before, until the session sets these files on it
-        loadJob?.cancel()
-        _isTransitioning.value = true
-        loadPlayPending = isLoad
-        lastLoad = load
-
-        _currentItem.value = refreshedItem
-        updateProgress(context)
-        _currentPlayable.value = playable
-        _currentTimeline.value = if (isBound) playable.timeline else null
-        val local = if (isBound) playable.timeline.toLocal((refreshedItem.currentTime * 1000).toLong())
-                    else BoundTimeline.PlayerPosition(0, (refreshedItem.currentTime * 1000).toLong())
-        _positionMs.value = (refreshedItem.currentTime * 1000).toLong()
-        _playbackSpeed.value = speed
-        player?.setPlaybackSpeed(speed)
-        applyVolume(_volumeBoost.value, _playbackVolume.value)
-        return SessionMediaItems(mediaItems, local.mediaItemIndex, local.positionMs)
     }
 
     /** Pause playback (no-op if already paused). Used by the sleep timer so it never accidentally resumes. */
