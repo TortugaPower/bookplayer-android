@@ -431,6 +431,7 @@ class AudioPlayerService : MediaPlaybackService() {
         // A row picked in the car (mediaId "item:<path>") is a tap in the library: PlaybackManager loads and plays it. So
         // the last book picked is the one that plays, in the car or on the phone, and a row whose book is gone since
         // changes nothing. The session gets no files to set: media3 leaves the player as it is when the future fails.
+        // (A request that only prepares a book plays it too: it can't be told from a pick here. Android Auto sends picks.)
         // PlaybackManager's OWN setMediaItems uses uuid mediaIds (parse -> Unknown) and falls through to super.
         override fun onSetMediaItems(
             mediaSession: MediaSession,
