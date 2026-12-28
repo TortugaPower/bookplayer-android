@@ -1044,14 +1044,15 @@ object PlaybackManager {
         // The player's copy too, as on iOS: the player's Mark as finished/unfinished reads the flag, and a listing asks
         // it whether the server's last play is newer (ContentsListing), which this device's own isn't. Not its
         // percentage, which nothing reads from it.
+        val playedAt = System.currentTimeMillis()
         if (reachedEnd) item?.isFinished = true
         item?.currentTime = currentPos
-        item?.lastPlayDate = System.currentTimeMillis()
+        item?.lastPlayDate = playedAt
 
         // Never un-finishes the book, as iOS's playback saves don't: Mark as unfinished, the library's Jump to start
         // and a restart from 0 do
         return scope.launch(Dispatchers.IO) {
-            getRepository(context).savePlaybackProgress(playable.uuid, currentPos, reachedEnd)
+            getRepository(context).savePlaybackProgress(playable.uuid, currentPos, reachedEnd, playedAt)
         }
     }
 

@@ -58,10 +58,11 @@ class PlayDateTest {
         val played = row("there")
         assertEquals("the place it paused at", PlaybackManager.currentWholeBookMs() / 1000.0, played.currentTime, 1.0)
 
+        val inThePlayer = PlaybackManager.currentItem.value!!
+        assertEquals("the player's copy too", played.currentTime to played.lastPlayDate, inThePlayer.currentTime to inThePlayer.lastPlayDate)
+
         // Neither this play, listed back, nor an older one of another book changes what the player holds
-        val inThePlayer = PlaybackManager.currentItem.value
-        // (its row is dated a moment after the player's copy, which can be the next second)
-        list(last = server("there", at = played.currentTime, playedAt = played.lastPlayDate!! / 1000 + 1))
+        list(last = server("there", at = played.currentTime, playedAt = played.lastPlayDate!! / 1000))
         app.idle(500)
         assertSame("the book isn't loaded again", inThePlayer, PlaybackManager.currentItem.value)
         list(last = server("here", at = 9_100.0, playedAt = hourAgo + 60))
