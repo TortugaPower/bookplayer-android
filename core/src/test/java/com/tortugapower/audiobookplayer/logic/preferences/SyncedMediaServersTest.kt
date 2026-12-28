@@ -285,6 +285,21 @@ class SyncedMediaServersTest {
         }
     }
 
+    @Test fun `removed and added again, a device without the server's id stays signed in`() = runBlocking {
+        val (phone, tablet) = Device() to Device()
+        for (device in devices) device.servers.saveServer(jellyfin.copy(stableId = null))
+        for (device in devices) device.sync()
+
+        phone.synced.remove(phone.servers.allServers.first().single())
+        val again = phone.signIn(jellyfin)
+        for (device in devices) device.sync()
+        assertEquals(List(2) { listOf(jellyfin.url) }, devices.map { it.saved() })
+
+        phone.synced.remove(again)
+        for (device in devices) device.sync()
+        for (device in devices) assertTrue(device.saved().isEmpty() && device.offered().isEmpty())
+    }
+
     /** The usual way to fix a connection. The marks it left on the account are still there when the others pull it all */
     @Test fun `removed and added again, the other devices stay signed in, new to the account or back on it`() = runBlocking {
         for (server in listOf(jellyfin, jellyfin.copy(username = "ana"), jellyfin.copy(username = "bruno"), jellyfin.copy(username = "c"), abs)) {

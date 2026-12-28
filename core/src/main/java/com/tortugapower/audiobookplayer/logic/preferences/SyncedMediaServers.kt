@@ -94,7 +94,11 @@ class SyncedMediaServers(
      */
     suspend fun afterPull() {
         val stored = store.observeAll().first()
-        val (removed, kept) = servers.allServers.first().partition { stored[keyOf(it)]?.let(SyncedMediaServer::isRemoved) == true }
+        val known = live(stored).values
+        val (removed, kept) = servers.allServers.first().partition { saved ->
+            // Not one added again: by now the account can have its id, and this row only its address
+            stored[keyOf(saved)]?.let(SyncedMediaServer::isRemoved) == true && known.none { isSame(it, saved) }
+        }
         removed.forEach { drop(it) }
         if (store.getString(SAVED_BEFORE_KEY) == null) {
             kept.filter { keyOf(it) !in stored }.forEach { put(it) }
