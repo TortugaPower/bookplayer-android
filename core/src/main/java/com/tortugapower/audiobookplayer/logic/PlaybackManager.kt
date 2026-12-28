@@ -1217,6 +1217,7 @@ object PlaybackManager {
             val mediaItems = buildMediaItems(playable, processedDir, headers)
             // This book's speed (per-book unless Global Speed Control is on); applied below.
             val speed = speedFor(context, refreshedItem)
+            connectedPlayer() // a book opened from a widget or a link can be ready before it, as the app starts
             _currentItem.value = refreshedItem
             if (mediaItems.isNotEmpty()) {
                 // From here to setMediaItems nothing may suspend: a position read in between would be the book before's
@@ -1405,7 +1406,12 @@ object PlaybackManager {
         val mediaItems = buildMediaItems(playable, processedDir, null)
         if (mediaItems.isEmpty()) return null
         // Only a pick that resolved loads anything: after a failed one the session keeps the loaded book
+        PlaybackSettingsManager.setLastItemUuid(context, item.uuid)
+        val speed = speedFor(context, refreshedItem)
+
+        // As in playItem: the player still holds the book before, until the session sets these files on it
         loadJob?.cancel()
+        _isTransitioning.value = true
         loadPlayPending = isLoad
         lastLoadUserInitiated = true
 
@@ -1415,9 +1421,8 @@ object PlaybackManager {
         val local = if (isBound) playable.timeline.toLocal((refreshedItem.currentTime * 1000).toLong())
                     else BoundTimeline.PlayerPosition(0, (refreshedItem.currentTime * 1000).toLong())
         _positionMs.value = (refreshedItem.currentTime * 1000).toLong()
-        PlaybackSettingsManager.setLastItemUuid(context, item.uuid)
-        _playbackSpeed.value = speedFor(context, refreshedItem)
-        player?.setPlaybackSpeed(_playbackSpeed.value)
+        _playbackSpeed.value = speed
+        player?.setPlaybackSpeed(speed)
         applyVolume(_volumeBoost.value, _playbackVolume.value)
         return SessionMediaItems(mediaItems, local.mediaItemIndex, local.positionMs)
     }
@@ -1550,9 +1555,14 @@ object PlaybackManager {
      */
     suspend fun awaitPlayer(timeoutMs: Long = 5_000): Player? {
         return kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
-            while (player == null) kotlinx.coroutines.delay(50)
-            restoreSettled.await()
-            player
+            connectedPlayer().also { restoreSettled.await() }
+        }
+    }
+
+    private suspend fun connectedPlayer(): Player {
+        while (true) {
+            player?.let { return it }
+            delay(50)
         }
     }
 

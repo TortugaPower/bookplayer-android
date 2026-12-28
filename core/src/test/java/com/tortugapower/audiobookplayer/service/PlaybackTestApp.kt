@@ -1,0 +1,142 @@
+package com.tortugapower.audiobookplayer.service
+
+import android.app.Application
+import android.app.PendingIntent
+import android.content.ComponentName
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Looper
+import androidx.media3.common.Player
+import androidx.media3.session.CommandButton
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaSessionService
+import androidx.test.core.app.ApplicationProvider
+import com.tortugapower.audiobookplayer.core.CoreContext
+import com.tortugapower.audiobookplayer.database.AppDatabase
+import com.tortugapower.audiobookplayer.database.entities.AccountEntity
+import com.tortugapower.audiobookplayer.database.entities.AccountTier
+import com.tortugapower.audiobookplayer.database.entities.ExternalResourceEntity
+import com.tortugapower.audiobookplayer.database.entities.ItemType
+import com.tortugapower.audiobookplayer.database.entities.LibraryItemEntity
+import com.tortugapower.audiobookplayer.logic.ExternalServiceUtils
+import com.tortugapower.audiobookplayer.logic.PlaybackManager
+import com.tortugapower.audiobookplayer.logic.PlaybackSettingsManager
+import com.tortugapower.audiobookplayer.logic.StorageMonitor
+import com.tortugapower.audiobookplayer.network.NetworkConstants
+import com.tortugapower.audiobookplayer.repository.RoomLibraryRepository
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertTrue
+import org.robolectric.Robolectric
+import org.robolectric.Shadows.shadowOf
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.time.Duration
+
+/**
+ * The app's own [PlaybackManager], session service and ExoPlayer, for a test to use as the user does.
+ *
+ * [PlaybackManager] is one object for the process, and restores the last book once. So a test class that starts it has
+ * one test, in a `@Config(sdk)` no other such class uses: each SDK gets its own copy of the app's classes.
+ */
+class PlaybackTestApp {
+
+    class Service : MediaPlaybackService() {
+        override fun createSessionActivity(): PendingIntent? = null
+        override fun createSessionCallback(): BaseLibrarySessionCallback = object : BaseLibrarySessionCallback() {}
+        override fun buildMediaButtonPreferences(): List<CommandButton> = emptyList()
+    }
+
+    val context: Application = ApplicationProvider.getApplicationContext()
+    val database by lazy { AppDatabase.getDatabase(context) }
+    val repository by lazy { RoomLibraryRepository(context, database.libraryDao()) }
+
+    /** Before the books are added. [cloudUrl]: what answers as BookPlayer's API, for a PRO account. */
+    fun setUp(cloudUrl: String) = runBlocking {
+        StorageMonitor.availableBytesProvider = { Long.MAX_VALUE } // Robolectric's disk is full, and nothing plays then
+        CoreContext.init(context)
+        NetworkConstants.configure(cloudUrl, "key")
+        File(context.filesDir, "Processed").mkdirs()
+        database.accountDao().saveAccount(AccountEntity(id = "1", email = "a@example.com", apiToken = "token", tier = AccountTier.PRO))
+    }
+
+    fun start(lastPlayed: String?) {
+        runBlocking { PlaybackSettingsManager.setLastItemUuid(context, lastPlayed) }
+        val component = ComponentName(context, Service::class.java)
+        shadowOf(context.packageManager).run {
+            addServiceIfNotPresent(component)
+            listOf(MediaLibraryService.SERVICE_INTERFACE, MediaSessionService.SERVICE_INTERFACE)
+                .forEach { addIntentFilterForService(component, IntentFilter(it)) }
+        }
+        val service = Robolectric.buildService(Service::class.java).create().get()
+        shadowOf(context).setComponentNameAndServiceForBindService(
+            component, service.onBind(Intent(MediaLibraryService.SERVICE_INTERFACE).setComponent(component))
+        )
+        PlaybackManager.initialize(context, repository, component)
+    }
+
+    fun addDownloaded(uuid: String, at: Double, seconds: Int) = runBlocking {
+        // Its zeros take no space on the disk
+        RandomAccessFile(File(context.filesDir, "Processed/$uuid.wav"), "rw").use {
+            it.write(wavHeader(seconds))
+            it.setLength(44 + seconds * 8_000L)
+        }
+        database.libraryDao().insertItem(book(uuid, at, seconds))
+    }
+
+    /** A book of 1,000 seconds, on the AudiobookShelf at [serverUrl] under the same id */
+    fun addStreamed(uuid: String, at: Double, serverUrl: String) = runBlocking {
+        database.libraryDao().insertItem(book(uuid, at, STREAMED_SECONDS))
+        database.libraryDao().insertExternalResource(
+            ExternalResourceEntity(
+                providerName = "audiobookshelf", providerId = uuid, syncStatus = "stream", libraryItemUuid = uuid,
+                hostId = ExternalServiceUtils.canonicalServerKey(serverUrl)
+            )
+        )
+    }
+
+    private fun book(uuid: String, at: Double, seconds: Int) = LibraryItemEntity(
+        uuid = uuid, title = uuid, duration = seconds.toDouble(), currentTime = at, relativePath = "$uuid.wav", type = ItemType.BOOK
+    )
+
+    fun play(uuid: String) = PlaybackManager.playItem(context, runBlocking { repository.getItemById(uuid)!! })
+    fun saved(uuid: String) = runBlocking { repository.getItemById(uuid)!!.currentTime }
+    fun loaded() = PlaybackManager.player?.currentMediaItem?.mediaId
+    fun isPlaying(uuid: String) = loaded() == uuid && PlaybackManager.player?.playbackState == Player.STATE_READY
+
+    /** The app's main thread and its clock, with the time its other threads need. Sound plays hundreds of times faster. */
+    fun idle(ms: Long, until: () -> Boolean = { false }): Boolean {
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) {
+            if (until()) return true
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
+            Thread.sleep(10)
+        }
+        return until()
+    }
+
+    fun waitUntil(what: String, condition: () -> Boolean) =
+        assertTrue("$what (now ${loaded()}, ${PlaybackManager.playbackError.value})", idle(20_000, condition))
+
+    companion object {
+        const val STREAMED_SECONDS = 1_000
+
+        /** The file of a book added with [addStreamed] */
+        val streamedSound by lazy { wavHeader(STREAMED_SECONDS) + ByteArray(STREAMED_SECONDS * 8_000) }
+
+        /** What AudiobookShelf answers about one */
+        fun expandedItem(uuid: String) =
+            """{"id":"$uuid","media":{"tracks":[{"index":1,"ino":"1","contentUrl":"/api/items/$uuid/file/1",
+            "metadata":{"filename":"$uuid.wav"}}]}}"""
+
+        /** 8,000 one-byte samples a second */
+        private fun wavHeader(seconds: Int): ByteArray {
+            val size = seconds * 8_000
+            return ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+                .put("RIFF".toByteArray()).putInt(36 + size).put("WAVEfmt ".toByteArray()).putInt(16)
+                .putShort(1).putShort(1).putInt(8_000).putInt(8_000).putShort(1).putShort(8)
+                .put("data".toByteArray()).putInt(size).array()
+        }
+    }
+}
