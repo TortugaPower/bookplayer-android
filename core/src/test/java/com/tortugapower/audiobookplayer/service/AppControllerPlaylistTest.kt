@@ -204,11 +204,17 @@ class AppControllerPlaylistTest {
     }
 
     @Test fun `only the app's own controller goes without the playlist`() {
-        val car = MediaSession.ControllerInfo.createTestOnlyControllerInfo(
-            "com.google.android.projection.gearhead", 1, 1, 1, 1, /* trusted= */ true, Bundle.EMPTY, true
+        fun other(packageName: String, hints: Bundle = Bundle.EMPTY) = MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+            packageName, 1, 1, 1, 1, /* trusted= */ true, hints, true
+        )
+        val car = other("com.google.android.projection.gearhead")
+        // media3's own, in the app's package: the lock screen and headphones get what it may see
+        val notification = other(
+            context.packageName, Bundle().apply { putBoolean("androidx.media3.session.MediaNotificationManager", true) }
         )
 
         assertTrue(callback.playerCommandsFor(session, car).contains(Player.COMMAND_GET_TIMELINE))
+        assertTrue(callback.playerCommandsFor(session, notification).contains(Player.COMMAND_GET_TIMELINE))
         assertFalse(controller.isCommandAvailable(Player.COMMAND_GET_TIMELINE))
     }
 }
