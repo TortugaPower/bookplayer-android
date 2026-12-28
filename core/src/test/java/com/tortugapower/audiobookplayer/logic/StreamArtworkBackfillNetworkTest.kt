@@ -83,7 +83,7 @@ class StreamArtworkBackfillNetworkTest {
         elsewhere.enqueue(MockResponse().setBody("jpeg-bytes"))
         val dao = AppDatabase.getDatabase(context).libraryDao()
 
-        assertTrue(StreamArtworkBackfill.backfill(context, dao, item, serverRepository()))
+        assertTrue(StreamArtworkBackfill.backfill(context, dao, item, MediaServerSessions(serverRepository())))
 
         val first = mediaServer.takeRequest()
         assertEquals("/Items/jf-9/Images/Primary", first.path)

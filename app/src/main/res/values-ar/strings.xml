@@ -348,7 +348,6 @@
     <string name="media_servers_error_server_not_found">لم يتم العثور على الخادم</string>
     <string name="media_servers_error_failed_to_fetch_library">فشل جلب المكتبة</string>
     <string name="media_servers_error_session_expired">انتهت صلاحية جلستك لخادم %1$s. سجّل الدخول مرة أخرى للمتابعة.</string>
-    <string name="playback_error_session_expired">فشل التشغيل: انتهت صلاحية جلسة خادم الوسائط. سجّل الدخول مرة أخرى من خوادم الوسائط.</string>
 
     <!-- External Library Screen -->
     <string name="external_library_selected_items_count">تم تحديد %1$d</string>

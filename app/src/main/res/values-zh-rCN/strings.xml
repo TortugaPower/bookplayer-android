@@ -334,7 +334,6 @@
     <string name="media_servers_error_server_not_found">未找到服务器</string>
     <string name="media_servers_error_failed_to_fetch_library">获取媒体库失败</string>
     <string name="media_servers_error_session_expired">您在 %1$s 的会话已过期。请重新登录以继续。</string>
-    <string name="playback_error_session_expired">播放失败：您的媒体服务器会话已过期。请从媒体服务器重新登录。</string>
 
     <!-- External Library Screen -->
     <string name="external_library_selected_items_count">已选择 %1$d 项</string>

@@ -10,6 +10,7 @@ import com.tortugapower.audiobookplayer.logic.ConnectionRouting
 import com.tortugapower.audiobookplayer.logic.ExternalServerSaver
 import com.tortugapower.audiobookplayer.logic.ExternalServiceUtils
 import com.tortugapower.audiobookplayer.logic.JellyfinQuickConnect
+import com.tortugapower.audiobookplayer.logic.MediaServerSessions
 import com.tortugapower.audiobookplayer.logic.ServerAddress
 import com.tortugapower.audiobookplayer.network.AlternativeSignIn
 import com.tortugapower.audiobookplayer.network.ConnectionError
@@ -113,7 +114,7 @@ data class ConnectionFlowUiState(
  */
 class ConnectionFlowViewModel(
     val type: ExternalServiceType,
-    private val mode: ConnectionFlowMode,
+    initialMode: ConnectionFlowMode,
     private val repository: ExternalServerRepository,
     private val service: ExternalService = ExternalServiceFactory.getService(type),
     /**
@@ -121,10 +122,11 @@ class ConnectionFlowViewModel(
      * requirement: when false, SSO is not offered and an SSO-only server fails Connect with the reason.
      */
     private val ssoAvailableOnDevice: () -> Boolean = { false },
-    private val revokeStaleToken: suspend (ExternalServerEntity) -> Unit = { stale ->
-        stale.token?.let { ExternalServiceFactory.getService(stale.type).revokeToken(stale.url, it, stale.customHeaders) }
-    },
+    private val revokeStaleToken: (ExternalServerEntity) -> Unit = { MediaServerSessions.shared().end(it) },
 ) : ViewModel() {
+
+    /** What the sheet is up for. It outlives the sheet, so each [present] brings its own. */
+    private var mode = initialMode
 
     private val _uiState = MutableStateFlow(initialState(type, mode))
     val uiState: StateFlow<ConnectionFlowUiState> = _uiState.asStateFlow()
@@ -231,6 +233,22 @@ class ConnectionFlowViewModel(
                 }
             }
         }
+    }
+
+    /**
+     * The sheet is up for [mode]: a server edited since the last time (its address, say) fills the form again.
+     *
+     * Signing in again starts at the sign-in step (iOS `SignInStep.reconnecting`): the saved address is checked by
+     * itself as the flow opens, and only one that fails leaves the user on the address screen, to edit it. Once: a
+     * flow that already got an answer (the sheet shown again after a rotation) stays where it is.
+     */
+    fun present(mode: ConnectionFlowMode) {
+        if (mode != this.mode) {
+            this.mode = mode
+            reset()
+        }
+        val state = _uiState.value
+        if (state.isReauth && state.pending == null && state.error == null && !state.isLoading) connect()
     }
 
     /** Password sign-in against the probed server; persists and ends the flow on success. */
@@ -455,12 +473,10 @@ class ConnectionFlowViewModel(
                 stableId = stableId,
                 userId = result.userId,
                 replacingId = (mode as? ConnectionFlowMode.Reauth)?.server?.id,
+                refreshToken = result.refreshToken,
             )
         )
-        saved.staleTokenToRevoke?.let { stale ->
-            // Best-effort and detached from the flow: the sheet is about to close.
-            viewModelScope.launch { runCatching { revokeStaleToken(stale) } }
-        }
+        saved.staleTokenToRevoke?.let(revokeStaleToken)
         _uiState.update { it.copy(pending = null, route = null, password = "") }
         _events.send(ConnectionFlowEvent.SignedIn(saved.server))
     }

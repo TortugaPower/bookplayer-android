@@ -154,6 +154,6 @@ interface LibraryRepository {
      * streamed volume's books cost one server lookup together. [onSessionExpired] runs when a server
      * rejected its stored token.
      */
-    suspend fun externalStreamUrlsFor(items: List<LibraryItemEntity>, onSessionExpired: (() -> Unit)? = null): Map<String, String> =
+    suspend fun externalStreamUrlsFor(items: List<LibraryItemEntity>, onSessionExpired: ((serverId: Long) -> Unit)? = null): Map<String, String> =
         items.mapNotNull { item -> externalStreamUrlFor(item)?.let { item.uuid to it } }.toMap()
 }

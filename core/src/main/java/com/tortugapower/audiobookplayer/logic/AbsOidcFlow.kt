@@ -44,7 +44,7 @@ class AbsOidcFlow(
     internal val requireHttps: Boolean = true,
 ) {
     /** What the handshake yields. Persisted exactly as a password sign-in would be. */
-    data class Credentials(val userId: String, val userName: String?, val token: String)
+    data class Credentials(val userId: String, val userName: String?, val token: String, val refreshToken: String? = null)
 
     sealed class Outcome {
         data class Success(val credentials: Credentials) : Outcome()
@@ -112,7 +112,7 @@ class AbsOidcFlow(
         // Express, whose query parser decodes `+` as a space, and an opaque authorization code may
         // legitimately contain `+` (RFC 6749 §A.11 allows any VSCHAR).
         val url = "$base/auth/openid/callback?state=${queryEncode(state)}&code=${queryEncode(code)}&code_verifier=${queryEncode(pkce.verifier)}"
-        val reply = when (val r = http.get(url, customHeaders)) {
+        val reply = when (val r = http.get(url, customHeaders + ("x-return-tokens" to "true"))) {
             is OidcReply.Response -> r
             is OidcReply.Redirect -> {
                 Log.w(TAG, "exchange answered with a redirect")
@@ -137,9 +137,11 @@ class AbsOidcFlow(
             Log.w(TAG, "exchange returned a 200 without a `user` object (bodyBytes=${reply.body.length})")
             return Outcome.Failure(ConnectionError.UnexpectedResponse(null))
         }
-        val token = user.get("token")?.takeIf { it.isJsonPrimitive }?.asString
-        val userId = user.get("id")?.takeIf { it.isJsonPrimitive }?.asString
-        if (token.isNullOrEmpty() || userId.isNullOrEmpty()) {
+        fun field(name: String) = user.get(name)?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotEmpty() }
+        // The session's token before the legacy one, as a password sign-in takes them (AudiobookshelfUser.currentToken)
+        val token = field("accessToken") ?: field("token")
+        val userId = field("id")
+        if (token == null || userId == null) {
             Log.w(TAG, "exchange `user` object lacked token/id (keys=${user.keySet().sorted().joinToString(",")})")
             return Outcome.Failure(ConnectionError.UnexpectedResponse(null))
         }
@@ -147,7 +149,7 @@ class AbsOidcFlow(
         val userName = user.get("username")?.takeIf { it.isJsonPrimitive }?.asString
             ?: user.get("name")?.takeIf { it.isJsonPrimitive }?.asString
         Log.i(TAG, "exchange succeeded")
-        return Outcome.Success(Credentials(userId, userName, token))
+        return Outcome.Success(Credentials(userId, userName, token, field("refreshToken")))
     }
 
     private fun logAuthorizeRedirect(identityProviderUrl: String) {

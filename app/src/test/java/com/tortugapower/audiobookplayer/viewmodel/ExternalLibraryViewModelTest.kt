@@ -22,6 +22,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -109,6 +110,19 @@ class ExternalLibraryViewModelTest {
         assertNull("session expiry is a different alert", vm.sessionExpiredServerName.value)
         assertFalse("never the empty state on an error", vm.noLibraries.value)
         assertFalse(vm.isLoading.value)
+    }
+
+    /** The request that lists the libraries can renew the session: the copy of the server read before it is then old */
+    @Test fun `choosing a library keeps a session renewed meanwhile`() = runTest(dispatcher) {
+        library.libraries = {
+            runBlocking { servers.updateServer(serverId) { it.copy(token = "a2", refreshToken = "r2") } }
+            listOf(ExternalLibraryInfo(id = "lib-1", name = "Audiobooks"))
+        }
+        viewModel()
+        advanceUntilIdle()
+
+        val saved = servers.getServerById(serverId)!!
+        assertEquals(Triple("a2", "r2", "lib-1"), Triple(saved.token, saved.refreshToken, saved.selectedLibraryId))
     }
 
     @Test fun `retry while unresolved re-runs resolution`() = runTest(dispatcher) {

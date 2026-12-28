@@ -43,7 +43,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 
 object PlaybackManager {
     // Speed steps the Android Auto speed button cycles through (a picker isn't possible in the car).
@@ -73,60 +72,21 @@ object PlaybackManager {
     // late-finishing restore.
     private val restoreSettled = kotlinx.coroutines.CompletableDeferred<Unit>()
 
-    // Playback headers for external media servers, keyed by the stream URL's authority (host:port).
-    // Registered when playItem receives headers and seeded from the external_servers table on a
-    // miss, so internal re-entries (auto-advance, next/previous) and session restore after process
-    // death resolve the same auth as the original play without threading headers through every call
-    // site. Keying by authority also pins the headers to their server's host: a request to any other
-    // host (including a redirect target) resolves nothing.
-    private val externalHostHeaders = ConcurrentHashMap<String, Map<String, String>>()
-    @Volatile private var externalHeadersSeeded = false
+    /** A book whose media server wants the user to sign in again: the alert's Sign In, which then plays it. */
+    data class ExpiredStream(val serverId: Long, val bookUuid: String)
 
-    private fun hostKey(uri: android.net.Uri): String? = uri.authority?.lowercase()
+    private val _expiredStream = MutableStateFlow<ExpiredStream?>(null)
+    val expiredStream: StateFlow<ExpiredStream?> = _expiredStream.asStateFlow()
 
-    /** Register/refresh the playback headers for a server's host (e.g. on play or after re-auth). */
-    fun registerHeadersForUri(uri: android.net.Uri, headers: Map<String, String>) {
-        hostKey(uri)?.let { externalHostHeaders[it] = headers }
+    fun clearExpiredStream() {
+        _expiredStream.value = null
     }
-
-    /**
-     * The auth headers to attach to a playback request for [uri], or null if the URI doesn't belong
-     * to a configured external server. Called from Media3's loading threads (never the main thread);
-     * a miss seeds the map from the DB once per process, which covers restoring a persisted session
-     * URI after process death.
-     */
-    fun getHeadersForUri(uri: android.net.Uri): Map<String, String>? {
-        val key = hostKey(uri) ?: return null
-        externalHostHeaders[key]?.let { return it }
-        if (!externalHeadersSeeded) {
-            val context = appContext ?: return null
-            kotlinx.coroutines.runBlocking { seedExternalHostHeaders(context) }
-        }
-        return externalHostHeaders[key]
-    }
-
-    /** In-memory-only check (safe on the main thread): is [uri] a registered external-server host? */
-    fun hasHeadersForUri(uri: android.net.Uri): Boolean =
-        hostKey(uri)?.let { externalHostHeaders.containsKey(it) } ?: false
-
-    // Set when a stream from an external server fails with 401/403 — the stored session died
-    // mid-playback. The UI surfaces it as a plain error alert (no re-auth routing by design).
-    private val _externalStreamAuthError = MutableStateFlow(false)
-    val externalStreamAuthError: StateFlow<Boolean> = _externalStreamAuthError.asStateFlow()
 
     private val _playbackError = MutableStateFlow<String?>(null)
     val playbackError: StateFlow<String?> = _playbackError.asStateFlow()
 
     fun clearPlaybackError() {
         _playbackError.value = null
-    }
-
-    fun reportExternalStreamAuthError() {
-        _externalStreamAuthError.value = true
-    }
-
-    fun clearExternalStreamAuthError() {
-        _externalStreamAuthError.value = false
     }
 
     // Set when the user tries to PLAY an external (media-server) item and no locally-configured
@@ -142,31 +102,46 @@ object PlaybackManager {
         _missingExternalServer.value = null
     }
 
-    // Whether the load now in the player was the user's: written by playItem (its autoplay: true for a tap,
-    // Next, an autoplay transition; false for the post-fetch last-played re-arm), resolveSessionMediaItems
-    // (an Android Auto pick, true) and restoreLastPlayedItem (the launch restore, false). A player error alerts
-    // when it's true or when play was asked for since (playWhenReady, from any surface: onPlayerError,
-    // shouldAlertPlayerError). Errors from a silent load don't alert on their own: the E2E for stable host
-    // identity caught the fetch re-arm popping the generic error on a fresh second-device sign-in before the
-    // user touched anything.
+    /** What's known about the load now in the player. The next load replaces it whole, so nothing is left to clear. */
+    private class Load(
+        /**
+         * Whether it was the user's: playItem's autoplay (true for a tap, Next, an autoplay transition; false for the
+         * post-fetch last-played re-arm), an Android Auto pick (true), the launch restore (false). A player error alerts
+         * when it's true or when play was asked for since (playWhenReady, from any surface: onPlayerError,
+         * shouldAlertPlayerError). Errors from a silent load don't alert on their own: the E2E for stable host
+         * identity caught the fetch re-arm popping the generic error on a fresh second-device sign-in before the
+         * user touched anything.
+         */
+        val userInitiated: Boolean,
+    ) {
+        /**
+         * The saved server whose session was over when it was asked what to play. Said only if the book then fails: a
+         * cloud copy may play it, and the cloud signs a URL for a streamed book whose file it never got, so only
+         * playing it tells.
+         */
+        @Volatile
+        var expiredServerId: Long? = null
+    }
+
     @Volatile
-    private var lastLoadUserInitiated = true
+    private var lastLoad = Load(userInitiated = true)
 
     /** [playItem]'s load, until its book is in the player. The next load cancels it: the user left it for another book. */
     private var loadJob: Job? = null
 
-    private suspend fun seedExternalHostHeaders(context: Context) {
-        // Through the repository, not the DAO: stored credentials are encrypted at rest.
-        val servers = com.tortugapower.audiobookplayer.repository.ExternalServerRepository(
-            AppDatabase.getDatabase(context).externalServerDao()
-        ).allServers.first()
-        for (server in servers) {
-            val headers = ExternalServiceUtils.playbackHeaders(server.type, server.token, server.customHeaders) ?: continue
-            registerHeadersForUri(android.net.Uri.parse(server.url), headers)
-        }
-        externalHeadersSeeded = true
-    }
+    /** The saved server to sign in to again after the player's last failure; null when that wouldn't help */
+    @Volatile
+    private var failedExpiredServerId: Long? = null
 
+    /**
+     * From the session service, whose player has the error's causes, before the controller's onPlayerError here.
+     * [expiredServerId]: the server that refused the stream. When its session was already over at the lookup, the cloud
+     * copy is what failed, and signing in helps unless that was the connection ([connectionLost]).
+     */
+    internal fun noteStreamFailure(expiredServerId: Long?, connectionLost: Boolean) {
+        remoteChapterAttempts.clear() // the server that didn't play a book didn't give its chapters either
+        failedExpiredServerId = expiredServerId ?: lastLoad.expiredServerId.takeUnless { connectionLost }
+    }
 
     private var repository: LibraryRepository? = null
     private var appContext: Context? = null
@@ -395,16 +370,6 @@ object PlaybackManager {
                 }
         }
 
-        // Seed the external-server header map eagerly (off the main thread), so the runBlocking
-        // fallback inside getHeadersForUri stays a cold-restore edge case rather than the norm.
-        scope.launch(Dispatchers.IO) {
-            try {
-                seedExternalHostHeaders(appContext)
-            } catch (e: Exception) {
-                android.util.Log.w("PlaybackManager", "Failed to seed external host headers", e)
-            }
-        }
-        
         scope.launch {
             // Notify the target of item/play-state changes (the phone patches its home-screen widget;
             // watch/tests no-op). `itemChanged` distinguishes a book change (rare, full rebuild) from a
@@ -506,7 +471,8 @@ object PlaybackManager {
                             pendingWholeBookSeek.back()
                             _positionMs.value = currentWholeBookMs()
                             refreshCurrentChapterIndex()
-                            updateProgress(appContext)
+                            // On a failed book too: the next play loads it again, from its saved place
+                            updateProgress(appContext, sought = true)
                         }
                     }
 
@@ -588,6 +554,7 @@ object PlaybackManager {
                     override fun onPlayerError(error: PlaybackException) {
                         // The book before, while the current one loads: that one says so itself if it fails too
                         if (loadJob?.isActive == true) return
+                        _isTransitioning.value = false // it won't be ready: the position is where the user moves it now
                         // Whether playback was asked for, from any surface (the app, the notification, the
                         // lock screen, a headset, Auto, Wear). Read before the pause below.
                         val playRequested = player?.playWhenReady == true
@@ -597,17 +564,18 @@ object PlaybackManager {
                         playbackQueuedFlag = false
                         loadPlayPending = false
                         recomputeIsPlaying()
-                        // A 401 on an external stream is already surfaced by its own re-auth alert
-                        // (externalStreamAuthError, set by the auth data source before the player
-                        // errors out) — don't stack the generic dialog on top of it.
-                        if (_externalStreamAuthError.value) return
+                        val expiredServerId = failedExpiredServerId
                         // Silent loads (launch restore, post-fetch last-played re-arm) fail
                         // silently: an alert with no user action reads as a random error. A play
                         // asked for afterwards retries it, and that one alerts.
-                        if (!shouldAlertPlayerError(lastLoadUserInitiated, playRequested)) return
+                        if (!shouldAlertPlayerError(lastLoad.userInitiated, playRequested)) return
                         scope.launch {
                             val currentItem = _currentItem.value
                             if (currentItem != null) {
+                                if (expiredServerId != null) {
+                                    _expiredStream.value = ExpiredStream(expiredServerId, currentItem.uuid)
+                                    return@launch
+                                }
                                 val processedDir = File(appContext.filesDir, "Processed")
                                 // Cross-device media-server book with no matching local server:
                                 // the connect-your-server prompt, never the generic error.
@@ -926,7 +894,7 @@ object PlaybackManager {
                 for (sub in pending) {
                     val url = sub.remoteURL?.takeIf { it.isNotEmpty() } ?: continue
                     val ext = audioExtensionFor(sub, url)
-                    val headers = getHeadersForUri(android.net.Uri.parse(url))
+                    val headers = MediaServerSessions.shared(context).headersFor(url)
                     val chapters = ChapterExtractionService.extractChapterEntitiesRemote(
                         url, headers, ext, sub.uuid, (sub.duration * 1000).toLong()
                     )
@@ -971,17 +939,13 @@ object PlaybackManager {
      * chapter's title; a file holding the whole book shows the book title. Artwork falls back to the
      * book's. This is the one place MediaItems are built for both BOUND and single books.
      */
-    private fun buildMediaItems(playable: PlayableItem, processedDir: File, headers: Map<String, String>? = null): List<MediaItem> {
+    private fun buildMediaItems(playable: PlayableItem, processedDir: File): List<MediaItem> {
         return playable.fileGroups().map { group ->
             val first = group.first()
             val file = first.relativePath?.let { File(processedDir, it) }
             val uri = when {
                 file != null && file.exists() -> android.net.Uri.fromFile(file)
-                !first.remoteURL.isNullOrEmpty() -> {
-                    val baseUri = android.net.Uri.parse(first.remoteURL)
-                    headers?.let { registerHeadersForUri(baseUri, it) }
-                    baseUri
-                }
+                !first.remoteURL.isNullOrEmpty() -> android.net.Uri.parse(first.remoteURL)
                 else -> android.net.Uri.EMPTY
             }
             val mediaTitle = if (group.size == 1) first.title else playable.title
@@ -1045,7 +1009,7 @@ object PlaybackManager {
      * Saves the player's position to the book it holds ([currentPlayable]). The current item can be another one, still
      * loading, whose place this isn't. The save it started, or null when there was nothing to save.
      */
-    private fun updateProgress(context: Context, forceFinished: Boolean = false): Job? {
+    private fun updateProgress(context: Context, forceFinished: Boolean = false, sought: Boolean = false): Job? {
         val playable = _currentPlayable.value ?: return null
         val item = _currentItem.value?.takeIf { it.uuid == playable.uuid }
         // The current book is in the player but not ready: all there is to read is where it starts
@@ -1054,7 +1018,7 @@ object PlaybackManager {
         
         // Safety: Only update if the player is actually on an item in this context
         val isPlayerActive = p.playbackState == Player.STATE_READY || p.playbackState == Player.STATE_BUFFERING
-        if (!isPlayerActive && !forceFinished) return null
+        if (!isPlayerActive && !forceFinished && !(sought && p.playerError != null)) return null
 
         if (playable.isBoundBook && playable.timeline.isEmpty) return null // no files to be in
         // Whole-book seconds, inverting whatever window the session presents (book/chapter/single) on the
@@ -1127,15 +1091,17 @@ object PlaybackManager {
         context: Context,
         item: LibraryItemEntity,
         autoplay: Boolean = true,
-        headers: Map<String, String>? = null,
         // Restart from 0:00 even if the book isn't finished (library "Play from beginning"). Handled in
         // here — not by the caller mutating the entity — so the seek below can't race the async DB reset.
         fromBeginning: Boolean = false,
         isAutoplayTransition: Boolean = false,
         // A sync placing the player at another device's last played book: a finished one isn't restarted
         isSyncRestore: Boolean = false,
+        // Whether the player screen opens once it plays
+        showPlayer: Boolean = true,
     ) {
-        lastLoadUserInitiated = autoplay
+        val load = Load(userInitiated = autoplay)
+        lastLoad = load
         // Cleared again on every path where this load never reaches playback (storage/streaming
         // block, nothing playable, player error, an explicit pause), so a stalled load can't keep the
         // user's later play presses from re-arming the auto sleep timer.
@@ -1191,7 +1157,7 @@ object PlaybackManager {
 
             val isBound = item.type == com.tortugapower.audiobookplayer.database.entities.ItemType.BOUND
             // Gather the backing items, back-fill any missing artwork, then build the playback model.
-            val (playable, refreshedItem) = buildPlayableModel(context, item, isBound, processedDir, userInitiated = autoplay)
+            val (playable, refreshedItem) = buildPlayableModel(context, item, isBound, processedDir, load)
             if (restartFromZero) {
                 // The refreshed row is a fresh DB read that can race the async reset write above —
                 // re-apply the restart so the seek below can't land on the stale saved position.
@@ -1199,7 +1165,7 @@ object PlaybackManager {
                 refreshedItem.isFinished = false
                 refreshedItem.percentCompleted = 0.0
             }
-            val mediaItems = buildMediaItems(playable, processedDir, headers)
+            val mediaItems = buildMediaItems(playable, processedDir)
             // This book's speed (per-book unless Global Speed Control is on); applied below.
             val speed = speedFor(context, refreshedItem)
             connectedPlayer() // a book opened from a widget or a link can be ready before it, as the app starts
@@ -1224,7 +1190,7 @@ object PlaybackManager {
                 player?.prepare()
                 if (autoplay) {
                     player?.play()
-                    _showPlayerScreen.value = true
+                    if (showPlayer) _showPlayerScreen.value = true
                 } else {
                     // A silent load never plays, as iOS's load(autoplay: false): Media3 keeps playWhenReady from
                     // before, on after a book played to its end, so the new book would start by itself.
@@ -1247,8 +1213,11 @@ object PlaybackManager {
                 // hostId E2E: a fresh sign-in on a second device auto-loaded a media-server book
                 // and alerted before the user touched anything). A real tap on the same book
                 // retries with autoplay=true and surfaces the right dialog then.
-                // A rejected token is already surfaced by its own alert (refreshRemoteUrlsIfNecessary).
-                if (autoplay && !_externalStreamAuthError.value) {
+                if (autoplay) {
+                    load.expiredServerId?.let { serverId ->
+                        _expiredStream.value = ExpiredStream(serverId, refreshedItem.uuid)
+                        return@launch
+                    }
                     // Cross-device external item with no matching local server: show the
                     // connect-your-server prompt INSTEAD of the generic error (never both).
                     val missing = missingExternalServerPrompt(context, refreshedItem, processedDir)
@@ -1350,7 +1319,7 @@ object PlaybackManager {
             val item = getRepository(context).getItemByIdOrPath(path)
             if (item != null) {
                 launch(Dispatchers.Main) {
-                    playItem(context, item, autoplay = autoplay)
+                    playItem(context, item, autoplay = autoplay, showPlayer = showPlayer)
                     if (!autoplay) player?.pause() // the same book, already playing
                     // A load that plays opens the player itself
                     if (!showPlayer || !autoplay) _showPlayerScreen.value = showPlayer
@@ -1369,9 +1338,9 @@ object PlaybackManager {
         item: LibraryItemEntity,
         isBound: Boolean,
         processedDir: File,
-        userInitiated: Boolean
+        load: Load
     ): Pair<PlayableItem, LibraryItemEntity> = withContext(Dispatchers.IO) {
-        val refreshedItem = refreshRemoteUrlsIfNecessary(context, item, isBound, processedDir, userInitiated)
+        val refreshedItem = refreshRemoteUrlsIfNecessary(context, item, isBound, processedDir, load)
         val p = if (isBound) {
             val subItems = getRepository(context).getItemsInPathSync(refreshedItem.relativePath ?: "")
             val books = subItems.filter { it.type == com.tortugapower.audiobookplayer.database.entities.ItemType.BOOK }
@@ -1416,8 +1385,9 @@ object PlaybackManager {
         val processedDir = File(context.filesDir, "Processed")
         val isBound = item.type == com.tortugapower.audiobookplayer.database.entities.ItemType.BOUND
         // A browse-play in the car is the user's own pick.
-        val (playable, refreshedItem) = buildPlayableModel(context, item, isBound, processedDir, userInitiated = true)
-        val mediaItems = buildMediaItems(playable, processedDir, null)
+        val load = Load(userInitiated = true)
+        val (playable, refreshedItem) = buildPlayableModel(context, item, isBound, processedDir, load)
+        val mediaItems = buildMediaItems(playable, processedDir)
         if (mediaItems.isEmpty()) return null
         // Only a pick that resolved loads anything: after a failed one the session keeps the loaded book
         PlaybackSettingsManager.setLastItemUuid(context, item.uuid)
@@ -1427,7 +1397,7 @@ object PlaybackManager {
         loadJob?.cancel()
         _isTransitioning.value = true
         loadPlayPending = isLoad
-        lastLoadUserInitiated = true
+        lastLoad = load
 
         _currentItem.value = refreshedItem
         updateProgress(context)
@@ -1467,8 +1437,9 @@ object PlaybackManager {
 
         // Build the playback model (back-filling artwork) and the Media3 playlist.
         val isBound = item.type == com.tortugapower.audiobookplayer.database.entities.ItemType.BOUND
-        // Silent: a restore at launch never raises an alert.
-        val refreshedItem = refreshRemoteUrlsIfNecessary(appContext, item, isBound, processedDir, userInitiated = false)
+        // Silent: a book that fails to load here alerts only once the user plays it.
+        val load = Load(userInitiated = false)
+        val refreshedItem = refreshRemoteUrlsIfNecessary(appContext, item, isBound, processedDir, load)
         val playable = if (isBound) {
             val subItems = getRepository(appContext).getItemsInPathSync(refreshedItem.relativePath ?: "")
             val books = subItems.filter { it.type == com.tortugapower.audiobookplayer.database.entities.ItemType.BOOK }
@@ -1493,17 +1464,16 @@ object PlaybackManager {
             } else {
                 BoundTimeline.PlayerPosition(0, (refreshedItem.currentTime * 1000).toLong())
             }
-            withContext(Dispatchers.Main) {
+            val restored = withContext(Dispatchers.Main) {
                 // The user picked a book while this one's server was being asked: theirs stays
-                if (_currentItem.value != null) return@withContext
+                if (_currentItem.value != null) return@withContext false
                 _currentPlayable.value = playable
                 _currentTimeline.value = if (isBound) playable.timeline else null
                 _hasNextItem.value = next
                 _hasPreviousItem.value = prev
                 _isTransitioning.value = true
 
-                // Silent: a book that fails to load here alerts only once the user plays it.
-                lastLoadUserInitiated = false
+                lastLoad = load
                 mediaController.setMediaItems(mediaItems, local.mediaItemIndex, local.positionMs)
                 mediaController.prepare()
 
@@ -1517,9 +1487,10 @@ object PlaybackManager {
                 // Seed the intended whole-book position (positionMs is whole-book);
                 // prepare() is async so the live player is still 0 here.
                 _positionMs.value = (refreshedItem.currentTime * 1000).toLong()
+                true
             }
             // Offloaded book restored on cold start: fetch embedded chapters in the background too.
-            extractRemoteChaptersInBackground(appContext, refreshedItem, isBound)
+            if (restored) extractRemoteChaptersInBackground(appContext, refreshedItem, isBound)
         }
     }
 
@@ -1587,6 +1558,13 @@ object PlaybackManager {
         val p = player ?: return
         if (isPlaying.value) return
         if (blockedByStorage()) return
+        // A book that failed is loaded again, as on iOS: its link can be dead, or its server back or signed in to since
+        val failed = _currentItem.value?.takeIf { p.playerError != null }
+        val context = appContext
+        if (failed != null && context != null) {
+            playItemByPath(context, failed.uuid, showPlayer = _showPlayerScreen.value)
+            return
+        }
         if (p.playbackState == Player.STATE_IDLE) {
             p.prepare()
         } else if (p.playbackState == Player.STATE_ENDED) {
@@ -1917,14 +1895,14 @@ object PlaybackManager {
     /**
      * Saves each not-downloaded sub-book's media-server URL, in one lookup per streamed volume: buildBound
      * reads sub-books back from the database. Local-only (the URL is never synced). [onSessionExpired] runs
-     * when a server rejects its token. Returns the uuids that got one.
+     * when a server's session is over. Returns the uuids that got one.
      */
     private suspend fun saveSubStreams(
         context: Context,
         repo: LibraryRepository,
         subItems: List<LibraryItemEntity>,
         processedDir: File,
-        onSessionExpired: (() -> Unit)?,
+        onSessionExpired: (serverId: Long) -> Unit,
     ): Set<String> {
         val remote = subItems.filter { sub -> sub.relativePath?.let { File(processedDir, it).isFile } != true }
         val urls = repo.externalStreamUrlsFor(remote, onSessionExpired)
@@ -1933,22 +1911,15 @@ object PlaybackManager {
         return urls.keys
     }
 
-    /**
-     * [userInitiated]: a media server rejecting its stored token while looking up what to stream raises the
-     * same alert as a stream answering 401 — only for loads the user started (silent loads never alert), and
-     * only when nothing else can play the book (a cloud copy plays regardless).
-     */
+    /** A media server whose session is over while looking up what to stream is noted in [load], for if the book fails */
     private suspend fun refreshRemoteUrlsIfNecessary(
         context: Context,
         item: LibraryItemEntity,
         isBound: Boolean,
         processedDir: File,
-        userInitiated: Boolean
+        load: Load
     ): LibraryItemEntity {
-        var lookupRejected = false
-        val onSessionExpired: () -> Unit = { lookupRejected = true }
-        // Whether the BookPlayer cloud copy covers what the media server couldn't.
-        var cloudServed = false
+        val onSessionExpired: (Long) -> Unit = { serverId -> load.expiredServerId = serverId }
         val repo = getRepository(context)
         val isLocal = if (isBound) {
             val subItems = repo.getItemsInPathSync(item.relativePath ?: "")
@@ -1979,7 +1950,7 @@ object PlaybackManager {
 
             try {
                 if (isBound) {
-                    cloudServed = VolumeUrlRefresh(
+                    VolumeUrlRefresh(
                         // Bounded so a slow/unreachable server can't hang playback (OkHttp also has timeouts).
                         fetchContents = { path ->
                             kotlinx.coroutines.withTimeoutOrNull(CONTENTS_FETCH_TIMEOUT_MS) {
@@ -2012,13 +1983,12 @@ object PlaybackManager {
                         booksIn = { path -> repo.getItemsInPathSync(path) },
                         saveStreams = { books -> saveSubStreams(context, repo, books, processedDir, onSessionExpired) },
                         saveLinks = saveLinks,
-                        isDownloaded = { book -> book.relativePath?.let { File(processedDir, it).isFile } == true },
                     ).refresh(resolvedItem.relativePath ?: "")
                     android.util.Log.d("PlaybackManager", "✅ Refreshed remote URLs for bound item sub-books")
                 } else {
                     // Media-server-first: a saved Jellyfin/ABS server keeps streaming (LAN speed, zero S3
                     // egress), and the BookPlayer cloud copy plays only what no server serves, stored URL or not.
-                    cloudServed = BookUrlRefresh(
+                    val cloudServed = BookUrlRefresh(
                         // Bounded like the volume's fetch: it now runs for books with no stored URL too, such as a
                         // media-server book whose server isn't saved here, which should reach its prompt promptly.
                         fetchCloudFile = BookUrlRefresh.cloudListing(CONTENTS_FETCH_TIMEOUT_MS),
@@ -2031,7 +2001,6 @@ object PlaybackManager {
                 StorageMonitor.reportFailure(context, e)
                 android.util.Log.e("PlaybackManager", "❌ Failed to refresh remote URL(s): ${e.message}")
             }
-            if (reportsStreamAuthError(userInitiated, lookupRejected, cloudServed)) reportExternalStreamAuthError()
         }
         return repo.getItemById(item.uuid) ?: item
     }

@@ -9,20 +9,20 @@ import com.tortugapower.audiobookplayer.database.entities.AccountTier
 import com.tortugapower.audiobookplayer.database.entities.ItemType
 import com.tortugapower.audiobookplayer.database.entities.LibraryItemEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalResourceEntity
+import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.database.entities.SyncTaskEntity
 import com.tortugapower.audiobookplayer.model.*
 import com.tortugapower.audiobookplayer.model.ArtworkResponse
 import com.tortugapower.audiobookplayer.network.S3Transfer
 import com.tortugapower.audiobookplayer.network.NetworkClient
+import com.tortugapower.audiobookplayer.network.SessionExpiredException
 import com.tortugapower.audiobookplayer.network.throwIfCoded
-import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import com.tortugapower.audiobookplayer.repository.RoomSyncTaskRepository
 import com.tortugapower.audiobookplayer.repository.SyncTaskRepository
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import java.io.File
 import java.io.FileOutputStream
@@ -293,10 +293,8 @@ class MetadataUploadProcessor(
  */
 class DownloadFileProcessor(
     private val context: Context,
-    // Through the repository, not the DAO: stored credentials are encrypted at rest, and media-server
-    // downloads authenticate with this token. Overridable so tests can swap the Keystore cipher.
-    private val serverRepository: ExternalServerRepository =
-        ExternalServerRepository(AppDatabase.getDatabase(context).externalServerDao()),
+    // Overridable so tests can swap the Keystore cipher.
+    private val sessions: MediaServerSessions = MediaServerSessions.shared(context),
     /** The file's playing time in seconds, or null when it can't be read */
     private val durationOf: (File) -> Double? = ::readDurationSeconds,
     private val onFailedForGood: (SyncStatusManager.DownloadFailure) -> Unit = SyncStatusManager::notifyDownloadFailed,
@@ -308,8 +306,7 @@ class DownloadFileProcessor(
     private val fetchCloudFile: suspend (LibraryItemEntity) -> ContentsResponse? = BookUrlRefresh.cloudListing(LOOKUP_TIMEOUT_MS),
 ) : TaskProcessor {
     companion object {
-        // One base client for every download (and retry); per-server variants derive via newBuilder(),
-        // which shares this client's connection pool and dispatcher threads.
+        // One base client for every download (and retry), whose connection pool and dispatcher threads [client] shares.
         private val baseHttpClient by lazy { okhttp3.OkHttpClient() }
 
         // ABS's whole-item download (`api/items/{id}/download`), which older builds queued as a book's URL.
@@ -338,6 +335,8 @@ class DownloadFileProcessor(
             }
         }
     }
+
+    private val client by lazy { baseHttpClient.newBuilder().authorizeSavedServers { sessions }.build() }
 
     override suspend fun process(task: SyncTaskEntity): Boolean {
         // One run at a time per task (DownloadParts.writing): a stopped run's blocking read can outlive its cancel,
@@ -399,7 +398,7 @@ class DownloadFileProcessor(
         // long after the link queued with the task expired, and a book queued without one gets one. A link on the
         // book's saved media server isn't the cloud's. One the cloud can't sign now stays as queued. Stored as links
         // only (LibraryDao.updateLinks), never by writing back the book read above.
-        if (book != null && (owner == null || ExternalServiceUtils.downloadHeadersFor(serverRepository, owner.resource, remoteURL) == null)) {
+        if (book != null && (owner == null || ExternalServiceUtils.serverServing(sessions.servers, owner.resource, remoteURL) == null)) {
             val libraryDao = AppDatabase.getDatabase(context).libraryDao()
             val signed = BookUrlRefresh(
                 fetchCloudFile,
@@ -473,12 +472,7 @@ class DownloadFileProcessor(
                     // Every error answer drops the download for good, temporary ones (429, 5xx) included: a
                     // decision, as on iOS (BPTaskDownloadDelegate fails any status from 400 up). A retry would hold
                     // up the serial file lane behind it; the alert says so, and tapping download asks afresh.
-                    // A 401 from the media server itself is its sign-in, not the file (ABS answers 403 for an
-                    // item this user can't open)
-                    val signedOutOf = owner?.takeIf {
-                        response.code == 401 && ExternalServiceUtils.sameOrigin(response.request.url, remoteURL.toHttpUrlOrNull())
-                    }
-                    return failedForGood(taskId, title, "HTTP ${response.code}", expiredServer = signedOutOf?.let { serverName(it) })
+                    return failedForGood(taskId, title, "HTTP ${response.code}")
                 }
 
                 if (offset == 0L) {
@@ -569,6 +563,9 @@ class DownloadFileProcessor(
             SyncStatusManager.clearTaskProgress(taskId)
             keepPart = true
             throw e
+        } catch (e: SessionExpiredException) {
+            // The media server's sign-in is over, not the file (ABS answers 403 for an item this user can't open)
+            return failedForGood(taskId, title, "its server rejected the token", expiredServer = owner?.let { serverName(it) })
         } catch (e: Exception) {
             StorageMonitor.reportFailure(context, e) // ENOSPC mid-write: the storage state holds further downloads
             Log.e("DownloadFileProcessor", "💥 Exception during download: ${e.message}", e)
@@ -626,7 +623,7 @@ class DownloadFileProcessor(
      * Jellyfin probe can store a blank one). Null if it can't be read, which leaves the plain message.
      */
     private suspend fun serverName(owner: MediaServerStreams.Owner): String? = try {
-        ExternalServiceUtils.serverForResource(serverRepository, owner.resource)
+        ExternalServiceUtils.serverForResource(sessions.servers, owner.resource)
             ?.let { server -> server.name.ifBlank { ServerAddress.parse(server.url)?.host ?: server.url } }
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
@@ -669,10 +666,9 @@ class DownloadFileProcessor(
     }
 
     /**
-     * GETs [url], from [offset] on when it's past 0: the rest, `If-Range` the part's [validator]. Media-server
-     * headers ride only the hops that stay on that server (OkHttp would carry custom headers, often Cloudflare
-     * Access secrets, across a redirect to another host). They're resolved per run, not stored in the payload:
-     * tokens stay out of the task table, and a re-auth's fresh token applies to an already-queued download.
+     * GETs [url], from [offset] on when it's past 0: the rest, `If-Range` the part's [validator]. A request to the
+     * book's media server carries the server's id, never its token ([authorizeSavedServers]): a download can wait in
+     * the queue, or stop and resume, long after an AudiobookShelf token has expired.
      */
     private suspend fun execute(
         owner: MediaServerStreams.Owner?,
@@ -680,11 +676,8 @@ class DownloadFileProcessor(
         offset: Long = 0,
         validator: String? = null,
     ): okhttp3.Response {
-        val headers = owner?.let { ExternalServiceUtils.downloadHeadersFor(serverRepository, it.resource, url) }
-        val client = headers?.let {
-            baseHttpClient.newBuilder().addNetworkInterceptor(ExternalServiceUtils.originPinnedHeaders(url, it)).build()
-        } ?: baseHttpClient
-        val request = okhttp3.Request.Builder().url(url)
+        val server = owner?.let { ExternalServiceUtils.serverServing(sessions.servers, it.resource, url) }
+        val request = okhttp3.Request.Builder().url(url).tag(SavedServer::class.java, server?.let { SavedServer(it.id) })
             // The file's own bytes, never a compressed answer: a resume's offset counts them
             .header("Accept-Encoding", "identity")
         if (offset > 0 && validator != null) request.header("Range", "bytes=$offset-").header("If-Range", validator)
@@ -698,7 +691,7 @@ class DownloadFileProcessor(
         val dao = AppDatabase.getDatabase(context).libraryDao()
         val row = dao.getItemByIdWithResources(uuid) ?: return null
         val item = row.item.also { it.externalResources = row.externalResources }
-        return MediaServerStreams.lookUp(listOf(item), dao, serverRepository, timeoutMs = LOOKUP_TIMEOUT_MS)
+        return MediaServerStreams.lookUp(listOf(item), dao, sessions, timeoutMs = LOOKUP_TIMEOUT_MS)
     }
 
     override fun canHandle(jobType: String): Boolean {
@@ -1021,10 +1014,9 @@ class DeleteExternalResourceProcessor : TaskProcessor {
 }
 
 class ExternalUpdateProcessor(
-    private val context: Context,
-    // Through the repository, not the DAO (see process()). Overridable so tests can swap the Keystore cipher.
-    private val serverRepository: ExternalServerRepository =
-        ExternalServerRepository(AppDatabase.getDatabase(context).externalServerDao()),
+    context: Context,
+    // Overridable so tests can swap the Keystore cipher.
+    private val sessions: MediaServerSessions = MediaServerSessions.shared(context),
 ) : TaskProcessor {
     private val gson = Gson()
 
@@ -1051,11 +1043,11 @@ class ExternalUpdateProcessor(
             .build()
     }
 
-    // A progress update is superseded by the next flush, and re-auth requires user action, so a
-    // client-error response can never succeed on retry — discard instead of wedging the queue.
+    // A progress update is superseded by the next flush, so a client-error response can never succeed on
+    // retry — discard instead of wedging the queue. A 401 has already been retried ([MediaServerSessions.send]).
     private fun handleResponse(providerName: String, response: retrofit2.Response<*>): Boolean {
         if (response.isSuccessful) return true
-        val permanent = response.code() in listOf(400, 401, 403, 404)
+        val permanent = response.code() in listOf(400, 403, 404)
         Log.e(
             "ExternalUpdateProcessor",
             "🛑 $providerName progress update failed with ${response.code()}" +
@@ -1079,12 +1071,10 @@ class ExternalUpdateProcessor(
         // date, ABS stamps the time the push lands).
         val lastPlayDate = (payload["lastPlayDate"] as? Double)?.toLong()
 
-        // Resolve through THE shared resolver (stable-id contract + decrypted credentials): the
-        // old inline rowid lookup read the DAO directly, so the token below was ciphertext and
-        // the provider rejected it with 401; it also stopped matching once hostIds became
-        // GUIDs/URL keys, silently discarding every progress push.
-        val server = ExternalServiceUtils.serverForResource(
-            serverRepository,
+        // Resolve through THE shared resolver (stable-id contract): an inline rowid lookup stopped matching once
+        // hostIds became GUIDs/URL keys, silently discarding every progress push.
+        val saved = ExternalServiceUtils.serverForResource(
+            sessions.servers,
             com.tortugapower.audiobookplayer.database.entities.ExternalResourceEntity(
                 providerName = providerName,
                 providerId = providerId,
@@ -1095,56 +1085,57 @@ class ExternalUpdateProcessor(
             )
         )
 
-        if (server == null) {
+        if (saved == null) {
             // Server was removed by the user; the task is unfulfillable — discard it.
             Log.e("ExternalUpdateProcessor", "❌ No server configured or found for provider '$providerName' and hostId '$hostIdStr'. Discarding task.")
             return true
         }
 
-        val url = server.url
-        val token = server.token ?: ""
-        val customHeaders = server.customHeaders
-        val sanitizedUrl = ExternalServiceUtils.sanitizeUrl(url)
-
         return try {
-            when (providerName.lowercase()) {
-                "jellyfin" -> {
-                    val ticks = (currentTime * 10_000_000).toLong()
-                    val playedPercentage = percentCompleted * 100.0
-
-                    val requestBody = com.tortugapower.audiobookplayer.network.services.JellyfinUserDataRequest(
-                        playbackPositionTicks = ticks,
-                        playedPercentage = playedPercentage,
-                        lastPlayedDate = lastPlayDate?.let { java.time.Instant.ofEpochMilli(it).toString() }
-                    )
-
-                    val api = buildApiClient(sanitizedUrl, customHeaders)
-                        .create(com.tortugapower.audiobookplayer.network.services.JellyfinApi::class.java)
-
-                    val authHeader = com.tortugapower.audiobookplayer.network.services.JellyfinService.getAuthHeader(token)
-                    val response = api.updateUserData(authHeader, providerId, requestBody)
-                    handleResponse(providerName, response)
-                }
-                "audiobookshelf" -> {
-                    val requestBody = com.tortugapower.audiobookplayer.network.services.AudiobookshelfProgressRequest(
-                        progress = percentCompleted,
-                        currentTime = currentTime,
-                        lastUpdate = lastPlayDate
-                    )
-
-                    val api = buildApiClient(sanitizedUrl, customHeaders)
-                        .create(com.tortugapower.audiobookplayer.network.services.AudiobookshelfApi::class.java)
-
-                    val authHeader = "Bearer $token"
-                    val response = api.updateProgress(authHeader, providerId, requestBody)
-                    handleResponse(providerName, response)
-                }
-                // Unknown provider names never become known on retry — discard.
-                else -> true
+            val response = sessions.send(saved.id) { server ->
+                push(server, providerId, currentTime, percentCompleted, lastPlayDate)
+                    .also { if (it.code() == 401) throw SessionExpiredException(server.id) }
             }
+            handleResponse(providerName, response)
+        } catch (e: SessionExpiredException) {
+            // Signing in again takes the user: the next flush after it carries the position
+            Log.e("ExternalUpdateProcessor", "🛑 The $providerName session is over — discarding task")
+            true
         } catch (e: Exception) {
             Log.e("ExternalUpdateProcessor", "💥 Exception updating progress: ${e.message}", e)
             false
+        }
+    }
+
+    private suspend fun push(
+        server: ExternalServerEntity,
+        providerId: String,
+        currentTime: Double,
+        percentCompleted: Double,
+        lastPlayDate: Long?,
+    ): retrofit2.Response<*> {
+        val token = server.token.orEmpty()
+        val retrofit = buildApiClient(ExternalServiceUtils.sanitizeUrl(server.url), server.customHeaders)
+        return when (server.type) {
+            ExternalServiceType.JELLYFIN -> {
+                val requestBody = com.tortugapower.audiobookplayer.network.services.JellyfinUserDataRequest(
+                    playbackPositionTicks = (currentTime * 10_000_000).toLong(),
+                    playedPercentage = percentCompleted * 100.0,
+                    lastPlayedDate = lastPlayDate?.let { java.time.Instant.ofEpochMilli(it).toString() }
+                )
+                val authHeader = com.tortugapower.audiobookplayer.network.services.JellyfinService.getAuthHeader(token)
+                retrofit.create(com.tortugapower.audiobookplayer.network.services.JellyfinApi::class.java)
+                    .updateUserData(authHeader, providerId, requestBody)
+            }
+            ExternalServiceType.AUDIOBOOKSHELF -> {
+                val requestBody = com.tortugapower.audiobookplayer.network.services.AudiobookshelfProgressRequest(
+                    progress = percentCompleted,
+                    currentTime = currentTime,
+                    lastUpdate = lastPlayDate
+                )
+                retrofit.create(com.tortugapower.audiobookplayer.network.services.AudiobookshelfApi::class.java)
+                    .updateProgress("Bearer $token", providerId, requestBody)
+            }
         }
     }
 

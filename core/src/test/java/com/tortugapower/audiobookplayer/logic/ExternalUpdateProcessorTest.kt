@@ -68,7 +68,7 @@ class ExternalUpdateProcessorTest {
         insertServer(mapOf("Authorization" to "Basic custom", "CF-Access-Client-Id" to "cf-id"))
         server.enqueue(MockResponse().setResponseCode(200))
 
-        val handled = ExternalUpdateProcessor(context, serverRepository()).process(task())
+        val handled = ExternalUpdateProcessor(context, MediaServerSessions(serverRepository())).process(task())
 
         assertTrue(handled)
         val push = server.takeRequest()
@@ -88,7 +88,7 @@ class ExternalUpdateProcessorTest {
         insertServer()
         server.enqueue(MockResponse().setResponseCode(200))
 
-        assertTrue(ExternalUpdateProcessor(context, serverRepository()).process(task()))
+        assertTrue(ExternalUpdateProcessor(context, MediaServerSessions(serverRepository())).process(task()))
 
         val body = server.takeRequest().body.readUtf8()
         assertTrue(body, body.contains("\"LastPlayedDate\":\"2026-09-29T15:05:07.123Z\""))
@@ -100,7 +100,7 @@ class ExternalUpdateProcessorTest {
         insertServer()
         server.enqueue(MockResponse().setResponseCode(200))
 
-        assertTrue(ExternalUpdateProcessor(context, serverRepository()).process(task(lastPlayDate = "")))
+        assertTrue(ExternalUpdateProcessor(context, MediaServerSessions(serverRepository())).process(task(lastPlayDate = "")))
 
         val body = server.takeRequest().body.readUtf8()
         assertFalse(body, body.contains("LastPlayedDate"))
@@ -113,7 +113,7 @@ class ExternalUpdateProcessorTest {
         server.enqueue(MockResponse().setResponseCode(200))
         val olderTask = task().let { it.copy(payload = it.payload.replace("\"isFinished\":false", "\"isFinished\":true")) }
 
-        assertTrue(ExternalUpdateProcessor(context, serverRepository()).process(olderTask))
+        assertTrue(ExternalUpdateProcessor(context, MediaServerSessions(serverRepository())).process(olderTask))
 
         val body = server.takeRequest().body.readUtf8()
         assertFalse(body, body.contains("Played\""))
@@ -137,13 +137,47 @@ class ExternalUpdateProcessorTest {
         )
     }
 
+    // MARK: - AudiobookShelf sessions
+
+    private val abs = AbsTestServer(accessToken = jwt("first", expiresInMinutes = 60), refreshToken = "r1")
+
+    private suspend fun insertAbsSession(token: String) {
+        server.dispatcher = abs
+        serverRepository().saveServer(
+            ExternalServerEntity(
+                id = 2, name = "abs", type = ExternalServiceType.AUDIOBOOKSHELF, url = server.url("/").toString(),
+                token = token, stableId = "abs-guid", refreshToken = "r1",
+            ),
+        )
+    }
+
+    @Test fun `a push queued before the token expired goes out with a new one`() = runBlocking {
+        insertAbsSession(jwt("old", expiresInMinutes = -60))
+
+        assertTrue(ExternalUpdateProcessor(context, MediaServerSessions(serverRepository())).process(absTask()))
+
+        assertEquals("Bearer ${abs.accessToken}", abs.seen("/api/me/progress/abs-9").single().getHeader("Authorization"))
+    }
+
+    @Test fun `a push is kept while the session can't be renewed, and dropped once it's over`() = runBlocking {
+        insertAbsSession(jwt("old", expiresInMinutes = -60))
+        val processor = ExternalUpdateProcessor(context, MediaServerSessions(serverRepository()))
+
+        abs.refreshStatus = 503
+        assertFalse(processor.process(absTask()))
+        abs.refreshStatus = 401
+        assertTrue(processor.process(absTask()))
+
+        assertTrue(abs.seen("/api/me/progress/abs-9").isEmpty())
+    }
+
     // Without lastUpdate ABS stamps the moment the push lands, so every position looked newer than the
     // play that produced it; ABS keeps a client lastUpdate when it updates an existing entry.
     @Test fun `audiobookshelf progress push carries the save's play date as lastUpdate`() = runBlocking {
         insertAbsServer()
         server.enqueue(MockResponse().setResponseCode(200))
 
-        assertTrue(ExternalUpdateProcessor(context, serverRepository()).process(absTask()))
+        assertTrue(ExternalUpdateProcessor(context, MediaServerSessions(serverRepository())).process(absTask()))
 
         val push = server.takeRequest()
         assertEquals("PATCH", push.method)
@@ -161,7 +195,7 @@ class ExternalUpdateProcessorTest {
         insertAbsServer()
         server.enqueue(MockResponse().setResponseCode(200))
 
-        assertTrue(ExternalUpdateProcessor(context, serverRepository()).process(absTask()))
+        assertTrue(ExternalUpdateProcessor(context, MediaServerSessions(serverRepository())).process(absTask()))
 
         val body = server.takeRequest().body.readUtf8()
         assertFalse(body, body.contains("isFinished"))
@@ -173,7 +207,7 @@ class ExternalUpdateProcessorTest {
         insertAbsServer()
         server.enqueue(MockResponse().setResponseCode(200))
 
-        assertTrue(ExternalUpdateProcessor(context, serverRepository()).process(absTask(lastPlayDate = "")))
+        assertTrue(ExternalUpdateProcessor(context, MediaServerSessions(serverRepository())).process(absTask(lastPlayDate = "")))
 
         val body = server.takeRequest().body.readUtf8()
         assertFalse(body, body.contains("lastUpdate"))

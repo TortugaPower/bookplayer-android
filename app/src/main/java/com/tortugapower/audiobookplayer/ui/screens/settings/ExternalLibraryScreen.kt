@@ -68,6 +68,7 @@ import androidx.compose.ui.res.stringResource
 import com.tortugapower.audiobookplayer.logic.TaskAccessPolicy
 import com.tortugapower.audiobookplayer.R
 import com.tortugapower.audiobookplayer.logic.ExternalServiceUtils
+import com.tortugapower.audiobookplayer.logic.SavedServer
 
 enum class LibraryTab { BOOKS, AUTHORS }
 
@@ -89,7 +90,6 @@ fun ExternalLibraryScreen(
     val availableLibraries by viewModel.availableLibraries.collectAsState()
     val resolvedLibraryId by viewModel.resolvedLibraryId.collectAsState()
     val noLibraries by viewModel.noLibraries.collectAsState()
-    val serverHeaders by viewModel.serverHeaders.collectAsState()
     val activeDownloadCount = importViewModel.activeDownloadCount
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -137,10 +137,10 @@ fun ExternalLibraryScreen(
     }
 
     // iOS parity: expired session gets Sign In/Cancel only — no Retry (it would hit the same 401).
-    // "Sign In", not "Connection Details": the button opens the connection flow at the address
-    // step, prefilled, not the read-only details sheet. The alert stays up until re-auth succeeds
-    // (retryAfterReauth clears the state), so dismissing the sheet without signing in lands back
-    // here instead of on a broken screen.
+    // "Sign In", not "Connection Details": the button opens the connection flow, which checks the saved
+    // address and goes on to the password by itself, not the read-only details sheet. The alert stays up
+    // until re-auth succeeds (retryAfterReauth clears the state), so dismissing the sheet without signing
+    // in lands back here instead of on a broken screen.
     sessionExpiredServerName?.let { expiredName ->
         AlertDialog(
             onDismissRequest = onBack,
@@ -313,7 +313,7 @@ fun ExternalLibraryScreen(
                                                         context = context,
                                                         url = url,
                                                         fileName = fileName,
-                                                        headers = item.customHeaders,
+                                                        serverId = item.serverId,
                                                         providerName = viewModel.server?.type?.name?.lowercase(),
                                                         providerId = item.entity.uuid,
                                                         hostId = viewModel.server?.let { ExternalServiceUtils.stableHostId(it) }
@@ -698,7 +698,7 @@ fun ExternalLibraryScreen(
                         LibraryPickerRow(
                             library = library,
                             isSelected = library.id == resolvedLibraryId,
-                            headers = serverHeaders,
+                            serverId = viewModel.serverId,
                             onClick = {
                                 viewModel.selectLibrary(library.id)
                                 showLibraryPicker = false
@@ -716,7 +716,7 @@ fun ExternalLibraryScreen(
 private fun LibraryPickerRow(
     library: ExternalLibraryInfo,
     isSelected: Boolean,
-    headers: Map<String, String>?,
+    serverId: Long,
     onClick: () -> Unit
 ) {
     Row(
@@ -737,7 +737,7 @@ private fun LibraryPickerRow(
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
                         .data(library.artworkUrl)
-                        .apply { headers?.forEach { (k, v) -> addHeader(k, v) } }
+                        .tag(SavedServer::class.java, SavedServer(serverId))
                         .build(),
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
@@ -816,8 +816,8 @@ fun ExternalBookItem(
                     AsyncImage(
                         model = ImageRequest.Builder(LocalContext.current)
                             .data(item.entity.artworkURL)
-                            // External-server covers authenticate via headers, not URL tokens.
-                            .apply { item.customHeaders?.forEach { (k, v) -> addHeader(k, v) } }
+                            // The server's headers are asked for as the image is fetched (SavedServer).
+                            .tag(SavedServer::class.java, item.serverId?.let(::SavedServer))
                             .build(),
                         contentDescription = null,
                         modifier = Modifier.fillMaxSize(),

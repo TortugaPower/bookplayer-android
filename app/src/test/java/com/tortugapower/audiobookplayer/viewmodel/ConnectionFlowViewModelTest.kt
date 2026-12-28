@@ -123,7 +123,7 @@ class ConnectionFlowViewModelTest {
         override suspend fun getFileExtensions(url: String, token: String, ids: List<String>, headers: Map<String, String>?): Map<String, String> = error("unused")
         override suspend fun getStreamUrl(url: String, token: String, item: LibraryItemEntity): String = error("unused")
         override suspend fun getThumbnailUrl(url: String, token: String, item: LibraryItemEntity): String? = error("unused")
-        override suspend fun revokeToken(url: String, token: String, headers: Map<String, String>?) = Unit
+        override suspend fun revokeToken(server: ExternalServerEntity) = Unit
 
         companion object {
             fun pending(
@@ -165,7 +165,7 @@ class ConnectionFlowViewModelTest {
         ssoAvailable: Boolean = false,
     ) = ConnectionFlowViewModel(
         type = type,
-        mode = mode,
+        initialMode = mode,
         repository = repository,
         service = service,
         ssoAvailableOnDevice = { ssoAvailable },
@@ -376,6 +376,68 @@ class ConnectionFlowViewModelTest {
         assertEquals("lib-7", rows.single().selectedLibraryId)
         assertEquals(listOf("stale"), revoked.map { it.token })
         assertEquals(id, events.filterIsInstance<ConnectionFlowEvent.SignedIn>().single().server.id)
+    }
+
+    /** The saved address is checked by itself, so signing in again starts at the password… */
+    @Test fun `re-auth reconnects by itself and lands on the password`() = runTest(dispatcher) {
+        val id = repository.saveServer(
+            ExternalServerEntity(name = "Home", type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://abs.example.com", username = "gianni", token = "a1", userId = "u1", refreshToken = "r1")
+        )
+        val mode = ConnectionFlowMode.Reauth(repository.getServerById(id)!!)
+        val vm = viewModel(mode = mode)
+        val events = eventsOf(vm)
+
+        vm.present(mode)
+        advanceUntilIdle()
+        // …and stays where the user is when the sheet is shown again (a rotation).
+        vm.present(mode)
+        advanceUntilIdle()
+        assertEquals(listOf<ConnectionFlowEvent>(ConnectionFlowEvent.NavigateTo(ConnectionFlowStep.PASSWORD)), events)
+
+        service.connectResult = ConnectionResult.Success(token = "a2", name = "Home", userId = "u1", refreshToken = "r2")
+        vm.onPasswordChanged("pw")
+        vm.signIn()
+        advanceUntilIdle()
+
+        val saved = repository.getServerById(id)!!
+        assertEquals("a2" to "r2", saved.token to saved.refreshToken)
+        assertEquals(listOf("r1"), revoked.map { it.refreshToken })
+    }
+
+    @Test fun `a new server isn't connected to by itself`() = runTest(dispatcher) {
+        val vm = viewModel()
+        vm.typeAddress()
+
+        vm.present(ConnectionFlowMode.AddServer)
+        advanceUntilIdle()
+
+        assertNull(vm.uiState.value.pending)
+    }
+
+    /** …only an address that fails leaves the user there, to edit it */
+    @Test fun `a re-auth that can't reach the server stays on the address`() = runTest(dispatcher) {
+        service.probeResult = ProbeResult.Failure(ConnectionError.Network("timeout"))
+        val saved = ExternalServerEntity(id = 7, name = "Home", type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://abs.example.com", token = "a1")
+        val vm = viewModel(mode = ConnectionFlowMode.Reauth(saved))
+        val events = eventsOf(vm)
+
+        vm.present(ConnectionFlowMode.Reauth(saved))
+        advanceUntilIdle()
+
+        assertTrue(events.isEmpty())
+        assertEquals(CoreR.string.media_servers_error_connection_failed, errorResId(vm))
+    }
+
+    /** The view model outlives the sheet, so the second time it's up the server can have moved */
+    @Test fun `a re-auth is filled in from the server as it is now`() = runTest(dispatcher) {
+        val old = ExternalServerEntity(id = 7, name = "Home", type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://old.example.com", token = "a1")
+        val vm = viewModel(mode = ConnectionFlowMode.Reauth(old))
+        vm.present(ConnectionFlowMode.Reauth(old))
+        advanceUntilIdle()
+
+        vm.present(ConnectionFlowMode.Reauth(old.copy(url = "https://new.example.com")))
+
+        assertEquals("new.example.com", vm.uiState.value.hostText)
     }
 
     // MARK: - Address field behavior

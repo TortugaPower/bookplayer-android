@@ -336,7 +336,6 @@
     <string name="media_servers_error_server_not_found">Server nicht gefunden</string>
     <string name="media_servers_error_failed_to_fetch_library">Bibliothek konnte nicht geladen werden</string>
     <string name="media_servers_error_session_expired">Ihre Sitzung für %1$s ist abgelaufen. Melden Sie sich erneut an, um fortzufahren.</string>
-    <string name="playback_error_session_expired">Wiedergabe fehlgeschlagen: Ihre Medienserver-Sitzung ist abgelaufen. Melden Sie sich unter Medienserver erneut an.</string>
 
     <!-- External Library Screen -->
     <string name="external_library_selected_items_count">%1$d ausgewählt</string>

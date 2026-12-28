@@ -1,5 +1,6 @@
 package com.tortugapower.audiobookplayer.network.services
 
+import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.database.entities.LibraryItemEntity
 import com.tortugapower.audiobookplayer.model.ExternalLibraryItem
 import com.tortugapower.audiobookplayer.network.ConnectionError
@@ -17,20 +18,25 @@ import com.tortugapower.audiobookplayer.network.WebAuthenticator
 import com.tortugapower.audiobookplayer.network.OkHttpOidcClient
 import com.tortugapower.audiobookplayer.logic.AbsOidcFlow
 import kotlinx.coroutines.CancellationException
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
+import java.io.IOException
 import com.tortugapower.audiobookplayer.logic.ExternalServiceUtils
 import com.tortugapower.audiobookplayer.logic.ServerAddress
 
 class AudiobookshelfService : ExternalService, SsoCapable {
 
-    private fun getApi(url: String, headers: Map<String, String>? = null): AudiobookshelfApi {
+    private fun getApi(url: String, headers: Map<String, String>? = null, refreshToken: String? = null): AudiobookshelfApi {
         val sanitizedUrl = ExternalServiceUtils.sanitizeUrl(url)
 
         // Derived from one base client so calls share its connection pool (a file lookup runs on every play).
-        // Custom headers (often Cloudflare Access secrets) ride only the hops that stay on the server.
-        val okHttpClient = ExternalServiceUtils.sanitizeCustomHeaders(headers)?.takeIf { it.isNotEmpty() }
+        // Custom headers (often Cloudflare Access secrets) and the refresh token ride only the hops that stay on the
+        // server: an access proxy can answer with a redirect to its own login host.
+        val pinned = ExternalServiceUtils.sanitizeCustomHeaders(headers).orEmpty() +
+            listOfNotNull(refreshToken?.let { "x-refresh-token" to it })
+        val okHttpClient = pinned.takeIf { it.isNotEmpty() }
             ?.let { baseHttpClient.newBuilder().addNetworkInterceptor(ExternalServiceUtils.originPinnedHeaders(sanitizedUrl, it)).build() }
             ?: baseHttpClient
 
@@ -96,10 +102,13 @@ class AudiobookshelfService : ExternalService, SsoCapable {
 
             if (response.isSuccessful && response.body() != null) {
                 val body = response.body()!!
-                val token = body.user.token
-                val serverName = body.serverSettings?.serverName ?: "Audiobookshelf"
+                val token = body.user.currentToken ?: return ConnectionError.UnexpectedResponse(null).toFailure()
+                // None: it's named after its address, as on iOS
+                val serverName = body.serverSettings?.serverName
                 // No stableId: ABS has no instance id, so its hostId is the canonical URL key (as on iOS).
-                ConnectionResult.Success(token = token, name = serverName, stableId = null, userId = body.user.id)
+                ConnectionResult.Success(
+                    token = token, name = serverName, stableId = null, userId = body.user.id, refreshToken = body.user.refreshToken,
+                )
             } else if (response.code() == 401) {
                 ConnectionError.Unauthorized.toFailure()
             } else {
@@ -142,6 +151,7 @@ class AudiobookshelfService : ExternalService, SsoCapable {
                         stableId = null,
                         userId = credentials.userId,
                         userName = credentials.userName,
+                        refreshToken = credentials.refreshToken,
                     )
                 )
             }
@@ -228,7 +238,7 @@ class AudiobookshelfService : ExternalService, SsoCapable {
                         duration = item.media?.duration ?: 0.0,
                         type = com.tortugapower.audiobookplayer.database.entities.ItemType.BOOK,
                         // No token in the URL: tokens in query strings end up in server/proxy logs
-                        // and image caches. Consumers attach customHeaders instead.
+                        // and image caches. The request carries the server's id instead (SavedServer).
                         artworkURL = if (item.media?.coverPath != null) "${sanitizedUrl}api/items/${item.id}/cover" else null,
                         remoteURL = "${sanitizedUrl}api/items/${item.id}/download",
                         relativePath = null,
@@ -236,8 +246,7 @@ class AudiobookshelfService : ExternalService, SsoCapable {
                     )
                     ExternalLibraryItem(
                         entity = entity,
-                        genres = metadata?.genres?.joinToString(", "),
-                        customHeaders = ExternalServiceUtils.playbackHeaders(com.tortugapower.audiobookplayer.database.entities.ExternalServiceType.AUDIOBOOKSHELF, token, headers)
+                        genres = metadata?.genres?.joinToString(", ")
                     )
                 }
                 LibraryResult(items, body.total)
@@ -278,15 +287,32 @@ class AudiobookshelfService : ExternalService, SsoCapable {
         return item.artworkURL
     }
 
-    override suspend fun revokeToken(url: String, token: String, headers: Map<String, String>?) {
+    /**
+     * Trades [server]'s refresh token for a new pair, or returns null when the server has ended the session. Any other
+     * failure throws: it says nothing about the session.
+     */
+    suspend fun refreshSession(server: ExternalServerEntity): AudiobookshelfUser? {
+        val response = getApi(server.url, server.customHeaders, server.refreshToken).refresh()
+        // A 401 from wherever a redirect led says nothing about the session
+        val fromServer = ExternalServiceUtils.sameOrigin(
+            response.raw().request.url, ExternalServiceUtils.sanitizeUrl(server.url).toHttpUrlOrNull()
+        )
+        if (response.code() == 401 && fromServer) return null
+        return response.body()?.user?.takeIf { it.currentToken != null }
+            ?: throw IOException("Audiobookshelf couldn't renew the session: ${response.code()}")
+    }
+
+    override suspend fun revokeToken(server: ExternalServerEntity) {
         try {
-            getApi(url, headers).logout(getAuthHeader(token))
+            getApi(server.url, server.customHeaders, server.refreshToken).logout(getAuthHeader(server.token.orEmpty()))
         } catch (e: Exception) {
             android.util.Log.w("AudiobookshelfService", "Failed to revoke token (ignored)", e)
         }
     }
 
     companion object {
+        // It keeps no cookies (OkHttp's default), and must not: ABS also sets the refresh token as one, per host, and
+        // /logout ends the cookie's session before the header's, which with two accounts can be the other one's.
         private val baseHttpClient by lazy { OkHttpClient() }
 
         /**

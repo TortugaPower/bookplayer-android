@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 
 /**
- * The crypto boundary for external servers: credentials (token, custom header values) are
+ * The crypto boundary for external servers: credentials (tokens, custom header values) are
  * Keystore-encrypted before they reach Room and decrypted on the way out, so entities handled
  * above this layer always carry plaintext. Always go through this repository — reading the DAO
  * directly returns ciphertext.
@@ -35,9 +35,17 @@ class ExternalServerRepository(
         return externalServerDao.insertServer(server.encrypted())
     }
 
-    suspend fun updateServer(server: ExternalServerEntity) {
+    /** Replaces the whole row, tokens included: only for a sign-in. Any other edit goes through [updateServer]. */
+    suspend fun replaceServer(server: ExternalServerEntity) {
         externalServerDao.updateServer(server.encrypted())
     }
+
+    /**
+     * Changes the server as it's saved now, in one transaction: a copy read earlier can hold a token renewed since,
+     * and saving it back would lose the new one. Returns the server as saved, or null when it was removed.
+     */
+    suspend fun updateServer(id: Long, change: (ExternalServerEntity) -> ExternalServerEntity): ExternalServerEntity? =
+        externalServerDao.updateServer(id) { change(it.decrypted()).encrypted() }?.decrypted()
 
     suspend fun deleteServer(server: ExternalServerEntity) {
         // Room deletes by primary key; no credential transform needed.
@@ -46,11 +54,13 @@ class ExternalServerRepository(
 
     private fun ExternalServerEntity.encrypted() = copy(
         token = token?.let(cipher::encrypt),
+        refreshToken = refreshToken?.let(cipher::encrypt),
         customHeaders = customHeaders?.mapValues { cipher.encrypt(it.value) }
     )
 
     private fun ExternalServerEntity.decrypted() = copy(
         token = token?.let(cipher::decrypt),
+        refreshToken = refreshToken?.let(cipher::decrypt),
         customHeaders = customHeaders?.mapValues { cipher.decrypt(it.value) }
     )
 }

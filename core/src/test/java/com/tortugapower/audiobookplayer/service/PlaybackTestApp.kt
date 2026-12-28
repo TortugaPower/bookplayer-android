@@ -85,9 +85,11 @@ class PlaybackTestApp {
         database.libraryDao().insertItem(book(uuid, at, seconds))
     }
 
-    /** A book of 1,000 seconds, on the AudiobookShelf at [serverUrl] under the same id */
-    fun addStreamed(uuid: String, at: Double, serverUrl: String) = runBlocking {
-        database.libraryDao().insertItem(book(uuid, at, STREAMED_SECONDS))
+    /** A book of 1,000 seconds, on the AudiobookShelf at [serverUrl] under the same id. [played]: with the URL a play stores. */
+    fun addStreamed(uuid: String, at: Double, serverUrl: String, played: Boolean = false) = runBlocking {
+        val url = "${serverUrl}api/items/$uuid/file/1".takeIf { played }
+        // Named as a kind of file that can hold chapters: they're read from the server the first time it's played
+        database.libraryDao().insertItem(book(uuid, at, STREAMED_SECONDS).copy(relativePath = "$uuid.m4b", remoteURL = url))
         database.libraryDao().insertExternalResource(
             ExternalResourceEntity(
                 providerName = "audiobookshelf", providerId = uuid, syncStatus = "stream", libraryItemUuid = uuid,

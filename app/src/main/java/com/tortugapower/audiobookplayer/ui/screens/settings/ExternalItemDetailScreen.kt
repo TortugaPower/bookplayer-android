@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.tortugapower.audiobookplayer.logic.SavedServer
 import com.tortugapower.audiobookplayer.model.ExternalLibraryItem
 
 @Composable
@@ -85,8 +86,8 @@ fun ExternalItemDetailScreen(
                     AsyncImage(
                         model = ImageRequest.Builder(LocalContext.current)
                             .data(item.entity.artworkURL)
-                            // External-server covers authenticate via headers, not URL tokens.
-                            .apply { item.customHeaders?.forEach { (k, v) -> addHeader(k, v) } }
+                            // The server's headers are asked for as the image is fetched (SavedServer).
+                            .tag(SavedServer::class.java, item.serverId?.let(::SavedServer))
                             .build(),
                         contentDescription = null,
                         modifier = Modifier.fillMaxSize(),

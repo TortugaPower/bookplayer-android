@@ -1,7 +1,6 @@
 package com.tortugapower.audiobookplayer.logic
 
 import android.content.Context
-import android.net.Uri
 import android.util.LruCache
 import com.tortugapower.audiobookplayer.database.dao.LibraryDao
 import com.tortugapower.audiobookplayer.database.entities.ItemType
@@ -13,6 +12,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.io.IOException
 
 /**
  * Single source of truth for resolving a library item's EMBEDDED cover into the shared
@@ -123,7 +123,11 @@ object CoverArtResolver {
             } else {
                 // Stream the remote file's metadata, capped (Semaphore) and interruptible+timed so a stalled
                 // server can't permanently consume a permit and kill remote artwork app-wide.
-                val headers = PlaybackManager.getHeadersForUri(Uri.parse(source.url))
+                val headers = try {
+                    MediaServerSessions.shared().headersFor(source.url)
+                } catch (e: IOException) {
+                    return ExtractResult.Failed // its media server is away, or wants the user to sign in again
+                }
                 remoteSemaphore.withPermit {
                     withTimeoutOrNull(REMOTE_TIMEOUT_MS) {
                         runInterruptible(Dispatchers.IO) { ArtworkManager.saveEmbeddedArtwork(source.url, headers, dest).toExtractResult() }

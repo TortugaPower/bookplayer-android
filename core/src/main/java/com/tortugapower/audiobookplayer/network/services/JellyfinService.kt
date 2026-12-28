@@ -1,5 +1,6 @@
 package com.tortugapower.audiobookplayer.network.services
 
+import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.database.entities.LibraryItemEntity
 import com.tortugapower.audiobookplayer.model.ExternalLibraryItem
 import com.tortugapower.audiobookplayer.network.ClientIdentity
@@ -225,7 +226,7 @@ class JellyfinService : ExternalService, QuickConnectCapable {
                         type = com.tortugapower.audiobookplayer.database.entities.ItemType.BOOK,
                         artworkURL = if (item.imageTags?.containsKey("Primary") == true) {
                             // No api_key in the URL: tokens in query strings end up in server/proxy
-                            // logs and image caches. Consumers attach customHeaders instead.
+                            // logs and image caches. The request carries the server's id instead (SavedServer).
                             "${sanitizedUrl}Items/${item.id}/Images/Primary?fillHeight=300&fillWidth=300&quality=90"
                         } else null,
                         remoteURL = "${sanitizedUrl}Items/${item.id}/Download",
@@ -234,8 +235,7 @@ class JellyfinService : ExternalService, QuickConnectCapable {
                     )
                     ExternalLibraryItem(
                         entity = entity,
-                        genres = item.genres?.joinToString(", "),
-                        customHeaders = ExternalServiceUtils.playbackHeaders(com.tortugapower.audiobookplayer.database.entities.ExternalServiceType.JELLYFIN, token, headers)
+                        genres = item.genres?.joinToString(", ")
                     )
                 }
                 com.tortugapower.audiobookplayer.network.LibraryResult(items, body.totalRecordCount)
@@ -262,9 +262,9 @@ class JellyfinService : ExternalService, QuickConnectCapable {
         return "${sanitizedUrl}Items/${item.uuid}/Images/Primary"
     }
 
-    override suspend fun revokeToken(url: String, token: String, headers: Map<String, String>?) {
+    override suspend fun revokeToken(server: ExternalServerEntity) {
         try {
-            getApi(url, headers).logout(getAuthHeader(token))
+            getApi(server.url, server.customHeaders).logout(getAuthHeader(server.token))
         } catch (e: Exception) {
             android.util.Log.w("JellyfinService", "Failed to revoke token (ignored)", e)
         }

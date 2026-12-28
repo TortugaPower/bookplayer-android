@@ -336,7 +336,6 @@
     <string name="media_servers_error_server_not_found">सर्वर नहीं मिला</string>
     <string name="media_servers_error_failed_to_fetch_library">लाइब्रेरी प्राप्त करने में विफल</string>
     <string name="media_servers_error_session_expired">%1$s के लिए आपका सत्र समाप्त हो गया है। जारी रखने के लिए फिर से साइन इन करें।</string>
-    <string name="playback_error_session_expired">प्लेबैक विफल: आपके मीडिया सर्वर का सत्र समाप्त हो गया है। मीडिया सर्वर से फिर से साइन इन करें।</string>
 
     <!-- External Library Screen -->
     <string name="external_library_selected_items_count">%1$d चयनित</string>

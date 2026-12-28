@@ -2,13 +2,11 @@ package com.tortugapower.audiobookplayer.logic
 
 import android.content.Context
 import android.util.Log
-import com.tortugapower.audiobookplayer.database.AppDatabase
 import com.tortugapower.audiobookplayer.database.dao.LibraryDao
 import com.tortugapower.audiobookplayer.database.entities.ExternalResourceEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
 import com.tortugapower.audiobookplayer.database.entities.LibraryItemEntity
-import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import java.io.File
 import java.io.FileOutputStream
 
@@ -29,24 +27,16 @@ object StreamArtworkBackfill {
     private val client by lazy { okhttp3.OkHttpClient() }
 
     /**
-     * Provider cover request for [resource] against [server] (pure): URL + auth headers, or null for an
-     * unknown provider. Uses the same endpoints as the browse listing (Jellyfin `Items/{id}/Images/Primary`,
-     * ABS `api/items/{id}/cover`) and the same header auth as playback ([ExternalServiceUtils.playbackHeaders]).
-     * Custom headers are sanitized like the download's: a persisted illegal name/value throws on addHeader.
+     * Provider cover URL for [resource] on [server] (pure), or null for an unknown provider. Uses the same
+     * endpoints as the browse listing (Jellyfin `Items/{id}/Images/Primary`, ABS `api/items/{id}/cover`).
      */
-    fun artworkRequestFor(
-        server: ExternalServerEntity,
-        resource: ExternalResourceEntity,
-    ): Pair<String, Map<String, String>?>? {
-        val sanitizedUrl = ExternalServiceUtils.sanitizeUrl(server.url)
-        val (path, type) = when (resource.providerName.lowercase()) {
-            "jellyfin" -> "Items/${resource.providerId}/Images/Primary" to ExternalServiceType.JELLYFIN
-            "audiobookshelf" -> "api/items/${resource.providerId}/cover" to ExternalServiceType.AUDIOBOOKSHELF
-            else -> return null
+    fun artworkUrlFor(server: ExternalServerEntity, resource: ExternalResourceEntity): String? {
+        val path = when (ExternalServiceUtils.serviceTypeFor(resource.providerName)) {
+            ExternalServiceType.JELLYFIN -> "Items/${resource.providerId}/Images/Primary"
+            ExternalServiceType.AUDIOBOOKSHELF -> "api/items/${resource.providerId}/cover"
+            null -> return null
         }
-        return "$sanitizedUrl$path" to ExternalServiceUtils.playbackHeaders(
-            type, server.token, ExternalServiceUtils.sanitizeCustomHeaders(server.customHeaders),
-        )
+        return ExternalServiceUtils.sanitizeUrl(server.url) + path
     }
 
     /**
@@ -57,31 +47,26 @@ object StreamArtworkBackfill {
         context: Context,
         libraryDao: LibraryDao,
         item: LibraryItemEntity,
-        // Through the repository, not the DAO: stored credentials are encrypted at rest — a DAO-read
-        // token is ciphertext, and the provider 401s the cover request. Overridable so tests can swap
-        // the Keystore cipher.
-        servers: ExternalServerRepository = ExternalServerRepository(AppDatabase.getDatabase(context).externalServerDao()),
+        // Overridable so tests can swap the Keystore cipher.
+        sessions: MediaServerSessions = MediaServerSessions.shared(context),
     ): Boolean {
         if (!item.artworkURL.isNullOrBlank()) return false
         val resource = libraryDao.getExternalResourcesForBookSync(item.uuid)
             .find { it.syncStatus == ExternalResourceEntity.STATUS_STREAM } ?: return false
 
         // Same server resolution as playback (resolveStreamingUrl): hostId first, provider-type fallback.
-        val server = ExternalServiceUtils.serverForResource(servers, resource) ?: return false
+        val server = ExternalServiceUtils.serverForResource(sessions.servers, resource) ?: return false
 
-        val (url, headers) = artworkRequestFor(server, resource) ?: return false
+        val url = artworkUrlFor(server, resource) ?: return false
 
         return try {
             val artworkDir = File(context.filesDir, "Artworks")
             if (!artworkDir.exists()) artworkDir.mkdirs()
             val artworkFile = File(artworkDir, "${java.util.UUID.randomUUID()}.jpg")
-            // Headers ride only the hops that stay on the media server: OkHttp would carry custom headers
-            // (often Cloudflare Access secrets) across a redirect to another host. newBuilder() shares
-            // the base client's connection pool.
-            val coverClient = headers?.let {
-                client.newBuilder().addNetworkInterceptor(ExternalServiceUtils.originPinnedHeaders(url, it)).build()
-            } ?: client
-            coverClient.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { response ->
+            // newBuilder() shares the base client's connection pool.
+            val coverClient = client.newBuilder().authorizeSavedServers { sessions }.build()
+            val request = okhttp3.Request.Builder().url(url).tag(SavedServer::class.java, SavedServer(server.id)).build()
+            coverClient.newCall(request).execute().use { response ->
                 val body = response.body
                 if (!response.isSuccessful || body == null) return false
                 body.byteStream().use { input ->

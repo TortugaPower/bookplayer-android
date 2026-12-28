@@ -20,7 +20,8 @@ data class ImportFile(
     val hostId: String? = null,
     val isFileOnly: Boolean = false,
     val streamEntity: LibraryItemEntity? = null,
-    val artworkHeaders: Map<String, String>? = null,
+    /** A stream import's saved server: its cover is fetched with this server's headers of the moment */
+    val serverId: Long? = null,
     /** A stream import's audio files when the item has several: it's imported as a volume of them. */
     val streamFiles: List<com.tortugapower.audiobookplayer.network.StreamFile> = emptyList()
 ) {
@@ -66,11 +67,12 @@ interface ImportService {
     val importCompletion: ImportCompletion?
 
     fun startImport(context: Context, uris: List<Uri>)
+    /** [serverId]: the saved media server [url] is on, or null for a plain link */
     fun startDownload(
         context: Context,
         url: String,
         fileName: String,
-        headers: Map<String, String>? = null,
+        serverId: Long? = null,
         providerName: String? = null,
         providerId: String? = null,
         hostId: String? = null

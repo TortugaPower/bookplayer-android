@@ -41,6 +41,7 @@ class MediaServerStreamsTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private lateinit var db: AppDatabase
     private lateinit var servers: ExternalServerRepository
+    private lateinit var sessions: MediaServerSessions
     private val absUrl = "https://abs.example.com/sub"
 
     private val cipher = object : TokenCipher {
@@ -74,7 +75,7 @@ class MediaServerStreamsTest {
         override suspend fun getFileExtensions(url: String, token: String, ids: List<String>, headers: Map<String, String>?): Map<String, String> = error("unused")
         override suspend fun getStreamUrl(url: String, token: String, item: LibraryItemEntity): String = error("unused")
         override suspend fun getThumbnailUrl(url: String, token: String, item: LibraryItemEntity): String? = error("unused")
-        override suspend fun revokeToken(url: String, token: String, headers: Map<String, String>?) = Unit
+        override suspend fun revokeToken(server: ExternalServerEntity) = Unit
     }
 
     private val abs = FakeService(ExternalServiceType.AUDIOBOOKSHELF)
@@ -85,6 +86,7 @@ class MediaServerStreamsTest {
     @Before fun setUp() {
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
         servers = ExternalServerRepository(db.externalServerDao(), cipher)
+        sessions = MediaServerSessions(servers)
         runBlocking {
             servers.saveServer(ExternalServerEntity(name = "abs", type = ExternalServiceType.AUDIOBOOKSHELF, url = absUrl, token = "tok"))
             servers.saveServer(ExternalServerEntity(name = "jf", type = ExternalServiceType.JELLYFIN, url = "https://jf.example.com", token = "jf-tok", stableId = "jf-guid"))
@@ -116,7 +118,7 @@ class MediaServerStreamsTest {
     }
 
     private suspend fun lookUp(vararg uuids: String) =
-        MediaServerStreams.lookUp(uuids.map { loaded(it) }, db.libraryDao(), servers, ::serviceFor)
+        MediaServerStreams.lookUp(uuids.map { loaded(it) }, db.libraryDao(), sessions, ::serviceFor)
 
     private val absHost = ExternalServiceUtils.canonicalServerKey(absUrl)
 
@@ -216,7 +218,7 @@ class MediaServerStreamsTest {
         abs.files["abs-6"] = (0..2).map { file("abs-6", "$it", "0$it.mp3") }
         val dao = CountingDao(db.libraryDao())
 
-        val lookup = MediaServerStreams.lookUp(listOf("c0", "c1", "c2").map { loaded(it) }, dao, servers, ::serviceFor)
+        val lookup = MediaServerStreams.lookUp(listOf("c0", "c1", "c2").map { loaded(it) }, dao, sessions, ::serviceFor)
 
         assertEquals(3, lookup.urls.size)
         assertEquals(1, dao.parentReads)
@@ -231,7 +233,7 @@ class MediaServerStreamsTest {
         }
         val dao = CountingDao(db.libraryDao())
 
-        val lookup = MediaServerStreams.lookUp(listOf("c0", "c1", "c2").map { loaded(it) }, dao, servers, ::serviceFor)
+        val lookup = MediaServerStreams.lookUp(listOf("c0", "c1", "c2").map { loaded(it) }, dao, sessions, ::serviceFor)
 
         assertTrue(lookup.urls.isEmpty())
         assertEquals(1, dao.parentReads)
@@ -261,7 +263,7 @@ class MediaServerStreamsTest {
         val items = listOf(loaded("b1"), loaded("j1"))
         // Without its own limit the lookup would wait forever: fail instead of hanging.
         val lookup = withTimeout(5_000) {
-            MediaServerStreams.lookUp(items, db.libraryDao(), servers, ::serviceFor, timeoutMs = 50)
+            MediaServerStreams.lookUp(items, db.libraryDao(), sessions, ::serviceFor, timeoutMs = 50)
         }
 
         // The stalled server is skipped, the other still answers.
@@ -279,7 +281,7 @@ class MediaServerStreamsTest {
 
         abs.stall = true
         val items = listOf(loaded("b1"), loaded("b2"))
-        val stalled = MediaServerStreams.lookUp(items, db.libraryDao(), servers, ::serviceFor, timeoutMs = 50)
+        val stalled = MediaServerStreams.lookUp(items, db.libraryDao(), sessions, ::serviceFor, timeoutMs = 50)
         assertTrue(stalled.urls.isEmpty())
         assertEquals(listOf("abs-1"), abs.lookups)
         // The book never asked for is as unreachable as the one that was.
@@ -318,7 +320,7 @@ class MediaServerStreamsTest {
 
         val lookup = lookUp("b1", "b2")
 
-        assertTrue(lookup.sessionExpired)
+        assertEquals("the server to sign in to", 1L, lookup.expiredServerId)
         assertTrue(lookup.urls.isEmpty())
         assertTrue(lookup.noFile.isEmpty())
         assertTrue(lookup.unreachable.isEmpty())

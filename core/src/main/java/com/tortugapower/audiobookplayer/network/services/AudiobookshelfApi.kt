@@ -14,6 +14,8 @@ interface AudiobookshelfApi {
     @GET("status")
     suspend fun status(): Response<AudiobookshelfStatusResponse>
 
+    // The refresh token in the body instead of a cookie, as ABS (2.26.0+) serves mobile apps
+    @Headers("x-return-tokens: true")
     @POST("login")
     suspend fun login(@Body request: AudiobookshelfLoginRequest): Response<AudiobookshelfLoginResponse>
 
@@ -23,7 +25,12 @@ interface AudiobookshelfApi {
     @POST("api/authorize")
     suspend fun authorize(@Header("Authorization") auth: String): Response<AudiobookshelfLoginResponse>
 
-    // Revokes the session behind the supplied token.
+    // Trades a session's refresh token (AudiobookshelfService.getApi sends it) for a new pair, which spends it.
+    // 401: the session is over.
+    @POST("auth/refresh")
+    suspend fun refresh(): Response<AudiobookshelfLoginResponse>
+
+    // Ends the session of the refresh token (2.26.0+), which is what ABS finds it by.
     @POST("logout")
     suspend fun logout(@Header("Authorization") auth: String): Response<Unit>
 
@@ -108,9 +115,19 @@ data class AudiobookshelfLoginResponse(
 data class AudiobookshelfUser(
     // The account's id on this server — the identity connections de-duplicate on.
     @SerializedName("id") val id: String? = null,
-    @SerializedName("token") val token: String,
-    @SerializedName("username") val username: String
-)
+    // The legacy token, which never expires. ABS 3.0.0 removed it.
+    @SerializedName("token") val token: String? = null,
+    @SerializedName("username") val username: String? = null,
+    // The session's pair, from 2.26.0
+    @SerializedName("accessToken") val accessToken: String? = null,
+    @SerializedName("refreshToken") val refreshToken: String? = null
+) {
+    /**
+     * What requests go out with. 2.26.0 to 2.x answer both kinds, and the session's is the one used: it goes on when
+     * the server moves to 3.0.0, which refuses the legacy one.
+     */
+    val currentToken: String? get() = accessToken?.takeIf { it.isNotEmpty() } ?: token?.takeIf { it.isNotEmpty() }
+}
 
 // Deliberately no `id`: ABS reports the constant "server-settings" there on every instance (it's
 // the settings row's key), so it can't tell two servers apart. ABS has no instance id at all.

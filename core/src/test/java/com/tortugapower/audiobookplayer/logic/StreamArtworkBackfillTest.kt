@@ -7,7 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** Pins the provider cover-request derivation (URL shape + auth headers) used by the cross-device backfill. */
+/** Pins the provider cover URL and the headers of the request for it, used by the cross-device backfill. */
 class StreamArtworkBackfillTest {
 
     private fun server(type: ExternalServiceType, url: String = "https://media.example.com") = ExternalServerEntity(
@@ -19,41 +19,33 @@ class StreamArtworkBackfillTest {
         syncStatus = ExternalResourceEntity.STATUS_STREAM, libraryItemUuid = "b1", hostId = "1",
     )
 
-    @Test fun jellyfin_coverUrlAndAuthHeader() {
-        val (url, headers) = StreamArtworkBackfill.artworkRequestFor(
-            server(ExternalServiceType.JELLYFIN), resource("jellyfin"),
-        )!!
-
-        // Same endpoint the browse listing uses; auth travels as a header, never in the URL.
-        assertEquals("https://media.example.com/Items/item-9/Images/Primary", url)
-        assertEquals("MediaBrowser Token=\"tok-1\"", headers?.get("Authorization"))
+    // Same endpoints the browse listing uses; auth travels as a header, never in the URL.
+    @Test fun coverUrls() {
+        assertEquals(
+            "https://media.example.com/Items/item-9/Images/Primary",
+            StreamArtworkBackfill.artworkUrlFor(server(ExternalServiceType.JELLYFIN), resource("jellyfin")),
+        )
+        assertEquals(
+            "https://media.example.com/api/items/item-9/cover",
+            StreamArtworkBackfill.artworkUrlFor(server(ExternalServiceType.AUDIOBOOKSHELF), resource("audiobookshelf")),
+        )
     }
 
-    @Test fun audiobookshelf_coverUrlAndBearerHeader() {
-        val (url, headers) = StreamArtworkBackfill.artworkRequestFor(
-            server(ExternalServiceType.AUDIOBOOKSHELF), resource("audiobookshelf"),
-        )!!
-
-        assertEquals("https://media.example.com/api/items/item-9/cover", url)
-        assertEquals("Bearer tok-1", headers?.get("Authorization"))
-    }
-
-    // A persisted illegal header (BOOKPLAYER-B: a Cyrillic name) throws on addHeader and failed every
+    // A persisted illegal header (BOOKPLAYER-B: a Cyrillic name) throws as the request is made and failed every
     // backfill; a custom Authorization must not replace the provider's token.
     @Test fun customHeaders_areSanitized() {
-        val (_, headers) = StreamArtworkBackfill.artworkRequestFor(
+        val headers = ExternalServiceUtils.requestHeaders(
             server(ExternalServiceType.JELLYFIN).copy(
                 customHeaders = mapOf("Заголовок" to "x", "CF-Access-Client-Id" to "cf-id", "Authorization" to "Basic custom"),
             ),
-            resource("jellyfin"),
-        )!!
+        )
 
         assertEquals(mapOf("CF-Access-Client-Id" to "cf-id", "Authorization" to "MediaBrowser Token=\"tok-1\""), headers)
     }
 
     @Test fun unknownProvider_yieldsNull() {
         assertNull(
-            StreamArtworkBackfill.artworkRequestFor(server(ExternalServiceType.JELLYFIN), resource("plex"))
+            StreamArtworkBackfill.artworkUrlFor(server(ExternalServiceType.JELLYFIN), resource("plex"))
         )
     }
 }

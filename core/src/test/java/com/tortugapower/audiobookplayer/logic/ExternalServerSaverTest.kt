@@ -70,16 +70,29 @@ class ExternalServerSaverTest {
 
     @Test fun `re-auth of the same account replaces the row and keeps id, library and stable id`() = runBlocking {
         val first = ExternalServerSaver.save(repository, signIn(token = "old")).server
-        repository.updateServer(first.copy(selectedLibraryId = "lib-7"))
+        repository.updateServer(first.id) { it.copy(name = "Cabin", selectedLibraryId = "lib-7") }
 
         val result = ExternalServerSaver.save(repository, signIn(token = "new", stableId = null))
 
         val stored = rows().single()
         assertEquals(first.id, stored.id)
         assertEquals("new", stored.token)
+        assertEquals("the name the user gave it", "Cabin", stored.name)
         assertEquals("lib-7", stored.selectedLibraryId)
         assertEquals("a failed info call must not wipe a captured stable id", "srv-1", stored.stableId)
         assertEquals("old", result.staleTokenToRevoke?.token)
+    }
+
+    /** A sign-in's session replaces the old one whole; a server that has none leaves none behind (downgraded, or Jellyfin) */
+    @Test fun `re-auth replaces the session, and hands the old one back to end it`() = runBlocking {
+        ExternalServerSaver.save(repository, signIn(token = "a1").copy(refreshToken = "r1"))
+
+        val again = ExternalServerSaver.save(repository, signIn(token = "a2").copy(refreshToken = "r2"))
+
+        assertEquals("r1", again.staleTokenToRevoke?.refreshToken)
+        assertEquals("r2", rows().single().refreshToken)
+        ExternalServerSaver.save(repository, signIn(token = "legacy"))
+        assertNull(rows().single().refreshToken)
     }
 
     @Test fun `a different account on the same server forks`() = runBlocking {

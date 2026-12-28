@@ -176,6 +176,14 @@ class AbsOidcFlowTest {
         assertEquals("aa+bb/cc=dd", query(exchangeUrl)["code"])
     }
 
+    /** ABS 2.26.0 to 2.x answers both kinds of token, 3.0.0 only the session's */
+    @Test fun `run keeps the session and prefers its token to the legacy one`() {
+        for (legacy in listOf(""""token":"legacy",""", "")) {
+            http.exchangeReply = OidcReply.Response(200, """{"user":{$legacy"id":"u","username":"hana","accessToken":"a1","refreshToken":"r1"}}""")
+            assertEquals(AbsOidcFlow.Credentials("u", "hana", "a1", "r1"), (run() as Outcome.Success).credentials)
+        }
+    }
+
     @Test fun `run falls back to name for the label`() {
         http.exchangeReply = OidcReply.Response(200, """{"user":{"token":"t","id":"u","name":"Display Name"}}""")
         assertEquals("Display Name", (run() as Outcome.Success).credentials.userName)

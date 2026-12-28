@@ -63,7 +63,8 @@ import com.tortugapower.audiobookplayer.viewmodel.ConnectionFlowViewModelFactory
 /**
  * The add-server / re-auth flow: one pushed screen per decision, mirroring iOS's
  * `IntegrationConnectionFlowView`. Address (root) → method chooser (only when the server offers an
- * alternative to the password) → password form. Owns its own nav host inside a full-height sheet;
+ * alternative to the password) → password form. Re-auth checks the saved address by itself and lands on
+ * the sign-in. Owns its own nav host inside a full-height sheet;
  * the routing decision (what Connect lands on) lives on the view model, which also cancels any
  * in-flight request when the sheet goes away.
  *
@@ -82,15 +83,18 @@ fun ConnectionFlowSheet(
     val context = LocalContext.current
     // The browser that can run the SSO leg (Auth Tab), or null — a hard requirement the routing consumes.
     // Resolved off the composition pass: the lookup is a handful of PackageManager binder calls, and the
-    // answer is only needed once the user taps Connect, so the view model reads it lazily.
-    val ssoProvider by produceState<String?>(initialValue = null, context) {
-        value = withContext(Dispatchers.Default) { SsoAvailability.authTabProvider(context.applicationContext) }
+    // answer is only needed at Connect, so the view model reads it lazily. Null until it's known.
+    val ssoLookup by produceState<SsoLookup?>(initialValue = null, context) {
+        value = withContext(Dispatchers.Default) { SsoLookup(SsoAvailability.authTabProvider(context.applicationContext)) }
     }
+    val ssoProvider = ssoLookup?.provider
     val reauthId = (mode as? ConnectionFlowMode.Reauth)?.server?.id
     val viewModel: ConnectionFlowViewModel = viewModel(
         key = "ConnectionFlow-$type-${reauthId ?: "add"}",
-        factory = ConnectionFlowViewModelFactory(type, mode, externalServerRepository, ssoAvailableOnDevice = { ssoProvider != null })
+        factory = ConnectionFlowViewModelFactory(type, mode, externalServerRepository, ssoAvailableOnDevice = { ssoLookup?.provider != null })
     )
+    // As it was when the sheet opened: the sign-in's own save changes the row while it's still up
+    val presentedMode = remember { mode }
     val state by viewModel.uiState.collectAsState()
     val navController = rememberNavController()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -151,6 +155,9 @@ fun ConnectionFlowSheet(
             popExitTransition = { slideOutOfContainer(AnimatedContentTransitionScope.SlideDirection.Right, tween(300)) },
         ) {
             composable("address") {
+                // From here, not as the sheet opens: the next screen can only be pushed once this one is there. And
+                // after the browser lookup, or a server that answers first looks like one SSO can't be used with.
+                LaunchedEffect(ssoLookup) { if (ssoLookup != null) viewModel.present(presentedMode) }
                 AddressScreen(
                     state = state,
                     onSchemeChanged = viewModel::onSchemeChanged,
@@ -205,6 +212,9 @@ fun ConnectionFlowSheet(
         AuthErrorDialog(message = state.error?.asString(), onDismiss = viewModel::clearError)
     }
 }
+
+/** The browser that can run the SSO leg, or none. */
+private class SsoLookup(val provider: String?)
 
 // MARK: - Shared chrome
 

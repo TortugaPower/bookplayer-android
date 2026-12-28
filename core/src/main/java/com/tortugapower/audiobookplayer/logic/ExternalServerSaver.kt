@@ -22,14 +22,16 @@ object ExternalServerSaver {
         val userId: String?,
         /** The row a re-authentication started from — see [ExternalServerUpsert]. */
         val replacingId: Long? = null,
+        /** The session's refresh token, when the server has sessions (AudiobookShelf 2.26.0 and later). */
+        val refreshToken: String? = null,
     )
 
     data class Result(
         val server: ExternalServerEntity,
         /**
          * The row this sign-in replaced, when its token differs and the integration revokes replaced
-         * tokens (AudiobookShelf: `POST /logout` with the OLD Bearer; Jellyfin deliberately doesn't
-         * revoke on re-auth). The caller fires the revocation — best-effort, in its own scope.
+         * tokens (AudiobookShelf: `POST /logout` with the OLD tokens; Jellyfin deliberately doesn't
+         * revoke on re-auth). The caller fires the revocation ([MediaServerSessions.end]).
          */
         val staleTokenToRevoke: ExternalServerEntity?,
     )
@@ -55,7 +57,8 @@ object ExternalServerSaver {
 
         val server = ExternalServerEntity(
             id = existing?.id ?: 0,
-            name = signIn.name,
+            // The user may have renamed it
+            name = existing?.name ?: signIn.name,
             type = signIn.type,
             url = signIn.url,
             username = normalizedUsername,
@@ -67,10 +70,12 @@ object ExternalServerSaver {
             // call happened to fail must not wipe a previously captured one.
             stableId = signIn.stableId ?: existing?.stableId,
             userId = signIn.userId ?: existing?.userId,
+            // This sign-in's or none, never the old one's: a session kept with another's token would replace it
+            refreshToken = signIn.refreshToken,
         )
 
         return if (existing != null) {
-            repository.updateServer(server)
+            repository.replaceServer(server)
             val stale = existing.takeIf {
                 signIn.type == ExternalServiceType.AUDIOBOOKSHELF && it.token != null && it.token != signIn.token
             }

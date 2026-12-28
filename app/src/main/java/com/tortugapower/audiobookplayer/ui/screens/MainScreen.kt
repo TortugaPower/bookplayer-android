@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,6 +58,9 @@ import com.tortugapower.audiobookplayer.repository.RoomLibraryRepository
 import com.tortugapower.audiobookplayer.repository.RoomSyncTaskRepository
 import com.tortugapower.audiobookplayer.repository.SyncingLibraryRepository
 import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
+import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
+import com.tortugapower.audiobookplayer.ui.screens.settings.connection.ConnectionFlowSheet
+import com.tortugapower.audiobookplayer.viewmodel.ConnectionFlowMode
 import androidx.compose.ui.unit.dp
 import com.tortugapower.audiobookplayer.ui.components.CustomBottomNavigation
 import com.tortugapower.audiobookplayer.ui.components.LocalMiniPlayerInset
@@ -114,6 +118,50 @@ private fun DownloadFailureAlert() {
         confirmButton = {
             TextButton(onClick = dismiss) {
                 Text(stringResource(id = R.string.common_ok))
+            }
+        }
+    )
+}
+
+/**
+ * A book didn't play because its media server wants the user to sign in again. Sign In opens that server's own
+ * sign-in, which checks the saved address and goes on to the password by itself, and then plays the book.
+ */
+@Composable
+private fun ExpiredStreamAlert(servers: ExternalServerRepository) {
+    val context = LocalContext.current
+    val expired by PlaybackManager.expiredStream.collectAsStateWithLifecycle()
+    val stream = expired ?: return
+    val saved by produceState<ExternalServerEntity?>(null, stream) { value = servers.getServerById(stream.serverId) }
+    val server = saved ?: return
+    var signingIn by rememberSaveable(stream.serverId) { mutableStateOf(false) }
+
+    if (signingIn) {
+        ConnectionFlowSheet(
+            type = server.type,
+            mode = ConnectionFlowMode.Reauth(server),
+            externalServerRepository = servers,
+            onDismiss = { PlaybackManager.clearExpiredStream() },
+            onSignedIn = {
+                PlaybackManager.clearExpiredStream()
+                // Unless another one was started meanwhile, in the car say
+                if (PlaybackManager.currentItem.value?.uuid == stream.bookUuid) PlaybackManager.playItemByPath(context, stream.bookUuid)
+            },
+        )
+        return
+    }
+    AlertDialog(
+        onDismissRequest = { PlaybackManager.clearExpiredStream() },
+        title = { Text(stringResource(id = R.string.common_error)) },
+        text = { Text(stringResource(id = R.string.media_servers_error_session_expired, server.name.ifBlank { server.url })) },
+        confirmButton = {
+            TextButton(onClick = { signingIn = true }) {
+                Text(stringResource(id = R.string.media_servers_add_server_sign_in_button))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { PlaybackManager.clearExpiredStream() }) {
+                Text(stringResource(id = R.string.common_cancel))
             }
         }
     )
@@ -183,21 +231,7 @@ fun MainScreen() {
         }
     }
 
-    // A mid-playback 401/403 from an external server: plain error alert, no re-auth routing
-    // (the user re-authenticates from Media Servers).
-    val externalStreamAuthError by PlaybackManager.externalStreamAuthError.collectAsStateWithLifecycle()
-    if (externalStreamAuthError) {
-        AlertDialog(
-            onDismissRequest = { PlaybackManager.clearExternalStreamAuthError() },
-            title = { Text(stringResource(id = R.string.common_error)) },
-            text = { Text(stringResource(id = R.string.playback_error_session_expired)) },
-            confirmButton = {
-                TextButton(onClick = { PlaybackManager.clearExternalStreamAuthError() }) {
-                    Text(stringResource(id = R.string.common_ok))
-                }
-            }
-        )
-    }
+    ExpiredStreamAlert(externalServerRepository)
 
     val playbackError by PlaybackManager.playbackError.collectAsStateWithLifecycle()
     playbackError?.let { errorMessage ->

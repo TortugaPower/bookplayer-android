@@ -10,10 +10,12 @@ import coil.ImageLoaderFactory
 import com.tortugapower.audiobookplayer.database.AppDatabase
 import com.tortugapower.audiobookplayer.database.entities.AccountTier
 import com.tortugapower.audiobookplayer.logic.EmbeddedArtworkFetcher
+import com.tortugapower.audiobookplayer.logic.MediaServerSessions
 import com.tortugapower.audiobookplayer.logic.PlaybackForeground
 import com.tortugapower.audiobookplayer.logic.PlaybackManager
 import com.tortugapower.audiobookplayer.logic.PlaybackSettingsManager
 import com.tortugapower.audiobookplayer.logic.VideoBackgroundPause
+import com.tortugapower.audiobookplayer.logic.authorizeSavedServers
 import com.tortugapower.audiobookplayer.logic.ParkedTaskRetry
 import com.tortugapower.audiobookplayer.logic.PreferencesPullTriggers
 import com.tortugapower.audiobookplayer.logic.PhoneSyncEngine
@@ -116,6 +118,8 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
      */
     override fun newImageLoader(): ImageLoader =
         ImageLoader.Builder(this)
+            // The covers of a media server's browser carry its id (SavedServer), never headers made ahead of time
+            .okHttpClient { okhttp3.OkHttpClient.Builder().authorizeSavedServers().build() }
             .components { add(EmbeddedArtworkFetcher.Factory(applicationContext)) }
             .build()
 
@@ -311,6 +315,10 @@ class BookPlayerApplication : Application(), ImageLoaderFactory, Configuration.P
                 appScope.launch(Dispatchers.IO) { parkedTaskRetry.onForeground(StorageMonitor.isCritical) }
                 // An engine that failed is built again (only here, not for every new task)
                 syncRuntime.onAppOpened()
+                // Not with the disk full: a renewed session that can't be saved is lost
+                appScope.launch(Dispatchers.IO) {
+                    if (!StorageMonitor.isCritical) MediaServerSessions.shared().renewUnused()
+                }
                 // Every time the app is opened, tasks waiting out a backoff retry now (their streak kept).
                 // Not while storage is critical: the engine holds all work then.
                 appScope.launch(Dispatchers.IO) {

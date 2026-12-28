@@ -20,13 +20,9 @@ internal class VolumeUrlRefresh(
     private val saveStreams: suspend (books: List<LibraryItemEntity>) -> Set<String>,
     /** Stores a book's new links, as [BookUrlRefresh] does (`LibraryDao.updateLinks`) */
     private val saveLinks: suspend (uuid: String, remoteURL: String, artworkURL: String?) -> Unit,
-    private val isDownloaded: (LibraryItemEntity) -> Boolean,
 ) {
-    /**
-     * Refreshes the URLs of the volume at [volumePath]. Returns whether the cloud copy covers every
-     * not-downloaded book no media server streams.
-     */
-    suspend fun refresh(volumePath: String): Boolean {
+    /** Refreshes the URLs of the volume at [volumePath]. */
+    suspend fun refresh(volumePath: String) {
         // A failed cloud listing must not stop the media-server step: a LAN server still plays.
         val contents = try {
             // The slash asks for the volume's books: without it the API answers with the volume itself
@@ -40,7 +36,6 @@ internal class VolumeUrlRefresh(
         contents?.let { insertMissing(volumePath, it) }
         val books = booksIn(volumePath)
         val streamed = saveStreams(books)
-        val cloudFilled = mutableSetOf<String>()
         contents?.content?.forEach { remote ->
             val book = books.find { it.uuid == remote.uuid || it.relativePath == remote.relativePath }
             val url = remote.remoteURL?.takeIf { it.isNotEmpty() }
@@ -49,16 +44,7 @@ internal class VolumeUrlRefresh(
                 book.remoteURL = url
                 if (artwork != null) book.artworkURL = artwork
                 saveLinks(book.uuid, url, artwork)
-                cloudFilled += book.uuid
             }
         }
-        return books.filter { !isDownloaded(it) && it.uuid !in streamed }.all { it.uuid in cloudFilled }
     }
 }
-
-/**
- * Whether a media server rejecting its stored token raises the session-expired alert: only for loads the
- * user started (silent loads never alert), and only when nothing else plays the book (a cloud copy does).
- */
-internal fun reportsStreamAuthError(userInitiated: Boolean, lookupRejected: Boolean, cloudServed: Boolean): Boolean =
-    userInitiated && lookupRejected && !cloudServed

@@ -270,7 +270,7 @@ fun MediaServersFlow(
                             if (server == null) {
                                 // The saved server row hasn't resolved (shouldn't happen once the
                                 // library is loaded) — stream directly without importing.
-                                PlaybackManager.playItem(context, item.entity, headers = item.customHeaders)
+                                PlaybackManager.playItem(context, item.entity)
                                 onDismiss()
                             } else {
                                 scope.launch {
@@ -350,7 +350,7 @@ fun MediaServersFlow(
                                             context = context,
                                             url = url,
                                             fileName = fileName,
-                                            headers = item.customHeaders,
+                                            serverId = item.serverId,
                                             providerName = extLibViewModel.server?.type?.name?.lowercase(),
                                             providerId = item.entity.uuid,
                                             hostId = extLibViewModel.server?.let { ExternalServiceUtils.stableHostId(it) }

@@ -53,8 +53,26 @@ Run each on a fresh install (no saved servers), then again with the server alrea
 10. Connection Details from the list and from inside a library show name, URL, username, and every
     custom header; tapping the name renames the connection (persisted, shown in the library title).
 11. Log out from either place deletes the connection; from inside a library it also leaves the library.
-12. Revoke the token server-side, then open the library → the "sign in again" alert; Sign In opens the
-    flow prefilled at the address step; signing in resumes the library with the same selected library.
+12. Revoke the token server-side, then open the library → the "sign in again" alert; Sign In checks the
+    saved address by itself and lands on the password (or the method screen); signing in resumes the
+    library with the same selected library. With the server stopped it stays on the address, with the error.
 13. Stop the server, then open the library → the error alert with Retry / Cancel (no Connection Details:
     a saved connection is rename-only, so the sheet has nothing that fixes a load failure); start it
     again and Retry loads. With items already showing, a failed next page is an alert with OK.
+
+**AudiobookShelf sessions** (2.26.0 and later; 3.0.0 has nothing else)
+
+Start ABS with a short token life (`ACCESS_TOKEN_EXPIRY=360`, in seconds: over the 5 minutes the app renews
+ahead by) so an hour's wait takes minutes. Ending a session server-side only stops the next renewal: the access token
+works until it expires, so wait that long before expecting the alert (steps 12 and 17).
+
+14. Sign in to a 3.0.0 server with a password, then with SSO; browse, stream and download.
+15. Stream a book past the token's life: playing with the screen locked, after a pause longer than it, and
+    after a skip to a part not loaded yet. It never stops, and the progress reaches ABS.
+16. While it streams, stop the server for 30 seconds: it goes on by itself once the server is back. Stop it for longer
+    than what's loaded: the book stops with an error, and Play goes on from there once the server is back.
+17. End the session server-side, then play the book → the alert's Sign In lands on the password and, signed
+    in, the book plays. With no cloud copy, and with one.
+18. Queue several downloads, wait past the token's life: the later ones still download.
+19. Sign in to a 2.x server, update it to 3.0.0: the app keeps working without a password. Signed in with an app from
+    before sessions: nothing is said at launch, and playing the book asks to sign in, once.
