@@ -71,12 +71,12 @@ interface LibraryRepository {
     suspend fun setFoldersLastPlayDate(paths: List<String>, lastPlayDate: Long?)
     suspend fun updateItemProgress(uuid: String, currentTime: Double, isFinished: Boolean)
     /**
-     * A playback save: [currentTime], its progress and the play date, and finished once the book [reachedEnd]. It
-     * never un-finishes a book, as iOS's `updatePlaybackTime` never touches the flag: a finished book stays finished
-     * while it plays on, until Mark as unfinished, the library's Jump to start or a restart from 0. Defaults to
-     * [updateItemProgress] with the stored flag kept, for repositories that don't play (the test fakes).
+     * A playback save: [currentTime], its progress and the play date ([playedAt], in ms), and finished once the book
+     * [reachedEnd]. It never un-finishes a book, as iOS's `updatePlaybackTime` never touches the flag: a finished book
+     * stays finished while it plays on, until Mark as unfinished, the library's Jump to start or a restart from 0.
+     * Defaults to [updateItemProgress] with the stored flag kept, for repositories that don't play (the test fakes).
      */
-    suspend fun savePlaybackProgress(uuid: String, currentTime: Double, reachedEnd: Boolean) =
+    suspend fun savePlaybackProgress(uuid: String, currentTime: Double, reachedEnd: Boolean, playedAt: Long = System.currentTimeMillis()) =
         updateItemProgress(uuid, currentTime, reachedEnd || getItemById(uuid)?.isFinished == true)
     suspend fun getDescendantBooks(item: LibraryItemEntity): List<LibraryItemEntity>
     /** The books and volumes [item] stands for: itself, or for a folder every one inside it at any depth, never a volume's files. */

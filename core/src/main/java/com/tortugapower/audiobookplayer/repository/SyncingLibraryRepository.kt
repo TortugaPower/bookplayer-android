@@ -96,8 +96,8 @@ class SyncingLibraryRepository(
         pushProgress(uuid, currentTime, mediaServerFinished = isFinished) { ItemUpdateFields.progress(it) }
     }
 
-    override suspend fun savePlaybackProgress(uuid: String, currentTime: Double, reachedEnd: Boolean) {
-        delegate.savePlaybackProgress(uuid, currentTime, reachedEnd)
+    override suspend fun savePlaybackProgress(uuid: String, currentTime: Double, reachedEnd: Boolean, playedAt: Long) {
+        delegate.savePlaybackProgress(uuid, currentTime, reachedEnd, playedAt)
         pushProgress(uuid, currentTime, mediaServerFinished = reachedEnd) { ItemUpdateFields.playback(it, reachedEnd) }
     }
 

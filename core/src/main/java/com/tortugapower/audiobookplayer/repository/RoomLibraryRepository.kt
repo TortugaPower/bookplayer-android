@@ -195,11 +195,11 @@ class RoomLibraryRepository(
         }
     }
 
-    override suspend fun savePlaybackProgress(uuid: String, currentTime: Double, reachedEnd: Boolean) {
+    override suspend fun savePlaybackProgress(uuid: String, currentTime: Double, reachedEnd: Boolean, playedAt: Long) {
         withContext(Dispatchers.IO) {
             val before = libraryDao.getItemById(uuid) ?: return@withContext
             libraryDao.savePlaybackPosition(
-                uuid, currentTime, FinishedPolicy.progressAt(currentTime, before.duration), reachedEnd, timeProvider()
+                uuid, currentTime, FinishedPolicy.progressAt(currentTime, before.duration), reachedEnd, playedAt
             )
             val item = libraryDao.getItemById(uuid) ?: return@withContext
             // As iOS's updatePlaybackTime: the folders above roll up only when the book's whole percent (or its

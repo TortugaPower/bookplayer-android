@@ -73,6 +73,14 @@ class FetchContentsProcessor(
 }
 
 /**
+ * Whether the server's play of a book ([serverSeconds]) came after this device's ([localMs]), whichever way it moved the
+ * book. In whole seconds, as the server keeps what it's sent: this device's own play read back is never newer (iOS
+ * `SyncService.newerPlay`).
+ */
+internal fun isNewerPlay(serverSeconds: Double?, localMs: Long?): Boolean =
+    (serverSeconds?.toLong() ?: 0) > (localMs ?: 0) / 1000
+
+/**
  * Applies one level's listing to the library: upserts what the server lists, matches the uuids it has none
  * for, follows a new bound book into its contents, reconciles the last-played book, and, when [canDelete],
  * removes the level's local items the listing lacks. Shared by the queued fetch and the first sync.
@@ -141,15 +149,8 @@ object ContentsListing {
             val coordinator = playback
             if (coordinator != null && !coordinator.isPlaying()) {
                 val localCurrent = coordinator.currentItem()
-                val serverTs = serverLastPlayed.lastPlayDateTimestamp?.let { (it * 1000).toLong() } ?: 0L
-                val localTs = localCurrent?.lastPlayDate ?: 0L
 
-                val isMoreRecent = serverTs > localTs
-                val isSameWithMoreProgress = localCurrent != null &&
-                                            finalUuid == localCurrent.uuid &&
-                                            serverLastPlayed.currentTime > localCurrent.currentTime
-
-                if (localCurrent == null || isMoreRecent || isSameWithMoreProgress) {
+                if (localCurrent == null || isNewerPlay(serverLastPlayed.lastPlayDateTimestamp, localCurrent.lastPlayDate)) {
                     val itemToRestore = libraryDao.getItemById(finalUuid)
                     if (itemToRestore != null) {
                         Log.d("FetchContentsProcessor", "🔄 Server has a more recent state for '${itemToRestore.title}'. Syncing...")

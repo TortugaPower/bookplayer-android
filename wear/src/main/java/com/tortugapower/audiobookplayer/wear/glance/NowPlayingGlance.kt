@@ -27,7 +27,7 @@ object NowPlayingGlance {
         if (isPro) {
             val current = PlaybackManager.currentItem.value
             if (current != null) {
-                // Live values (not the load-time snapshot on the entity): whole-book progress for the gauge
+                // Live values (the entity's percentage is the one it loaded with): whole-book progress for the gauge
                 // (shared formula, so it can't drift from the phone publisher) + the current whole-book chapter
                 // index (0-based → 1-based label).
                 val chapter = PlaybackManager.currentChapterIndex.value.takeIf { it >= 0 }?.plus(1)
