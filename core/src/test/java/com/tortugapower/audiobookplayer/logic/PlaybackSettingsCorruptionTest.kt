@@ -18,11 +18,11 @@ import java.io.File
  * not throw `CorruptionException` on every launch until the user reinstalls.
  *
  * The store is a process-wide delegate that reads its file once, so this class runs alone in its own
- * Robolectric sandbox (`sdk = 31`, distinct from every other test's config) and corrupts the file
- * before the very first access.
+ * Robolectric sandbox and corrupts the file before the very first access. The `instrumentedPackages` no other
+ * test has are what make it its own: an SDK alone is shared with whichever test uses it too.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [31])
+@Config(sdk = [31], instrumentedPackages = ["playback.settings.corruption"])
 class PlaybackSettingsCorruptionTest {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()

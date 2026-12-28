@@ -40,6 +40,12 @@ import kotlinx.coroutines.launch
 sealed class ConnectionFlowMode {
     data object AddServer : ConnectionFlowMode()
     data class Reauth(val server: ExternalServerEntity) : ConnectionFlowMode()
+
+    companion object {
+        /** A server this phone doesn't have, known by its [address]: signed in to like a saved one, and saved as new */
+        fun known(type: ExternalServiceType, address: String): ConnectionFlowMode =
+            Reauth(ExternalServerEntity(name = "", type = type, url = address))
+    }
 }
 
 /** The pushed screens after the address root. */
@@ -461,6 +467,7 @@ class ConnectionFlowViewModel(
         url: String,
         stableId: String?,
     ) {
+        val startedFrom = (mode as? ConnectionFlowMode.Reauth)?.server
         val saved = ExternalServerSaver.save(
             repository,
             ExternalServerSaver.SignIn(
@@ -472,8 +479,9 @@ class ConnectionFlowViewModel(
                 headers = headersMap(),
                 stableId = stableId,
                 userId = result.userId,
-                replacingId = (mode as? ConnectionFlowMode.Reauth)?.server?.id,
+                replacingId = startedFrom?.id,
                 refreshToken = result.refreshToken,
+                startedFrom = startedFrom?.url,
             )
         )
         saved.staleTokenToRevoke?.let(revokeStaleToken)

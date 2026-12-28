@@ -24,6 +24,8 @@ object ExternalServerSaver {
         val replacingId: Long? = null,
         /** The session's refresh token, when the server has sessions (AudiobookShelf 2.26.0 and later). */
         val refreshToken: String? = null,
+        /** The address the sign-in started from, when there was one: the user may have corrected it on the way */
+        val startedFrom: String? = null,
     )
 
     data class Result(
@@ -72,6 +74,8 @@ object ExternalServerSaver {
             userId = signIn.userId ?: existing?.userId,
             // This sign-in's or none, never the old one's: a session kept with another's token would replace it
             refreshToken = signIn.refreshToken,
+            oldAddresses = (existing?.oldAddresses.orEmpty() + listOfNotNull(signIn.startedFrom).map(ExternalServiceUtils::canonicalServerKey))
+                .distinct().minus(ExternalServiceUtils.canonicalServerKey(signIn.url)).takeIf { it.isNotEmpty() },
         )
 
         return if (existing != null) {

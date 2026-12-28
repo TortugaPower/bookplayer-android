@@ -21,7 +21,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.util.Collections
 
-/** When a book that doesn't play asks the user to sign in again, with the real player ([PlaybackTestApp]) */
+/** When a book that doesn't play asks the user to sign in, again or for the first time, with the real player ([PlaybackTestApp]) */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [31])
 class ExpiredStreamTest {
@@ -29,8 +29,9 @@ class ExpiredStreamTest {
     private val server = MockWebServer()
     private val requests = Collections.synchronizedList(mutableListOf<RecordedRequest>())
 
-    /** The books of "Home", whose session is over: nothing it's asked gets another answer than 401 */
     @Volatile private var signedIn = false
+
+    /** The books of "Home", whose session is over: nothing it's asked gets another answer than 401 */
     private val expired = listOf("at-launch", "tapped", "in-the-cloud-only-by-name", "cloud-unreachable")
 
     @After fun tearDown() = server.shutdown()
@@ -66,6 +67,11 @@ class ExpiredStreamTest {
 
         // A file this user may not open isn't the sign-in either
         assertEquals(listOf("error"), alertsAfterPlaying("forbidden"))
+
+        // Added on another phone, whose server isn't set up on this one: the cloud's link for it has no file either
+        assertEquals(listOf("connect https://elsewhere.example.com for on-another-phone"), alertsAfterPlaying("on-another-phone"))
+        // …unless the phone couldn't reach the cloud: it may have one then, as a volume's files do after an upload
+        assertEquals(listOf("error"), alertsAfterPlaying("cloud-unreachable-elsewhere"))
     }
 
     /** Everything said for one tap, each closed as soon as it's up, as someone quick does */
@@ -74,6 +80,10 @@ class ExpiredStreamTest {
         app.play(uuid)
         app.idle(6_000) {
             PlaybackManager.expiredStream.value?.let { alerts += "${it.serverId} ${it.bookUuid}"; PlaybackManager.clearExpiredStream() }
+            PlaybackManager.missingExternalServer.value?.let {
+                alerts += "connect ${it.address} for ${it.bookUuid}"
+                PlaybackManager.clearMissingExternalServer()
+            }
             PlaybackManager.playbackError.value?.let { alerts += "error"; PlaybackManager.clearPlaybackError() }
             false
         }
@@ -114,11 +124,14 @@ class ExpiredStreamTest {
             )
         }
         (expired + "forbidden").forEach { app.addStreamed(it, at = 700.0, serverUrl = home, played = true) }
+        listOf("on-another-phone", "cloud-unreachable-elsewhere").forEach {
+            app.addStreamed(it, at = 700.0, serverUrl = "https://elsewhere.example.com")
+        }
         app.start(lastPlayed)
     }
 
     private fun cloudLink(book: String) =
-        if (book !in listOf("at-launch", "in-the-cloud-only-by-name", "cloud-unreachable")) MockResponse().setResponseCode(404)
+        if (book !in listOf("at-launch", "in-the-cloud-only-by-name", "cloud-unreachable", "on-another-phone", "cloud-unreachable-elsewhere")) MockResponse().setResponseCode(404)
         else MockResponse().setBody(
             """{"content":[{"uuid":"$book","relativePath":"$book.m4b","title":"$book","url":"${server.url("/cloud/file/$book")}"}]}"""
         )

@@ -41,9 +41,9 @@ class ServerResolutionTest {
 
     @After fun tearDown() = db.close()
 
-    private fun resource(providerName: String, hostId: String?) = ExternalResourceEntity(
+    private fun resource(providerName: String, hostId: String?, syncStatus: String = ExternalResourceEntity.STATUS_STREAM) = ExternalResourceEntity(
         providerName = providerName, providerId = "item-1",
-        syncStatus = ExternalResourceEntity.STATUS_STREAM,
+        syncStatus = syncStatus,
         libraryItemUuid = "uuid-1", hostId = hostId,
     )
 
@@ -118,40 +118,68 @@ class ServerResolutionTest {
 
     // --- the connect-your-server prompt decision ---
 
-    @Test fun `prompt fires only for unresolvable media-server items without local audio`() = runBlocking {
-        val unresolved = listOf(resource("audiobookshelf", "foreign-guid"))
-        // No local file, no cloud copy, no matching server -> prompt with the provider type.
-        assertEquals(
-            ExternalServiceType.AUDIOBOOKSHELF,
-            ExternalServiceUtils.missingServerPrompt(servers, unresolved, hasLocalFile = false, hasRemoteUrl = false)?.type
-        )
+    private val home = "http://192.168.1.10:13378"
+
+    private suspend fun prompt(resource: ExternalResourceEntity, hasLocalFile: Boolean = false, hasRemoteUrl: Boolean = false, connectionLost: Boolean = false) =
+        ExternalServiceUtils.missingServerPrompt(servers, listOf(resource), hasLocalFile, hasRemoteUrl, connectionLost)
+
+    @Test fun `prompt fires only when connecting the server would play the book`() = runBlocking {
+        val streamed = resource("audiobookshelf", home)
+        assertEquals(ExternalServiceUtils.MissingServer(ExternalServiceType.AUDIOBOOKSHELF, home, "uuid-1"), prompt(streamed))
         // Local audio present -> never prompt, playback has a source.
-        assertNull(ExternalServiceUtils.missingServerPrompt(servers, unresolved, hasLocalFile = true, hasRemoteUrl = false))
-        // A cloud copy (stream-to-cloud piped) -> generic error territory, not this prompt.
-        assertNull(ExternalServiceUtils.missingServerPrompt(servers, unresolved, hasLocalFile = false, hasRemoteUrl = true))
+        assertNull(prompt(streamed, hasLocalFile = true))
         // Hardcover-only resources are not media servers -> not this prompt's case.
-        assertNull(
-            ExternalServiceUtils.missingServerPrompt(
-                servers, listOf(resource("hardcover", null)), hasLocalFile = false, hasRemoteUrl = false
-            )
-        )
+        assertNull(prompt(resource("hardcover", null)))
+        // Downloaded from the server's browser: linked to it, but never streamed from it.
+        assertNull(prompt(resource("audiobookshelf", home, ExternalResourceEntity.STATUS_SYNCED)))
+        // Stored by 1.1.3 to 1.2.x for every ABS server: no sign-in would match it.
+        assertNull(prompt(resource("audiobookshelf", "server-settings")))
         // A configured matching server -> no prompt (playback proceeds/streams).
-        save(ExternalServiceType.AUDIOBOOKSHELF, "https://abs.example.com", "foreign-guid")
-        assertNull(ExternalServiceUtils.missingServerPrompt(servers, unresolved, hasLocalFile = false, hasRemoteUrl = false))
+        save(ExternalServiceType.AUDIOBOOKSHELF, home, stableId = null)
+        assertNull(prompt(streamed))
+    }
+
+    /** The API signs a link for every PRO book, whether or not its file was ever uploaded */
+    @Test fun `a signed link counts as a cloud copy only when there can be a file behind it`() = runBlocking {
+        val streamed = resource("audiobookshelf", home)
+        assertEquals(home, prompt(streamed, hasRemoteUrl = true)?.address)
+        // It failed for lack of a connection: the file may be there (a volume's link stays 'stream' after its upload).
+        assertNull(prompt(streamed, hasRemoteUrl = true, connectionLost = true))
+        val downloaded = resource("audiobookshelf", home, ExternalResourceEntity.STATUS_DOWNLOADED)
+        assertNull(prompt(downloaded, hasRemoteUrl = true))
+        assertEquals("on LITE nothing was uploaded", home, prompt(downloaded)?.address)
     }
 
     // The dialog names the server to add when the hostId is an address; an id means nothing to the
     // user, so the generic copy stays.
     @Test fun `prompt carries the address only for address hostIds`() = runBlocking {
-        suspend fun addressFor(providerName: String, hostId: String) = ExternalServiceUtils.missingServerPrompt(
-            servers, listOf(resource(providerName, hostId)), hasLocalFile = false, hasRemoteUrl = false,
-        )?.address
+        suspend fun addressFor(providerName: String, hostId: String) = prompt(resource(providerName, hostId))?.address
 
         assertEquals("http://10.0.2.2:58379", addressFor("audiobookshelf", "http://10.0.2.2:58379"))
         // Jellyfin books carry an address when the server never reported its id.
         assertEquals("https://jf.example.com:8920", addressFor("jellyfin", "https://jf.example.com:8920"))
-        assertNull(addressFor("jellyfin", "82f33a82610b4869879615f9c6cb1ece"))
-        assertNull(addressFor("audiobookshelf", "server-settings"))
-        assertNull(addressFor("audiobookshelf", "1"))
+        val withId = prompt(resource("jellyfin", "82f33a82610b4869879615f9c6cb1ece"))
+        assertEquals(ExternalServiceType.JELLYFIN, withId?.type)
+        assertNull(withId?.address)
+    }
+
+    // --- a server that had another address ---
+
+    @Test fun `books find a server by an address it had before, unless another server is there now`() = runBlocking {
+        for ((type, id) in listOf(ExternalServiceType.AUDIOBOOKSHELF to null, ExternalServiceType.JELLYFIN to "guid")) {
+            val provider = type.name.lowercase()
+            servers.saveServer(
+                ExternalServerEntity(name = "$provider moved", type = type, url = "https://$provider.example.com", stableId = id, oldAddresses = listOf("http://first", home))
+            )
+            val moved = servers.allServers.first().single { it.type == type }
+
+            for (address in listOf("http://first", home, "https://$provider.example.com")) {
+                assertEquals(address, moved.id, ExternalServiceUtils.serverForResource(servers, resource(provider, address))?.id)
+            }
+            assertEquals("new books carry what it is now", id ?: "https://$provider.example.com", ExternalServiceUtils.stableHostId(moved))
+
+            val there = save(type, home, stableId = null, name = "$provider at home")
+            assertEquals(there.id, ExternalServiceUtils.serverForResource(servers, resource(provider, home))?.id)
+        }
     }
 }

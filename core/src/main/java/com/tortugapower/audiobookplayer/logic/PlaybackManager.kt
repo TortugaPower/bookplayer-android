@@ -89,12 +89,10 @@ object PlaybackManager {
         _playbackError.value = null
     }
 
-    // Set when the user tries to PLAY an external (media-server) item and no locally-configured
-    // server matches its hostId — the cross-device case: the book synced down, the server config
-    // didn't (configs are per-device). Carries the provider type and, when the hostId is one, the
-    // server's address for the dialog copy; the UI offers a jump to Media Servers settings. Only
-    // ever set from playItem's nothing-playable branch — never from launch restore or speculative
-    // URL refreshes.
+    // Set when a book the user asked to play fails because its media server isn't configured on this
+    // device — the cross-device case: the book synced down, the server config didn't (configs are
+    // per-device). Never from launch restore or speculative URL refreshes. The UI opens the sign-in,
+    // at the server's address when the book carries it, and then plays the book.
     private val _missingExternalServer = MutableStateFlow<ExternalServiceUtils.MissingServer?>(null)
     val missingExternalServer: StateFlow<ExternalServiceUtils.MissingServer?> = _missingExternalServer.asStateFlow()
 
@@ -129,9 +127,15 @@ object PlaybackManager {
     /** [playItem]'s load, until its book is in the player. The next load cancels it: the user left it for another book. */
     private var loadJob: Job? = null
 
-    /** The saved server to sign in to again after the player's last failure; null when that wouldn't help */
+    /** The player's last failure, as [noteStreamFailure] was told of it */
+    private class StreamFailure(
+        /** The saved server to sign in to again; null when that wouldn't help */
+        val expiredServerId: Long?,
+        val connectionLost: Boolean,
+    )
+
     @Volatile
-    private var failedExpiredServerId: Long? = null
+    private var lastFailure = StreamFailure(expiredServerId = null, connectionLost = false)
 
     /**
      * From the session service, whose player has the error's causes, before the controller's onPlayerError here.
@@ -140,7 +144,7 @@ object PlaybackManager {
      */
     internal fun noteStreamFailure(expiredServerId: Long?, connectionLost: Boolean) {
         remoteChapterAttempts.clear() // the server that didn't play a book didn't give its chapters either
-        failedExpiredServerId = expiredServerId ?: lastLoad.expiredServerId.takeUnless { connectionLost }
+        lastFailure = StreamFailure(expiredServerId ?: lastLoad.expiredServerId.takeUnless { connectionLost }, connectionLost)
     }
 
     private var repository: LibraryRepository? = null
@@ -564,7 +568,7 @@ object PlaybackManager {
                         playbackQueuedFlag = false
                         loadPlayPending = false
                         recomputeIsPlaying()
-                        val expiredServerId = failedExpiredServerId
+                        val failure = lastFailure
                         // Silent loads (launch restore, post-fetch last-played re-arm) fail
                         // silently: an alert with no user action reads as a random error. A play
                         // asked for afterwards retries it, and that one alerts.
@@ -572,14 +576,14 @@ object PlaybackManager {
                         scope.launch {
                             val currentItem = _currentItem.value
                             if (currentItem != null) {
-                                if (expiredServerId != null) {
-                                    _expiredStream.value = ExpiredStream(expiredServerId, currentItem.uuid)
+                                if (failure.expiredServerId != null) {
+                                    _expiredStream.value = ExpiredStream(failure.expiredServerId, currentItem.uuid)
                                     return@launch
                                 }
                                 val processedDir = File(appContext.filesDir, "Processed")
                                 // Cross-device media-server book with no matching local server:
                                 // the connect-your-server prompt, never the generic error.
-                                val missing = missingExternalServerPrompt(appContext, currentItem, processedDir)
+                                val missing = missingExternalServerPrompt(appContext, currentItem, processedDir, failure.connectionLost)
                                 if (missing != null) {
                                     _missingExternalServer.value = missing
                                     return@launch
@@ -1301,6 +1305,7 @@ object PlaybackManager {
         context: Context,
         item: LibraryItemEntity,
         processedDir: File,
+        connectionLost: Boolean = false,
     ): ExternalServiceUtils.MissingServer? = withContext(Dispatchers.IO) {
         val hasLocalFile = item.relativePath?.let { File(processedDir, it).exists() } == true
         val servers = com.tortugapower.audiobookplayer.repository.ExternalServerRepository(
@@ -1310,6 +1315,7 @@ object PlaybackManager {
         ExternalServiceUtils.missingServerPrompt(
             servers, item.externalResources, hasLocalFile,
             hasRemoteUrl = !item.remoteURL.isNullOrEmpty(),
+            connectionLost = connectionLost,
         )
     }
 

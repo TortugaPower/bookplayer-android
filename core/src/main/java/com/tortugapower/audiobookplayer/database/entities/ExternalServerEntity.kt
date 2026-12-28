@@ -35,5 +35,8 @@ data class ExternalServerEntity(
     // An AudiobookShelf session's refresh token: it buys the next pair, once (MediaServerSessions). Null for a
     // token that has no session (Jellyfin, AudiobookShelf before 2.26.0), and once the server ended it.
     // A credential: encrypted like the token.
-    val refreshToken: String? = null
+    val refreshToken: String? = null,
+    // Addresses this server had before url, as canonicalServerKeys: it moved, or one only works at home. Books added
+    // from there carry it as their hostId and find the server by it (ExternalServiceUtils.serverForResource).
+    val oldAddresses: List<String>? = null
 )
