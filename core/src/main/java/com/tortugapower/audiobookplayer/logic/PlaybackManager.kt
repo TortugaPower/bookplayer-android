@@ -1295,11 +1295,9 @@ object PlaybackManager {
     }
 
     /**
-     * The server to prompt "connect your server" for, or null when this isn't that case.
-     * True exactly when the item is a media-server item (non-hardcover resource), has no local
-     * audio, and [ExternalServiceUtils.serverForResource] resolves no configured server for its
-     * hostId — i.e. playback failed BECAUSE the server this book streams from isn't set up on
-     * this device.
+     * The server to prompt "connect your server" for after [item] failed to play, or null when connecting one
+     * wouldn't help: [ExternalServiceUtils.missingServerPrompt] decides. [connectionLost]: it failed for lack of a
+     * connection, so its cloud link may have a file after all.
      */
     private suspend fun missingExternalServerPrompt(
         context: Context,
