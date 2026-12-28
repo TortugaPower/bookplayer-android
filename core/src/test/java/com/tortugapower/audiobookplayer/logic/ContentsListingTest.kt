@@ -13,6 +13,7 @@ import com.tortugapower.audiobookplayer.repository.RoomSyncTaskRepository
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -99,6 +100,28 @@ class ContentsListingTest {
         apply(canDelete = false)
 
         assertEquals(true, db.libraryDao().getItemById("volume-1")!!.serverKnown)
+    }
+
+    /** The newest play decides, also when it moved the book back: one rewound here stays there */
+    @Test fun theServersLastPlayedBook_isTakenOnlyWhenItsPlayIsNewer() = runBlocking {
+        val here = LibraryItemEntity(
+            uuid = "book", title = "Book", relativePath = "Book.m4b", type = ItemType.BOOK, currentTime = 100.0, lastPlayDate = 5_000_900
+        )
+        suspend fun taken(at: Double, playedAt: Double): Boolean {
+            var synced = false
+            val player = object : PlaybackSyncCoordinator {
+                override fun isPlaying() = false
+                override fun currentItem() = here
+                override fun syncLastPlayed(context: Context, item: LibraryItemEntity) { synced = true }
+            }
+            val last = serverItem("book", "Book.m4b", ItemType.BOOK).copy(currentTime = at, lastPlayDateTimestamp = playedAt)
+            ContentsListing.apply(context, db.libraryDao(), repository, player, "", ContentsResponse(listOf(last), last), canDelete = false)
+            return synced
+        }
+
+        assertTrue("played elsewhere since, further back", taken(at = 50.0, playedAt = 5_001.0))
+        assertFalse("this device's own play, in the server's seconds", taken(at = 100.0, playedAt = 5_000.0))
+        assertFalse("played further elsewhere, but before the rewind here", taken(at = 500.0, playedAt = 4_000.0))
     }
 
     /** A deleting fetch queued earlier doesn't delete on a phone whose first sync hasn't run */

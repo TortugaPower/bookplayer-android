@@ -425,7 +425,7 @@ object PlaybackManager {
                         _isPlaying.value = playing
                         if (!playing) {
                             lastPauseTime = System.currentTimeMillis()
-                            updateProgress(appContext)
+                            updateProgress(appContext, paused = true)
                         } else {
                             // Real playback has started — the load/buffering "queued" window is over.
                             playbackQueuedFlag = false
@@ -1004,7 +1004,7 @@ object PlaybackManager {
         }
     }
 
-    /** Saves where the loaded book is and waits for the save: its row can trail the player by a save's interval. */
+    /** Saves where the playing book is and waits for the save: its row can trail the player by a save's interval. */
     suspend fun saveProgressNow(context: Context) {
         updateProgress(context)?.join()
     }
@@ -1012,8 +1012,18 @@ object PlaybackManager {
     /**
      * Saves the player's position to the book it holds ([currentPlayable]). The current item can be another one, still
      * loading, whose place this isn't. The save it started, or null when there was nothing to save.
+     *
+     * A save dates the book as played now, and the newest date wins on the server. So a book that isn't playing is
+     * saved only as it pauses ([paused]), ends or is sought: saved again later, as another book loads, its old place
+     * would replace the one another device has played to since.
      */
-    private fun updateProgress(context: Context, forceFinished: Boolean = false, sought: Boolean = false): Job? {
+    private fun updateProgress(
+        context: Context,
+        forceFinished: Boolean = false,
+        sought: Boolean = false,
+        paused: Boolean = false,
+    ): Job? {
+        if (!_isPlaying.value && !paused && !forceFinished && !sought) return null
         val playable = _currentPlayable.value ?: return null
         val item = _currentItem.value?.takeIf { it.uuid == playable.uuid }
         // The current book is in the player but not ready: all there is to read is where it starts
@@ -1031,8 +1041,11 @@ object PlaybackManager {
 
         val totalDuration = item?.duration ?: playable.duration
         val reachedEnd = forceFinished || FinishedPolicy.isAtEnd(currentPos, totalDuration)
-        // The player's copy too, as iOS's markAsCompleted sets it: the player's Mark as finished/unfinished reads it
+        // The player's copy too, as on iOS: the player's Mark as finished/unfinished reads the flag, and a listing asks
+        // it whether the server's last play is newer (ContentsListing), which this device's own isn't
         if (reachedEnd) item?.isFinished = true
+        item?.currentTime = currentPos
+        item?.lastPlayDate = System.currentTimeMillis()
 
         // Never un-finishes the book, as iOS's playback saves don't: Mark as unfinished, the library's Jump to start
         // and a restart from 0 do

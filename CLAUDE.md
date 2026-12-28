@@ -189,6 +189,9 @@ browserdrop/               # standalone library (no :core/:app deps), package co
   `COMMAND_GET_TIMELINE` from it, since media3 can leave it on a playlist that isn't the session's
   (ANDROID-BOOKPLAYER-Q, `docs/crash-repro.md`). `PlaybackManager.player` answers one item at index 0: read chapters and
   files from `currentPlayable`, and seek by whole-book position. Other controllers (Android Auto) keep the playlist.
+- **Only a play dates a book.** The server keeps the place with the newest play date, so `PlaybackManager.updateProgress`
+  saves a book that isn't playing only as it pauses, ends or is sought. `isNewerPlay` is the one rule for whether another
+  device's play is newer: by date, never by how far it got.
 - New repository / `logic` behavior should come with a unit test.
 - **A volume (BOUND) keeps its own position, progress and finished flag**, saved on its row, as on iOS; playing it
   leaves its files as they were. A roll-up (`LibraryContentsSync.recomputeFolder`) takes only its length from them, and
