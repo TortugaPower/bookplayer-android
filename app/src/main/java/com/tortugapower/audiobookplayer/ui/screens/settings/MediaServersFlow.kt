@@ -56,6 +56,7 @@ import com.tortugapower.audiobookplayer.viewmodel.ImportViewModel
 import com.tortugapower.audiobookplayer.ui.screens.settings.connection.ConnectionFlowSheet
 import com.tortugapower.audiobookplayer.viewmodel.ConnectionFlowMode
 import com.tortugapower.audiobookplayer.logic.ExternalServiceUtils
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -148,9 +149,10 @@ fun MediaServersFlow(
                     val liveServer = servers.find { it.id == serverId }
                     // Signing out is deletion (iOS), here or on another device: the connection this library
                     // describes no longer exists, so the library leaves with it.
-                    var wasSaved by remember { mutableStateOf(false) }
-                    LaunchedEffect(liveServer != null) {
-                        if (liveServer != null) wasSaved = true else if (wasSaved) navController.popBackStack()
+                    // From the table, not [servers]: that one is empty until it's read.
+                    LaunchedEffect(serverId) {
+                        externalServerRepository.allServers.first { saved -> saved.none { it.id == serverId } }
+                        navController.popBackStack()
                     }
 
                     ExternalLibraryScreen(
