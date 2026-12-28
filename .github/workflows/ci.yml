@@ -42,6 +42,16 @@ jobs:
       - name: Assemble devDebug
         run: ./gradlew assembleDevDebug --stacktrace
 
+      # Robolectric downloads an Android build for each version the tests run on (about 700 MB in all) while they
+      # run, and a failed download fails the tests that asked for it. Kept between runs; a new version is added on
+      # the next change of the version catalog.
+      - name: Cache Robolectric's Android builds
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: robolectric-
+
       # :app/:wear tests via testDevDebugUnitTest; :core and :browserdrop are flavorless libraries, so
       # their tests live under testDebugUnitTest and must be invoked explicitly.
       - name: Run unit tests

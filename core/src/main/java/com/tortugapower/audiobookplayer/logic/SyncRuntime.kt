@@ -104,7 +104,8 @@ class SyncRuntime(
     init {
         scope.launch {
             StorageMonitor.state.map { it.isCritical }.distinctUntilChanged().filter { !it }.collect {
-                transition { if (state == State.WaitingForSpace) build() }
+                // Asked again here: this reading may be from before a full disk broke the build
+                transition { if (state == State.WaitingForSpace && !StorageMonitor.isCritical) build() }
             }
         }
     }

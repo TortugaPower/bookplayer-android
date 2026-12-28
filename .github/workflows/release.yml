@@ -122,6 +122,14 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
+      # What ci.yml saved on develop: a failed download would fail the tests, and the release with them.
+      - name: Restore Robolectric's Android builds
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: robolectric-
+
       # Same bar as ci.yml: :app/:wear tests via the dev flavor (no secrets needed), :core is
       # flavorless, plus lint. A release build never ships from a red tree.
       - name: Run unit tests
