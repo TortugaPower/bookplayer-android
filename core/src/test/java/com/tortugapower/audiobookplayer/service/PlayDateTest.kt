@@ -11,6 +11,7 @@ import com.tortugapower.audiobookplayer.repository.RoomSyncTaskRepository
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -48,15 +49,17 @@ class PlayDateTest {
         assertEquals("the book before is where the other device left it", 9_000.0, row("here").currentTime, 0.0)
         assertEquals("and was played when it did", (hourAgo - 600) * 1000, row("here").lastPlayDate)
 
-        // Played here now, which its pause saves
-        PlaybackManager.play()
-        app.waitUntil("it plays") { row("there").lastPlayDate!! / 1000 > hourAgo }
-        val started = PlaybackManager.currentWholeBookMs()
-        app.waitUntil("on for a while") { PlaybackManager.currentWholeBookMs() > started + 500_000 }
-        PlaybackManager.pause()
+        // Moved and played here now: the seek, the play and its pause each save it
+        PlaybackManager.seekTo(500_000)
+        app.waitUntil("the seek is saved") { row("there").currentTime == 500.0 }
         app.idle(300)
-        val played = row("there")
-        assertEquals("the place it paused at", PlaybackManager.currentWholeBookMs() / 1000.0, played.currentTime, 1.0)
+        val sought = row("there").lastPlayDate!!
+        assertTrue("and dated", sought / 1000 > hourAgo)
+        PlaybackManager.play()
+        val playing = saved(after = sought)
+        PlaybackManager.pause()
+        val played = saved(after = playing.lastPlayDate!!)
+        assertEquals("where it was", 500.0, played.currentTime, 1.0)
 
         val inThePlayer = PlaybackManager.currentItem.value!!
         assertEquals("the player's copy too", played.currentTime to played.lastPlayDate, inThePlayer.currentTime to inThePlayer.lastPlayDate)
@@ -78,6 +81,19 @@ class PlayDateTest {
     }
 
     private fun row(uuid: String) = runBlocking { app.repository.getItemById(uuid)!! }
+
+    /**
+     * The book as its next save leaves it. A save needs only its own thread, so the app's main one stands still here: no
+     * sound comes between a play and its pause, and the test doesn't need any (Robolectric's can stop for good).
+     */
+    private fun saved(after: Long): LibraryItemEntity {
+        val end = System.currentTimeMillis() + 20_000
+        while (System.currentTimeMillis() < end) {
+            Thread.sleep(10)
+            row("there").takeIf { it.lastPlayDate!! > after }?.let { return it }
+        }
+        throw AssertionError("not saved after $after")
+    }
 
     private fun list(vararg items: SyncableItem, last: SyncableItem) = runBlocking {
         ContentsListing.apply(
