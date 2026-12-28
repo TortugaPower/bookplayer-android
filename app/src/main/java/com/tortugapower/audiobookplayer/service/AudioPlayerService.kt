@@ -428,12 +428,9 @@ class AudioPlayerService : MediaPlaybackService() {
             return future
         }
 
-        // Browse-play: when Auto sets a browse item (mediaId "item:<path>"), resolve it through
-        // PlaybackManager (multi-file BOUND playlist, whole-book timeline, progress restore) and return the
-        // REAL file items + start position so the session player plays them. We must return the resolved
-        // items (not an empty list): an empty playlist that then gets prepared+played crashes
-        // SimpleBasePlayer.getState ("Empty playlist only allowed in STATE_IDLE or STATE_ENDED"). The
-        // future completes only after the model is built, so the player never transitions through empty.
+        // A row picked in the car (mediaId "item:<path>") is a tap in the library: PlaybackManager loads and plays it. So
+        // the last book picked is the one that plays, in the car or on the phone, and a row whose book is gone since
+        // changes nothing. The session gets no files to set: media3 leaves the player as it is when the future fails.
         // PlaybackManager's OWN setMediaItems uses uuid mediaIds (parse -> Unknown) and falls through to super.
         override fun onSetMediaItems(
             mediaSession: MediaSession,
@@ -446,28 +443,9 @@ class AudioPlayerService : MediaPlaybackService() {
                 (MediaBrowseTree.parse(it.mediaId) as? MediaBrowseTree.Node.Item)?.relativePath
             } ?: return super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs)
 
-            val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
-            serviceScope.launch(Dispatchers.Main) {
-                try {
-                    val resolved = PlaybackManager.resolveSessionMediaItems(this@AudioPlayerService, path)
-                    if (resolved != null && resolved.items.isNotEmpty()) {
-                        future.set(
-                            MediaSession.MediaItemsWithStartPosition(resolved.items, resolved.startIndex, resolved.startPositionMs)
-                        )
-                    } else {
-                        // Stale/unresolvable browse row: keep the current playlist rather than clearing it
-                        // (an empty result would crash getState if the player then prepares+plays).
-                        android.util.Log.w("AudioPlayerService", "Auto browse-play: could not resolve '$path'")
-                        future.set(currentMediaItemsWithStartPosition(mediaSession))
-                    }
-                } catch (e: Exception) {
-                    // Never leave the future pending: fall back to the current playlist (never empty),
-                    // same as the unresolvable-path branch, so play-from-browse can't hang the car.
-                    android.util.Log.e("AudioPlayerService", "Auto browse-play resolve failed for '$path'", e)
-                    future.set(currentMediaItemsWithStartPosition(mediaSession))
-                }
-            }
-            return future
+            // The phone's player screen stays as it is, open or not
+            PlaybackManager.playItemByPath(this@AudioPlayerService, path, showPlayer = PlaybackManager.showPlayerScreen.value)
+            return Futures.immediateFailedFuture(UnsupportedOperationException("PlaybackManager loads '$path'"))
         }
 
         // --- Android Auto in-car search (mirrors iOS searchAllBooks: title OR author, incl. bound
@@ -525,12 +503,6 @@ class AudioPlayerService : MediaPlaybackService() {
     private suspend fun searchEntities(query: String): List<LibraryItemEntity> {
         if (query.isBlank()) return emptyList()
         return AppDatabase.getDatabase(this).libraryDao().searchAllBooksSync(query.trim(), SEARCH_LIMIT)
-    }
-
-    private fun currentMediaItemsWithStartPosition(session: MediaSession): MediaSession.MediaItemsWithStartPosition {
-        val p = session.player
-        val items = (0 until p.mediaItemCount).map { p.getMediaItemAt(it) }
-        return MediaSession.MediaItemsWithStartPosition(items, p.currentMediaItemIndex, p.currentPosition.coerceAtLeast(0L))
     }
 
     /** A browsable container node (root / tab / folder). */
