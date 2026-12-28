@@ -76,6 +76,7 @@ class BookLoadPositionTest {
         waitUntil("it ends, and is finished") { runBlocking { app.repository.getItemById("ending")!!.isFinished } }
         idle(300)
         assertEquals("the tapped book stays the next one", "next", PlaybackManager.currentItem.value?.uuid)
+        assertTrue("and still about to play", PlaybackManager.isPlaying.value)
         held.getValue("next").countDown()
         waitUntil("and plays") { isPlaying("next") }
         PlaybackManager.pause()

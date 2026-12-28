@@ -1,6 +1,7 @@
 package com.tortugapower.audiobookplayer.service
 
 import com.tortugapower.audiobookplayer.logic.PlaybackManager
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -14,14 +15,18 @@ class ColdStartPlayTest {
     private val app = PlaybackTestApp()
 
     @Test fun aBookOpenedBeforeThePlayerIsThereWaitsForIt() {
+        // bookplayer://play?identifier=local.wav&autoplay=false
         app.setUp(cloudUrl = "http://localhost/")
         app.addDownloaded("local", at = 100.0, seconds = 40_000)
-        app.play("local")
+        PlaybackManager.playItemByPath(app.context, "local.wav", autoplay = false)
         app.idle(1_000)
         assertNull(PlaybackManager.player)
 
         app.start(lastPlayed = null)
 
-        app.waitUntil("it plays") { app.isPlaying("local") && PlaybackManager.player!!.playWhenReady }
+        app.waitUntil("it's loaded") { app.isPlaying("local") }
+        assertFalse("without playing, as asked", PlaybackManager.player!!.playWhenReady)
+        PlaybackManager.play()
+        app.waitUntil("and plays when asked to") { PlaybackManager.player!!.isPlaying }
     }
 }

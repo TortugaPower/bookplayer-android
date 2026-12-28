@@ -537,7 +537,8 @@ object PlaybackManager {
                         // Playback bottomed out (natural end, stop, OR a stream that errored during
                         // buffering → IDLE). Clear the queued intent so it can't strand the button on
                         // "playing": onIsPlayingChanged(true) never fired, so nothing else would clear it.
-                        if (state == Player.STATE_IDLE || state == Player.STATE_ENDED) {
+                        // Not the book before ending while the current one loads: that one is still to play.
+                        if ((state == Player.STATE_IDLE || state == Player.STATE_ENDED) && loadJob?.isActive != true) {
                             playbackQueuedFlag = false
                             loadPlayPending = false
                         }
@@ -1338,9 +1339,10 @@ object PlaybackManager {
             val item = getRepository(context).getItemByIdOrPath(path)
             if (item != null) {
                 launch(Dispatchers.Main) {
-                    playItem(context, item)
-                    if (!autoplay) player?.pause()
-                    if (!showPlayer) _showPlayerScreen.value = false
+                    playItem(context, item, autoplay = autoplay)
+                    if (!autoplay) player?.pause() // the same book, already playing
+                    // A load that plays opens the player itself
+                    if (!showPlayer || !autoplay) _showPlayerScreen.value = showPlayer
                 }
             } else {
                 // e.g. a stale Android Auto browse row for a deleted/moved item — don't silently vanish.
