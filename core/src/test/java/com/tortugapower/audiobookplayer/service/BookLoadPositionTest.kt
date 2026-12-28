@@ -40,10 +40,10 @@ class BookLoadPositionTest {
         server.shutdown()
     }
 
-    private val streamed = listOf("last", "slow", "next", "left", "left-in-car", "unloaded", "refused")
+    private val streamed = listOf("last", "slow", "next", "left", "left-in-car", "unloaded", "broken", "after-broken", "refused")
 
     @Test fun aPositionIsOnlyEverSavedToTheBookThePlayerHolds() {
-        (streamed - "refused").forEach { held[it] = CountDownLatch(1) }
+        (streamed - listOf("broken", "refused")).forEach { held[it] = CountDownLatch(1) }
         start(lastPlayed = "last")
 
         // The app opens on a streamed book whose server is slow, and the user taps another meanwhile
@@ -57,10 +57,12 @@ class BookLoadPositionTest {
         // Another book on the slow server is tapped, and the one still playing is skipped forward
         play("slow")
         skipForward()
+        val left = PlaybackManager.currentWholeBookMs() / 1000.0
+        PlaybackManager.seekTo(0) // "Jump to start" on the player screen, which shows the loading book
+        idle(300)
         assertEquals("the loading book keeps its place", 700.0, saved("slow"), 0.0)
         assertNull("and has no position in the player yet", PlaybackManager.loadedPositionSeconds())
         assertTrue("so the player screen keeps showing its saved one", PlaybackManager.isTransitioning.value)
-        val left = PlaybackManager.currentWholeBookMs() / 1000.0
         held.getValue("slow").countDown()
         waitUntil("it plays from its place") { isPlaying("slow") }
         idle(300)
@@ -112,14 +114,29 @@ class BookLoadPositionTest {
         play("local")
         waitUntil("the downloaded book plays") { isPlaying("local") }
 
-        // A streamed book is refused without a subscription, while the one before it plays on
+        // The book playing fails while the next one, already tapped, loads
+        play("broken")
+        waitUntil("it's in the player") { loaded() == "broken" }
+        play("after-broken")
+        waitUntil("it fails") { PlaybackManager.player?.playerError != null }
+        idle(300)
+        assertNull("nothing is said about the next one", PlaybackManager.playbackError.value)
+        assertTrue("which is still about to play", PlaybackManager.isPlaying.value)
+        held.getValue("after-broken").countDown()
+        waitUntil("and does") { isPlaying("after-broken") }
+
+        // A streamed book is refused without a subscription: the one before stays, as it was
+        play("local")
+        waitUntil("the downloaded book plays") { isPlaying("local") }
         runBlocking { app.database.accountDao().deleteAccount() }
         play("refused")
         waitUntil("it says so") { PlaybackManager.playbackError.value != null }
+        idle(300)
+        assertEquals("local", PlaybackManager.currentItem.value?.uuid)
+        assertTrue("the player still plays it, and says so", PlaybackManager.isPlaying.value)
         val before = saved("local")
         skipForward()
         assertEquals("the refused book keeps its place", 700.0, saved("refused"), 0.0)
-        assertNull("and has no position in the player", PlaybackManager.loadedPositionSeconds())
         assertTrue("the one playing goes on being saved: $before to ${saved("local")}", saved("local") >= before + 25)
     }
 
@@ -130,10 +147,10 @@ class BookLoadPositionTest {
     private fun idle(ms: Long) = app.idle(ms)
     private fun waitUntil(what: String, condition: () -> Boolean) = app.waitUntil(what, condition)
 
-    /** Skips the book in the player, and gives its save the time to land */
+    /** Skips the book in the player from its notification, and gives its save the time to land */
     private fun skipForward() {
         idle(300)
-        PlaybackManager.seekForward()
+        PlaybackManager.player!!.run { seekTo(currentPosition + 30_000) }
         idle(1_000)
     }
 
@@ -149,6 +166,7 @@ class BookLoadPositionTest {
                 val path = request.requestUrl!!.encodedPath
                 val book = path.substringAfter("/api/items/", "").substringBefore('/')
                 return when {
+                    path == "/api/items/broken/file/1" -> MockResponse().setResponseCode(500)
                     path.endsWith("/file/1") -> MockResponse().setBody(Buffer().write(PlaybackTestApp.streamedSound))
                     book.isNotEmpty() -> {
                         held[book]?.await()

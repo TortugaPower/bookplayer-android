@@ -276,7 +276,7 @@ object PlaybackManager {
     // position; null only before anything is loaded. (For a single BOOK, _currentTimeline stays null so
     // the session passes through, but _currentPlayable still carries the chapters for the UI.)
     // It's the book the player holds, set together with its files: _currentItem is already the next book
-    // while that one loads, and stays it if that one is refused. The player's position belongs to this one.
+    // while that one loads. The player's position belongs to this one.
     private val _currentPlayable = MutableStateFlow<PlayableItem?>(null)
     val currentPlayable: StateFlow<PlayableItem?> = _currentPlayable.asStateFlow()
 
@@ -586,6 +586,8 @@ object PlaybackManager {
                     }
 
                     override fun onPlayerError(error: PlaybackException) {
+                        // The book before, while the current one loads: that one says so itself if it fails too
+                        if (loadJob?.isActive == true) return
                         // Whether playback was asked for, from any surface (the app, the notification, the
                         // lock screen, a headset, Auto, Wear). Read before the pause below.
                         val playRequested = player?.playWhenReady == true
@@ -714,8 +716,7 @@ object PlaybackManager {
 
     /**
      * The loaded book's whole-book position in seconds, or null while the player isn't ready on it (a load or
-     * transition in flight, one that was refused, a stream that failed and left the player idle, a volume whose
-     * timeline isn't built):
+     * transition in flight, a stream that failed and left the player idle, a volume whose timeline isn't built):
      * its position then isn't the book's, and can read 0.
      */
     fun loadedPositionSeconds(): Double? {
@@ -1042,7 +1043,7 @@ object PlaybackManager {
 
     /**
      * Saves the player's position to the book it holds ([currentPlayable]). The current item can be another one, still
-     * loading or refused, whose place this isn't. The save it started, or null when there was nothing to save.
+     * loading, whose place this isn't. The save it started, or null when there was nothing to save.
      */
     private fun updateProgress(context: Context, forceFinished: Boolean = false): Job? {
         val playable = _currentPlayable.value ?: return null
@@ -1170,25 +1171,8 @@ object PlaybackManager {
             playbackQueuedFlag = true
             recomputeIsPlaying()
         }
-        _currentItem.value = item
-        // Seed the UI's whole-book position immediately (positionMs is whole-book); the async playable
-        // build below re-seeds the same value once the timeline is known.
-        _positionMs.value = (item.currentTime * 1000).toLong()
-
-        // Update navigation states
-        scope.launch(Dispatchers.IO) {
-            val repo = getRepository(context)
-            val next = repo.getAdjacentItem(item.uuid, next = true) != null
-            val prev = repo.getAdjacentItem(item.uuid, next = false) != null
-            launch(Dispatchers.Main) {
-                _hasNextItem.value = next
-                _hasPreviousItem.value = prev
-            }
-        }
-        
-        scope.launch {
-            PlaybackSettingsManager.setLastItemUuid(context, item.uuid)
-        }
+        // The async playable build below re-seeds the same position once the timeline is known.
+        showAsCurrent(context, item, positionMs = (item.currentTime * 1000).toLong())
         val processedDir = File(context.filesDir, "Processed")
         
         loadJob?.cancel()
@@ -1197,6 +1181,9 @@ object PlaybackManager {
                 playbackQueuedFlag = false
                 loadPlayPending = false
                 recomputeIsPlaying()
+                // The player still holds the book before, and maybe plays it: that one stays, as on iOS
+                _currentPlayable.value?.let { getRepository(context).getItemById(it.uuid) }
+                    ?.let { showAsCurrent(context, it, positionMs = currentWholeBookMs()) }
                 _isTransitioning.value = false
                 // Same wording as iOS's BPPlayerError.fileMissing — deliberately does NOT suggest
                 // signing in (we don't know whether this user even has a subscription to restore).
@@ -1276,6 +1263,25 @@ object PlaybackManager {
                     }
                 }
             }
+        }
+    }
+
+    /** Makes [item] the book the app shows, at the whole-book [positionMs], and the one it opens with next time */
+    private fun showAsCurrent(context: Context, item: LibraryItemEntity, positionMs: Long) {
+        _currentItem.value = item
+        _positionMs.value = positionMs
+        // Update navigation states
+        scope.launch(Dispatchers.IO) {
+            val repo = getRepository(context)
+            val next = repo.getAdjacentItem(item.uuid, next = true) != null
+            val prev = repo.getAdjacentItem(item.uuid, next = false) != null
+            launch(Dispatchers.Main) {
+                _hasNextItem.value = next
+                _hasPreviousItem.value = prev
+            }
+        }
+        scope.launch {
+            PlaybackSettingsManager.setLastItemUuid(context, item.uuid)
         }
     }
 
@@ -1520,6 +1526,7 @@ object PlaybackManager {
     fun stopAndUnloadCurrentItem(context: Context) {
         updateProgress(context)
         loadJob?.cancel()
+        player?.pause() // stop() keeps playWhenReady, and the next book's play would then change nothing to be told of
         player?.stop()
         player?.clearMediaItems()
         _isPlaying.value = false
@@ -1690,6 +1697,8 @@ object PlaybackManager {
     fun seekWholeBook(wholeBookMs: Long) {
         val p = player ?: return
         val playable = _currentPlayable.value
+        // Meant for the current book, while the player still holds the one before
+        if (playable != null && playable.uuid != _currentItem.value?.uuid) return
         val timeline = playable?.timeline
         when {
             playable == null || timeline == null || timeline.isEmpty -> {
