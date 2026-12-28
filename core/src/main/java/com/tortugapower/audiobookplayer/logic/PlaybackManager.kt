@@ -152,6 +152,9 @@ object PlaybackManager {
     @Volatile
     private var lastLoadUserInitiated = true
 
+    /** [playItem]'s load, until its book is in the player. The next load cancels it: the user left it for another book. */
+    private var loadJob: Job? = null
+
     private suspend fun seedExternalHostHeaders(context: Context) {
         // Through the repository, not the DAO: stored credentials are encrypted at rest.
         val servers = com.tortugapower.audiobookplayer.repository.ExternalServerRepository(
@@ -272,6 +275,8 @@ object PlaybackManager {
     // once per load by PlayableItemBuilder. The single source for the chapter list and whole-book
     // position; null only before anything is loaded. (For a single BOOK, _currentTimeline stays null so
     // the session passes through, but _currentPlayable still carries the chapters for the UI.)
+    // It's the book the player holds, set together with its files: _currentItem is already the next book
+    // while that one loads, and stays it if that one is refused. The player's position belongs to this one.
     private val _currentPlayable = MutableStateFlow<PlayableItem?>(null)
     val currentPlayable: StateFlow<PlayableItem?> = _currentPlayable.asStateFlow()
 
@@ -551,7 +556,7 @@ object PlaybackManager {
                                 // End-of-chapter armed on the last chapter: stop here, don't roll into
                                 // the next book (iOS's .bookEnd + autoplay=false safeguard).
                                 SleepTimerManager.onBookEnded()
-                            } else if (autoplayLibrary) {
+                            } else if (autoplayLibrary && loadJob?.isActive != true) { // else the user already picked the next
                                 // Auto-play next item. When restart-finished is OFF, skip finished
                                 // siblings (iOS parity: PlaybackService's isUnfinished makes autoplay
                                 // land on the next UNFINISHED book) — a finished neighbor would resume
@@ -573,7 +578,8 @@ object PlaybackManager {
                                     }
                                 }
                             }
-                        } else if (state == Player.STATE_READY && _isTransitioning.value) {
+                        } else if (state == Player.STATE_READY && loadJob?.isActive != true) {
+                            // Not the book before, still playing (a skip, a rebuffer) while the current one loads
                             _isTransitioning.value = false
                         }
                     }
@@ -707,12 +713,14 @@ object PlaybackManager {
 
     /**
      * The loaded book's whole-book position in seconds, or null while the player isn't ready on it (a load or
-     * transition in flight, a stream that failed and left the player idle, a volume whose timeline isn't built):
+     * transition in flight, one that was refused, a stream that failed and left the player idle, a volume whose
+     * timeline isn't built):
      * its position then isn't the book's, and can read 0.
      */
     fun loadedPositionSeconds(): Double? {
         val p = player ?: return null
         val item = _currentItem.value ?: return null
+        if (item.uuid != _currentPlayable.value?.uuid) return null
         val timelineMissing = item.type == com.tortugapower.audiobookplayer.database.entities.ItemType.BOUND &&
             _currentPlayable.value?.timeline?.isEmpty != false
         if (!canReadLivePosition(_isTransitioning.value, p.playbackState, timelineMissing)) return null
@@ -1031,39 +1039,35 @@ object PlaybackManager {
         updateProgress(context)?.join()
     }
 
-    /** The save it started, or null when there was nothing to save. */
-    private fun updateProgress(
-        context: Context,
-        itemToUpdate: LibraryItemEntity? = null,
-        forceFinished: Boolean = false
-    ): kotlinx.coroutines.Job? {
-        if (_isTransitioning.value) return null
-
-        val item = itemToUpdate ?: _currentItem.value ?: return null
+    /**
+     * Saves the player's position to the book it holds ([currentPlayable]). The current item can be another one, still
+     * loading or refused, whose place this isn't. The save it started, or null when there was nothing to save.
+     */
+    private fun updateProgress(context: Context, forceFinished: Boolean = false): Job? {
+        val playable = _currentPlayable.value ?: return null
+        val item = _currentItem.value?.takeIf { it.uuid == playable.uuid }
+        // The current book is in the player but not ready: all there is to read is where it starts
+        if (item != null && _isTransitioning.value) return null
         val p = player ?: return null
         
         // Safety: Only update if the player is actually on an item in this context
         val isPlayerActive = p.playbackState == Player.STATE_READY || p.playbackState == Player.STATE_BUFFERING
         if (!isPlayerActive && !forceFinished) return null
 
-        val timeline = _currentPlayable.value?.timeline
-        if (item.type == com.tortugapower.audiobookplayer.database.entities.ItemType.BOUND &&
-            (timeline == null || timeline.isEmpty)) {
-            return null // timeline not built yet (rare, e.g. a persist racing the load); next tick persists
-        }
+        if (playable.isBoundBook && playable.timeline.isEmpty) return null // no files to be in
         // Whole-book seconds, inverting whatever window the session presents (book/chapter/single) on the
         // calling (main) thread before any IO hop.
         val currentPos = controllerToWholeBookMs(p) / 1000.0
 
-        val totalDuration = item.duration
+        val totalDuration = item?.duration ?: playable.duration
         val reachedEnd = forceFinished || FinishedPolicy.isAtEnd(currentPos, totalDuration)
         // The player's copy too, as iOS's markAsCompleted sets it: the player's Mark as finished/unfinished reads it
-        if (reachedEnd) item.isFinished = true
+        if (reachedEnd) item?.isFinished = true
 
         // Never un-finishes the book, as iOS's playback saves don't: Mark as unfinished, the library's Jump to start
         // and a restart from 0 do
         return scope.launch(Dispatchers.IO) {
-            getRepository(context).savePlaybackProgress(item.uuid, currentPos, reachedEnd)
+            getRepository(context).savePlaybackProgress(playable.uuid, currentPos, reachedEnd)
         }
     }
 
@@ -1104,7 +1108,7 @@ object PlaybackManager {
         // and returning early there silently dropped the re-arm, leaving the stale locally-restored book.
         scope.launch {
             awaitPlayer() ?: return@launch
-            if (_isPlaying.value) return@launch // never override active playback
+            if (isPlaying.value) return@launch // never override active playback, nor a book just asked for
 
             // Same item and near-identical position — skip to avoid an unnecessary reload.
             val current = _currentItem.value
@@ -1144,7 +1148,7 @@ object PlaybackManager {
 
         // Only update progress of the previous item if we're actually switching books
         if (_currentItem.value?.uuid != item.uuid) {
-            updateProgress(context, itemToUpdate = _currentItem.value)
+            updateProgress(context)
         }
         
         val restartFromZero =
@@ -1186,7 +1190,8 @@ object PlaybackManager {
         }
         val processedDir = File(context.filesDir, "Processed")
         
-        scope.launch(Dispatchers.Main) {
+        loadJob?.cancel()
+        loadJob = scope.launch(Dispatchers.Main) {
             if (remoteStreamingBlocked(context, item, processedDir)) {
                 playbackQueuedFlag = false
                 loadPlayPending = false
@@ -1209,15 +1214,16 @@ object PlaybackManager {
                 refreshedItem.isFinished = false
                 refreshedItem.percentCompleted = 0.0
             }
-            _currentItem.value = refreshedItem
-            _currentPlayable.value = playable
-            // BOUND books expose a whole-book timeline to the session; single books pass through.
-            _currentTimeline.value = if (isBound) playable.timeline else null
-
             val mediaItems = buildMediaItems(playable, processedDir, headers)
+            // This book's speed (per-book unless Global Speed Control is on); applied below.
+            val speed = speedFor(context, refreshedItem)
+            _currentItem.value = refreshedItem
             if (mediaItems.isNotEmpty()) {
-                // This book's speed (per-book unless Global Speed Control is on); applied below.
-                _playbackSpeed.value = speedFor(context, refreshedItem)
+                // From here to setMediaItems nothing may suspend: a position read in between would be the book before's
+                _currentPlayable.value = playable
+                // BOUND books expose a whole-book timeline to the session; single books pass through.
+                _currentTimeline.value = if (isBound) playable.timeline else null
+                _playbackSpeed.value = speed
                 // Resolve the saved whole-book time into the player coordinate (file + offset) it maps to.
                 val local = if (isBound) {
                     playable.timeline.toLocal((refreshedItem.currentTime * 1000).toLong())
@@ -1325,7 +1331,7 @@ object PlaybackManager {
     }
 
     fun playItemByPath(context: Context, path: String, autoplay: Boolean = true, showPlayer: Boolean = true) {
-        updateProgress(context, itemToUpdate = _currentItem.value)
+        updateProgress(context)
         scope.launch(Dispatchers.IO) {
             val item = getRepository(context).getItemByIdOrPath(path)
             if (item != null) {
@@ -1383,7 +1389,7 @@ object PlaybackManager {
      */
     suspend fun resolveSessionMediaItems(context: Context, path: String): SessionMediaItems? {
         val item = getRepository(context).getItemByPath(path) ?: return null
-        if (_currentItem.value?.uuid != item.uuid) updateProgress(context, itemToUpdate = _currentItem.value)
+        if (_currentItem.value?.uuid != item.uuid) updateProgress(context)
         // A browse-play is a MANUAL tap, never an autoplay transition — same rule as playItem (a
         // finished book restarts from 0:00 regardless of the autoplay-restart preference). Picking
         // another book is a load, though: its play doesn't re-arm the auto sleep timer (iOS CarPlay).
@@ -1399,6 +1405,7 @@ object PlaybackManager {
         val mediaItems = buildMediaItems(playable, processedDir, null)
         if (mediaItems.isEmpty()) return null
         // Only a pick that resolved loads anything: after a failed one the session keeps the loaded book
+        loadJob?.cancel()
         loadPlayPending = isLoad
         lastLoadUserInitiated = true
 
@@ -1456,8 +1463,6 @@ object PlaybackManager {
             ensureChaptersExtracted(refreshedItem, appContext)
             PlayableItemBuilder.buildSingle(refreshedItem, getRepository(appContext).getChaptersForBook(refreshedItem.uuid).first())
         }
-        _currentPlayable.value = playable
-        _currentTimeline.value = if (isBound) playable.timeline else null
 
         val mediaItems = buildMediaItems(playable, processedDir)
         if (mediaItems.isNotEmpty()) {
@@ -1469,6 +1474,10 @@ object PlaybackManager {
                 BoundTimeline.PlayerPosition(0, (refreshedItem.currentTime * 1000).toLong())
             }
             withContext(Dispatchers.Main) {
+                // The user picked a book while this one's server was being asked: theirs stays
+                if (_currentItem.value != null) return@withContext
+                _currentPlayable.value = playable
+                _currentTimeline.value = if (isBound) playable.timeline else null
                 _hasNextItem.value = next
                 _hasPreviousItem.value = prev
                 _isTransitioning.value = true
@@ -1500,7 +1509,8 @@ object PlaybackManager {
      * Management), so ExoPlayer releases the file instead of stalling mid-playback.
      */
     fun stopAndUnloadCurrentItem(context: Context) {
-        updateProgress(context, itemToUpdate = _currentItem.value)
+        updateProgress(context)
+        loadJob?.cancel()
         player?.stop()
         player?.clearMediaItems()
         _isPlaying.value = false
