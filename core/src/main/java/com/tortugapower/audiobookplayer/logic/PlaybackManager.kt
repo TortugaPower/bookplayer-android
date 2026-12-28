@@ -1181,10 +1181,7 @@ object PlaybackManager {
                 playbackQueuedFlag = false
                 loadPlayPending = false
                 recomputeIsPlaying()
-                // The player still holds the book before, and maybe plays it: that one stays, as on iOS
-                _currentPlayable.value?.let { getRepository(context).getItemById(it.uuid) }
-                    ?.let { showAsCurrent(context, it, positionMs = currentWholeBookMs()) }
-                _isTransitioning.value = false
+                showHeldBookAsCurrent(context)
                 // Same wording as iOS's BPPlayerError.fileMissing — deliberately does NOT suggest
                 // signing in (we don't know whether this user even has a subscription to restore).
                 _playbackError.value =
@@ -1206,8 +1203,8 @@ object PlaybackManager {
             // This book's speed (per-book unless Global Speed Control is on); applied below.
             val speed = speedFor(context, refreshedItem)
             connectedPlayer() // a book opened from a widget or a link can be ready before it, as the app starts
-            _currentItem.value = refreshedItem
             if (mediaItems.isNotEmpty()) {
+                _currentItem.value = refreshedItem
                 updateProgress(context) // the book before, which played on until now
                 // From here to setMediaItems nothing may suspend: a position read in between would be the book before's
                 _currentPlayable.value = playable
@@ -1242,6 +1239,7 @@ object PlaybackManager {
                 playbackQueuedFlag = false
                 loadPlayPending = false
                 recomputeIsPlaying()
+                showHeldBookAsCurrent(context)
 
                 // Alerts only for USER-INITIATED plays (autoplay=true). The post-fetch
                 // last-played re-arm and launch restore load with autoplay=false — an alert
@@ -1283,6 +1281,13 @@ object PlaybackManager {
         scope.launch {
             PlaybackSettingsManager.setLastItemUuid(context, item.uuid)
         }
+    }
+
+    /** After a load that came to nothing: the player still holds the book before, and maybe plays it. It stays, as on iOS. */
+    private suspend fun showHeldBookAsCurrent(context: Context) {
+        _currentPlayable.value?.let { getRepository(context).getItemById(it.uuid) }
+            ?.let { showAsCurrent(context, it, positionMs = currentWholeBookMs()) }
+        _isTransitioning.value = false
     }
 
     // On IO: both call sites launch on the Main-dispatcher [scope], and the File.exists checks below

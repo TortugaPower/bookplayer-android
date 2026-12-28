@@ -2,6 +2,8 @@ package com.tortugapower.audiobookplayer.service
 
 import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
+import com.tortugapower.audiobookplayer.database.entities.ItemType
+import com.tortugapower.audiobookplayer.database.entities.LibraryItemEntity
 import com.tortugapower.audiobookplayer.logic.PlaybackManager
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
@@ -11,6 +13,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -125,9 +128,16 @@ class BookLoadPositionTest {
         held.getValue("after-broken").countDown()
         waitUntil("and does") { isPlaying("after-broken") }
 
-        // A streamed book is refused without a subscription: the one before stays, as it was
+        // A volume whose books this phone hasn't got yet can't play: the one before stays, as it was
         play("local")
         waitUntil("the downloaded book plays") { isPlaying("local") }
+        play("empty-volume")
+        waitUntil("it says so") { PlaybackManager.playbackError.value != null }
+        assertEquals("local", PlaybackManager.currentItem.value?.uuid)
+        assertFalse(PlaybackManager.isTransitioning.value)
+        PlaybackManager.clearPlaybackError()
+
+        // So it does when a streamed book is refused without a subscription
         runBlocking { app.database.accountDao().deleteAccount() }
         play("refused")
         waitUntil("it says so") { PlaybackManager.playbackError.value != null }
@@ -186,6 +196,11 @@ class BookLoadPositionTest {
         }
         app.addDownloaded("local", at = 100.0, seconds = 40_000)
         app.addDownloaded("ending", at = 1.0, seconds = 4)
+        runBlocking {
+            app.database.libraryDao().insertItem(
+                LibraryItemEntity(uuid = "empty-volume", title = "Volume", duration = 1_000.0, relativePath = "volume", type = ItemType.BOUND)
+            )
+        }
         streamed.forEach { app.addStreamed(it, at = 700.0, serverUrl = url) }
         app.start(lastPlayed)
     }
