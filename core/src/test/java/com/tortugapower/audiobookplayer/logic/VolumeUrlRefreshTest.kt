@@ -27,6 +27,8 @@ class VolumeUrlRefreshTest {
         type = ItemType.BOOK.ordinal, remoteURL = url, artworkURL = artwork, speed = null, lastPlayDateTimestamp = null,
     )
 
+    private val volume = remote("vol", url = null).copy(relativePath = "Vol", type = ItemType.BOUND.ordinal)
+
     private fun cloud(vararg items: SyncableItem) = ContentsResponse(content = items.toList(), lastItemPlayed = null)
 
     /** A book's stored links: what saveLinks gets, never the whole book */
@@ -44,7 +46,8 @@ class VolumeUrlRefreshTest {
         streamed: Set<String>,
         downloaded: Set<String> = emptySet(),
     ) = VolumeUrlRefresh(
-        fetchContents = { contents() },
+        // As the API answers: a volume's books for its path with a slash, the volume itself without one
+        fetchContents = { path -> if (path == "Vol/") contents() else cloud(volume) },
         insertMissing = { _, _ -> calls.order += "insert" },
         booksIn = { calls.order += "read"; books.map { it.copy() } },
         saveStreams = { asked -> calls.streamedAsked += asked.map { it.uuid }; streamed },
