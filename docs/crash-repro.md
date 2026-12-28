@@ -166,15 +166,25 @@ Smoke: start playback and check `adb shell dumpsys media_session | grep bookplay
 
 ### ANDROID-BOOKPLAYER-Q — media3 `IllegalStateException` in `MediaUtils.mergePlayerInfo`
 
-The app's own `MediaController` merged a player update against a stale timeline whose window count
-was smaller than the new item index (`PlayerInfo.Builder.build` assertion). It is a session ↔
-controller race inside media3, not something our wrapper reports inconsistently: `BookTimelinePlayer`
-derives every index from `BoundTimeline.chapterLocalOf`, whose clamping at both ends is pinned by
-`BoundTimelineTest`. Fixed upstream in media3 1.11.0 ("Fix an out-of-bounds timeline merge crash by
-tracking state consistency per-controller on the session side"), so the fix here is the dependency bump.
+"Invalid PlayerInfo update, old index: 0 (count=1), new index = 34". A bug in media3's controller, still on its main
+branch in December 2026: the 1.11.0 bump didn't fix it. Upstream it's androidx/media#3239, whose report has another
+cause (a controller that only listens), but whose November 2026 comment is this one, with the same workaround.
 
-Not reproducible on demand (it needs several controllers and rapid timeline changes to line up), so
-the evidence is the release note plus the fleet: -Q must stay quiet on the release that ships 1.11.0.
+- After a load, the app's controller shows the files it sent (`playerInfo`) and keeps what the session last said aside
+  (`pendingPlayerInfo`) until the session's next update.
+- The session runs the commands and acknowledges them in one main-thread turn, and its update arrives in the next. A
+  command in between finds none pending, so `dispatchRemoteSessionTask` replaces `pendingPlayerInfo` with those files.
+- An update leaves the playlist out when the session has already sent it. The chapter's index is then checked against
+  the files, and it throws. In a volume with more files than that index nothing throws, but the app reads that file's
+  position until the playlist next changes.
+
+A second load isn't needed: a reload and one volume change are enough, or a first load and two. The app sends those by
+itself, since each write to `playback_settings` makes both volume collectors in `PlaybackManager.initialize` send the
+volume again. So the fix isn't about loads: the app's controller no longer gets the playlist (`playerCommandsFor`
+withholds `COMMAND_GET_TIMELINE`), and every update carries the entry it's about.
+
+`AppControllerPlaylistTest` steps each case with media3's own session and controller. There's no chaos script: the
+command has to land within a few main-thread messages of the load, which can't be timed from outside the app.
 
 What the bump changed for us (1.7.1 → 1.11.0):
 - `MediaNotification.Provider` gained a required `getNotificationChannelInfo()`; the Wear
