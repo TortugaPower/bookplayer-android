@@ -60,8 +60,11 @@ class BookLoadPositionTest {
         assertEquals("the loading book keeps its place", 700.0, saved("slow"), 0.0)
         assertNull("and has no position in the player yet", PlaybackManager.loadedPositionSeconds())
         assertTrue("so the player screen keeps showing its saved one", PlaybackManager.isTransitioning.value)
+        val left = PlaybackManager.currentWholeBookMs() / 1000.0
         held.getValue("slow").countDown()
         waitUntil("it plays from its place") { isPlaying("slow") }
+        idle(300)
+        assertTrue("and the one before is saved where it was left, $left: ${saved("local")}", saved("local") >= left)
         PlaybackManager.pause()
         idle(300)
         assertTrue("${saved("slow")}", saved("slow") in 700.0..950.0)

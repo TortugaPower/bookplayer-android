@@ -957,7 +957,7 @@ object PlaybackManager {
         val chapters = getRepository(context).getChaptersForBook(uuid).first()
         val playable = PlayableItemBuilder.buildSingle(fresh, chapters)
         withContext(Dispatchers.Main) {
-            if (_currentItem.value?.uuid != uuid) return@withContext
+            if (_currentPlayable.value?.uuid != uuid) return@withContext
             _currentPlayable.value = playable
             refreshCurrentChapterIndex()
         }
@@ -1220,6 +1220,7 @@ object PlaybackManager {
             connectedPlayer() // a book opened from a widget or a link can be ready before it, as the app starts
             _currentItem.value = refreshedItem
             if (mediaItems.isNotEmpty()) {
+                updateProgress(context) // the book before, which played on until now
                 // From here to setMediaItems nothing may suspend: a position read in between would be the book before's
                 _currentPlayable.value = playable
                 // BOUND books expose a whole-book timeline to the session; single books pass through.
@@ -1416,6 +1417,7 @@ object PlaybackManager {
         lastLoadUserInitiated = true
 
         _currentItem.value = refreshedItem
+        updateProgress(context)
         _currentPlayable.value = playable
         _currentTimeline.value = if (isBound) playable.timeline else null
         val local = if (isBound) playable.timeline.toLocal((refreshedItem.currentTime * 1000).toLong())
