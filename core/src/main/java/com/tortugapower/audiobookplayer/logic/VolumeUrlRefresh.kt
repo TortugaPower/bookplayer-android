@@ -11,8 +11,8 @@ import kotlinx.coroutines.CancellationException
  * [PlaybackManager]'s URL refresh so the order and its fallbacks can be unit-tested without the singleton.
  */
 internal class VolumeUrlRefresh(
-    /** The volume's cloud listing, with signed URLs. Null or a throw when it isn't available. */
-    private val fetchContents: suspend (volumePath: String) -> ContentsResponse?,
+    /** The cloud listing at a path, with signed URLs. Null or a throw when it isn't available. */
+    private val fetchContents: suspend (path: String) -> ContentsResponse?,
     /** Inserts the books the listing has and the library doesn't (an offloaded volume's never-fetched books). */
     private val insertMissing: suspend (volumePath: String, contents: ContentsResponse) -> Unit,
     private val booksIn: suspend (volumePath: String) -> List<LibraryItemEntity>,
@@ -29,7 +29,8 @@ internal class VolumeUrlRefresh(
     suspend fun refresh(volumePath: String): Boolean {
         // A failed cloud listing must not stop the media-server step: a LAN server still plays.
         val contents = try {
-            fetchContents(volumePath)
+            // The slash asks for the volume's books: without it the API answers with the volume itself
+            fetchContents("$volumePath/")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
