@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class AudioWidgetLargeProvider : AppWidgetProvider() {
 
@@ -116,14 +117,19 @@ class AudioWidgetLargeProvider : AppWidgetProvider() {
         if (PlaybackManager.awaitPlayer() != null) block()
     }
 
+    /** As [runWithPlayer], and for the last book to be back in the player: a skip needs one. */
+    private fun runWithBook(block: () -> Unit) = goAsyncLaunch {
+        if (withTimeoutOrNull(5_000) { PlaybackManager.awaitPlayer()?.also { PlaybackManager.awaitLoad() } } != null) block()
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         val action = intent.action ?: return
 
         when (action) {
             ACTION_PLAY_PAUSE -> runWithPlayer { PlaybackManager.togglePlayPause() }
-            ACTION_REWIND -> runWithPlayer { PlaybackManager.seekBackward() }
-            ACTION_FORWARD -> runWithPlayer { PlaybackManager.seekForward() }
+            ACTION_REWIND -> runWithBook { PlaybackManager.seekBackward() }
+            ACTION_FORWARD -> runWithBook { PlaybackManager.seekForward() }
             ACTION_PLAY_BOOK -> {
                 val uuid = intent.getStringExtra(EXTRA_BOOK_UUID)
                 if (uuid != null) {

@@ -254,8 +254,8 @@ class PlayerViewModel(
         val item = PlaybackManager.currentItem.value ?: return
         if (PlaybackManager.player == null) return
         // Whole-book seconds, so a bookmark made in any context (and on a BOUND book) round-trips
-        // through seekToBookmark -> seekWholeBook correctly.
-        val currentTime = PlaybackManager.currentWholeBookMs() / 1000.0
+        // through seekToBookmark -> seekWholeBook correctly. The place shown, while the book loads.
+        val currentTime = (PlaybackManager.loadedPositionSeconds() ?: (PlaybackManager.positionMs.value / 1000.0))
 
         viewModelScope.launch {
             val existing = repository.getBookmarkAtTime(item.uuid, currentTime)

@@ -61,18 +61,21 @@ object SleepTimerManager {
     fun startTimerUntilEndOfChapter() {
         rememberLastEnabled(PlaybackSettingsManager.SLEEP_TIMER_END_OF_CHAPTER)
         cancelInternal()
-        val playable = PlaybackManager.currentPlayable.value ?: return
-        val chapterIndex = playable.chapterIndexAt(PlaybackManager.currentWholeBookMs())
-        if (chapterIndex < 0) return
+        // A book still loading (Auto Sleep Timer arms at the tap): armed on the chapter it plays, once it does. The
+        // player holds the one before until then, or the same book at another place.
+        val loads = PlaybackManager.waitingPlay.value
+        val playable = PlaybackManager.currentPlayable.value.takeUnless { loads }
+        val chapterIndex = playable?.chapterIndexAt(PlaybackManager.currentWholeBookMs()) ?: -1
+        if (!loads && chapterIndex < 0) return
 
-        armed = EndOfChapterPolicy.Armed(playable.uuid, chapterIndex)
+        armed = EndOfChapterPolicy.Armed(playable?.uuid.orEmpty(), chapterIndex)
         _isActive.value = true
         _isEndOfChapter.value = true
 
         endOfChapterJob = scope.launch {
             while (_isEndOfChapter.value) {
                 delay(END_OF_CHAPTER_POLL_MS)
-                if (!PlaybackManager.isPlaying.value) continue
+                if (!PlaybackManager.isPlaying.value || PlaybackManager.waitingPlay.value) continue
                 val target = armed ?: break
                 val current = PlaybackManager.currentPlayable.value
                 val currentIndex = current?.chapterIndexAt(PlaybackManager.currentWholeBookMs()) ?: -1
