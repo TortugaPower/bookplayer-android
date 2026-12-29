@@ -410,7 +410,9 @@ browserdrop/               # standalone library (no :core/:app deps), package co
       home address would cut off another away from home. A server that moved keeps its old address in the entry, so a
       device still signed in there isn't offered it twice, and a removal reaches it. A device can know fewer of a server's
       addresses than the account (it was added there by hand after the move), so whether two are the same server is asked
-      with all the account's (`asKnown`), and saving one never takes any off its entry. The same on iOS.
+      with all the account's (`asKnown`), and saving one keeps the addresses of its entry as this device last pulled it. One
+      saved before a first pull (signed out, FREE) can still drop them: newest wins, and at worst a dead address is offered
+      again. The same on iOS.
     - Only a sign-in or a rename writes an entry. The servers saved before this existed go up once per install, after a
       pull too, so an older device that updates doesn't bring back a removed one, and the servers an account leaves on
       the phone don't go to the next one's.
