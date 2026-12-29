@@ -56,10 +56,11 @@ class PlayDateTest {
         val sought = row("there").lastPlayDate!!
         assertTrue("and dated", sought / 1000 > hourAgo)
         PlaybackManager.play()
-        val playing = saved(after = sought)
+        app.waitUntil("the play is saved") { row("there").lastPlayDate!! > sought }
+        val playing = row("there")
         PlaybackManager.pause()
         val played = saved(after = playing.lastPlayDate!!)
-        assertEquals("where it was", 500.0, played.currentTime, 1.0)
+        assertTrue("from where it was: ${played.currentTime}", played.currentTime >= 500.0)
 
         val inThePlayer = PlaybackManager.currentItem.value!!
         assertEquals("the player's copy too", played.currentTime to played.lastPlayDate, inThePlayer.currentTime to inThePlayer.lastPlayDate)
@@ -83,8 +84,8 @@ class PlayDateTest {
     private fun row(uuid: String) = runBlocking { app.repository.getItemById(uuid)!! }
 
     /**
-     * The book as its next save leaves it. A save needs only its own thread, so the app's main one stands still here: no
-     * sound comes between a play and its pause, and the test doesn't need any (Robolectric's can stop for good).
+     * The book as its next save leaves it. A save needs only its own thread, so the app's main one stands still here, and
+     * the test doesn't need any sound to go on (Robolectric's can stop for good).
      */
     private fun saved(after: Long): LibraryItemEntity {
         val end = System.currentTimeMillis() + 20_000

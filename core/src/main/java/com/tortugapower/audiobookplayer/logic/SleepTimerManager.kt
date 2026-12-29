@@ -75,27 +75,33 @@ object SleepTimerManager {
         endOfChapterJob = scope.launch {
             while (_isEndOfChapter.value) {
                 delay(END_OF_CHAPTER_POLL_MS)
-                if (!PlaybackManager.isPlaying.value || PlaybackManager.waitingPlay.value) continue
-                val target = armed ?: break
-                val current = PlaybackManager.currentPlayable.value
-                val currentIndex = current?.chapterIndexAt(PlaybackManager.currentWholeBookMs()) ?: -1
-                when (val decision = EndOfChapterPolicy.evaluate(target, current?.uuid, currentIndex)) {
-                    EndOfChapterPolicy.Decision.Fire -> { fireEndOfChapter(); break }
-                    EndOfChapterPolicy.Decision.Wait -> {}
-                    is EndOfChapterPolicy.Decision.Rearm -> armed = decision.armed
-                }
+                if (PlaybackManager.isPlaying.value && !PlaybackManager.waitingPlay.value) judgeChapter()
             }
         }
+    }
+
+    /** Fires if the chapter playing isn't the armed one any more */
+    private fun judgeChapter() {
+        val target = armed ?: return
+        val current = PlaybackManager.currentPlayable.value
+        val currentIndex = current?.chapterIndexAt(PlaybackManager.currentWholeBookMs()) ?: -1
+        when (val decision = EndOfChapterPolicy.evaluate(target, current?.uuid, currentIndex)) {
+            EndOfChapterPolicy.Decision.Fire -> fireEndOfChapter()
+            EndOfChapterPolicy.Decision.Wait -> {}
+            is EndOfChapterPolicy.Decision.Rearm -> armed = decision.armed
+        }
+    }
+
+    /** The app has the book go on from another place, not the user: to the end of the chapter it plays there */
+    internal fun rearmEndOfChapter() {
+        if (armed != null) armed = EndOfChapterPolicy.Armed("", -1)
     }
 
     /**
      * Called by [PlaybackManager] on a real media-item (chapter) transition of a BOUND book — pauses
      * exactly at the boundary instead of waiting for the ≤1s poll.
      */
-    fun onChapterBoundaryReached() {
-        if (!_isEndOfChapter.value) return
-        fireEndOfChapter()
-    }
+    fun onChapterBoundaryReached() = judgeChapter()
 
     /**
      * Called by [PlaybackManager] when the whole book ends (last chapter finished) while armed.

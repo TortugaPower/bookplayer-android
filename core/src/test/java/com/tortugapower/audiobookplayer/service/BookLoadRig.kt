@@ -3,11 +3,13 @@ package com.tortugapower.audiobookplayer.service
 import android.content.Intent
 import android.media.AudioManager
 import android.view.KeyEvent
+import androidx.media3.common.Player
 import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
 import com.tortugapower.audiobookplayer.database.entities.ItemType
 import com.tortugapower.audiobookplayer.database.entities.LibraryItemEntity
 import com.tortugapower.audiobookplayer.logic.PlaybackManager
+import com.tortugapower.audiobookplayer.logic.PlaybackSettingsManager
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -20,6 +22,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.robolectric.Shadows.shadowOf
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
@@ -42,6 +45,11 @@ abstract class BookLoadRig {
     protected val refused: MutableSet<String> = ConcurrentHashMap.newKeySet()
     protected val signedOut: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    /** What the cloud has of a book: its place, and when it was last played (in ms) */
+    protected class CloudPlay(val at: Double, val playedAt: Long, val finished: Boolean = false)
+
+    protected val cloud: MutableMap<String, CloudPlay> = ConcurrentHashMap()
+
     @After fun tearDown() {
         held.values.forEach { it.countDown() }
         server.shutdown()
@@ -57,6 +65,11 @@ abstract class BookLoadRig {
                 if (path.endsWith("/file/1")) {
                     return if (book in refused) MockResponse().setResponseCode(403)
                     else MockResponse().setBody(Buffer().write(PlaybackTestApp.streamedSound))
+                }
+                request.requestUrl!!.queryParameter("uuid")?.let { uuid ->
+                    asked.getOrPut("cloud:$uuid") { AtomicInteger() }.incrementAndGet()
+                    held["cloud:$uuid"]?.await()
+                    cloud[uuid]?.let { return MockResponse().setBody(cloudListing(uuid, it)) }
                 }
                 asked.getOrPut(book) { AtomicInteger() }.incrementAndGet()
                 held[book]?.await()
@@ -83,11 +96,58 @@ abstract class BookLoadRig {
         app.waitUntil("the player is there") { player.player != null }
     }
 
+    private fun cloudListing(uuid: String, play: CloudPlay) =
+        """{"content":[{"uuid":"$uuid","relativePath":"$uuid","title":"$uuid","details":"","originalFileName":"$uuid","duration":1000,
+        "currentTime":${play.at},"percentCompleted":50,"isFinished":${play.finished},"orderRank":0,"type":2,
+        "lastPlayDateTimestamp":${play.playedAt / 1000},"url":"${server.url("/api/items/$uuid/file/1")}"}]}"""
+
     /** A volume whose files this phone hasn't got: the cloud is asked for them, and has none */
     protected fun addEmptyVolume(uuid: String) = runBlocking {
         app.database.libraryDao().insertItem(
             LibraryItemEntity(uuid = uuid, title = uuid, duration = 1_000.0, relativePath = uuid, type = ItemType.BOUND)
         )
+    }
+
+    /** A downloaded volume, its files played as one book */
+    protected fun addVolume(uuid: String, files: Int, seconds: Int) {
+        runBlocking {
+            app.database.libraryDao().insertItem(
+                LibraryItemEntity(uuid = uuid, title = uuid, duration = 1.0 * files * seconds, relativePath = uuid, type = ItemType.BOUND)
+            )
+        }
+        File(app.context.filesDir, "Processed/$uuid").mkdirs()
+        repeat(files) {
+            app.addDownloaded("$uuid/$it", at = 0.0, seconds = seconds)
+            runBlocking { app.database.libraryDao().setOrderRank(uuid = "$uuid/$it", rank = it) }
+        }
+    }
+
+    /** Where the player is told to go while [block] runs, in its files' own times */
+    protected fun placesDuring(block: () -> Unit): List<Long> {
+        val places = mutableListOf<Long>()
+        val listener = object : Player.Listener {
+            override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                places += newPosition.mediaItemIndex * FILE + newPosition.positionMs
+            }
+        }
+        app.service.real.addListener(listener)
+        block()
+        app.service.real.removeListener(listener)
+        return places
+    }
+
+    /**
+     * [places] are [at], and then 30 s back from where the sound had got to: Robolectric's goes on in steps of 131.1 s, and
+     * a busy machine can hear one before the rewind.
+     */
+    protected fun assertRewound(at: Long, places: List<Long>) {
+        assertEquals("$places", listOf(at, 30_000L), listOf(places.first(), (at - places.last()).mod(131_100L)))
+        assertEquals("$places", 2, places.size)
+    }
+
+    protected fun smartRewind(on: Boolean) {
+        runBlocking { PlaybackSettingsManager.setSmartRewind(app.context, on) }
+        app.idle(200)
     }
 
     protected fun row(uuid: String) = runBlocking { app.repository.getItemById(uuid)!! }
@@ -128,6 +188,13 @@ abstract class BookLoadRig {
         app.idle(1_500)
     }
 
+    /** Waits for the book to be heard. On a new sound track: Robolectric's can stop for good after a jump. */
+    protected fun waitUntilHeard() {
+        app.service.real.run { stop(); prepare() }
+        app.waitUntil("it's heard") { app.service.real.isPlaying }
+        app.idle(100)
+    }
+
     /** The book in the player plays to its end, without waiting for its sound to get there */
     protected fun playToTheEnd() {
         app.waitUntil("its length is known") { app.service.real.duration > 0 }
@@ -153,11 +220,16 @@ abstract class BookLoadRig {
         app.idle(300)
     }
 
-    /** Another app takes the sound, for good */
-    protected fun loseTheSound() {
+    /** Another app takes the sound, for good or for a moment */
+    protected fun loseTheSound(change: Int = AudioManager.AUDIOFOCUS_LOSS) {
         val request = shadowOf(app.context.getSystemService(AudioManager::class.java)).lastAudioFocusRequest.audioFocusRequest
         val listener = request.javaClass.getMethod("getOnAudioFocusChangeListener").invoke(request) as AudioManager.OnAudioFocusChangeListener
-        listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS)
+        listener.onAudioFocusChange(change)
         app.idle(300)
+    }
+
+    protected companion object {
+        /** [placesDuring]'s step from one file of a volume to the next */
+        const val FILE = 1_000_000_000L
     }
 }

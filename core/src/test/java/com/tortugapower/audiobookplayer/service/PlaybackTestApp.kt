@@ -66,12 +66,16 @@ class PlaybackTestApp {
     val repository: LibraryRepository by lazy {
         val room = RoomLibraryRepository(context, database.libraryDao())
         object : LibraryRepository by room {
+            override suspend fun isCloudSyncActive() = syncs
             override suspend fun replaceChaptersForBook(bookUuid: String, chapters: List<ChapterEntity>) {
                 if (diskIsFull) throw SQLiteFullException()
                 room.replaceChaptersForBook(bookUuid, chapters)
             }
         }
     }
+
+    /** Whether the account syncs with the cloud. Off, as signed out, unless a test turns it on. */
+    @Volatile var syncs = false
 
     /** A book played for the first time can't store its chapters then */
     @Volatile var diskIsFull = false

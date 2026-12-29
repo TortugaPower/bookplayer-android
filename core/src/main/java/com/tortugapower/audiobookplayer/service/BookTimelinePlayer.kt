@@ -93,8 +93,8 @@ class BookTimelinePlayer(
     }
 
     /**
-     * What the session presents. While a play waits for its book the player is paused on the one before: shown as about
-     * to play, so that a headset's play/pause key, the car and the watch pause it (Android's own media controls show a
+     * What the session presents. While a play waits (PlaybackManager.waitingPlay) the player is paused: shown as about to
+     * play, so that a headset's play/pause key, the car and the watch pause it (Android's own media controls show a
      * spinner in place of the button, as for any book that buffers).
      */
     override fun getState(): SimpleBasePlayer.State {
@@ -288,6 +288,11 @@ class BookTimelinePlayer(
 
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
         if (isLoadingBook()) return Futures.immediateVoidFuture() // the book before's, silent: nobody would hear its place move
+        // Media3's own, as an ended book is asked to play: to the start of its last chapter, which would count as this
+        // device's newest play. Where it goes is for PlaybackManager to say.
+        if (seekCommand == Player.COMMAND_SEEK_TO_DEFAULT_POSITION && wrapped.playbackState == Player.STATE_ENDED) {
+            return Futures.immediateVoidFuture()
+        }
         val playable = playableFlow.value
         val timeline = playable?.timeline
         return when {

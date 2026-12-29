@@ -17,6 +17,9 @@ class LaunchLoadTest : BookLoadRig() {
 
     @Test fun aPressAsTheAppStartsIsForTheLastBook() {
         hold("last")
+        // Another device has played it since
+        app.syncs = true
+        cloud["last"] = CloudPlay(at = 800.0, playedAt = System.currentTimeMillis())
         // The press can be what starts the app, before it's connected to its own player
         start(lastPlayed = "last", streamed = listOf("last"), atOnce = {
             assertNull(player.player)
@@ -42,8 +45,9 @@ class LaunchLoadTest : BookLoadRig() {
 
         answer("last")
         assertTrue("it plays", loadedToPlay("last"))
+        assertEquals("from the newest play of any device: the server was asked", 1, timesAsked("cloud:last"))
         assertEquals("last", player.currentItem.value?.uuid)
         assertFalse("without opening the player", player.showPlayerScreen.value)
-        assertTrue("skipped: ${player.currentWholeBookMs()}", skipped && player.currentWholeBookMs() >= 729_000)
+        assertTrue("skipped, from there: ${player.currentWholeBookMs()}", skipped && player.currentWholeBookMs() >= 829_000)
     }
 }
