@@ -11,6 +11,8 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import com.tortugapower.audiobookplayer.logic.VideoTracks.hasPlayableVideo
+import com.tortugapower.audiobookplayer.model.ContentsResponse
+import com.tortugapower.audiobookplayer.model.SyncableItem
 import com.tortugapower.audiobookplayer.core.R
 import android.os.Bundle
 import androidx.media3.session.MediaController
@@ -52,6 +54,9 @@ object PlaybackManager {
     // Upper bound on the on-play cloud fetch (an offloaded bound book's contents, a single book's signed URL),
     // so a slow server can't hang playback (fail-soft: fall through to whatever else plays it).
     private const val CONTENTS_FETCH_TIMEOUT_MS = 15_000L
+
+    /** How long a play waits for the server to say where the book goes on from ([newerPlay]), as on iOS */
+    private const val PLAY_TIME_CHECK_MS = 2_000L
 
     /** How long a whole-book seek the session hasn't reported back stands in for the position (see pendingWholeBookSeek) */
     private const val PENDING_WHOLE_BOOK_SEEK_MS = 2_000L
@@ -98,8 +103,13 @@ object PlaybackManager {
     private class Load(
         /** Whether the player screen opens once it plays */
         var showPlayer: Boolean = false,
-        /** Whether a finished book starts over. Its row says so once it plays: one that can't, or is paused first, stays finished. */
-        var startsOver: Boolean = false,
+        /**
+         * Whether the book isn't finished once it plays: it starts over, or another device's newer play of it isn't.
+         * Not before: one that can't play, or is paused first, stays finished.
+         */
+        var unfinishes: Boolean = false,
+        /** Whether it's autoplay's, going on to the next book */
+        val isAutoplay: Boolean = false,
     ) {
         var job: Job? = null
 
@@ -108,6 +118,10 @@ object PlaybackManager {
 
         /** Whether the player failed on it: the next play loads it again. The player forgets, once a headset has it prepare. */
         var failed = false
+
+        /** What the cloud answered when it was asked for the book's link: its place and play date come with it ([newerPlay]) */
+        @Volatile
+        var cloudAnswer: CloudAnswer? = null
 
         /**
          * The saved server whose session was over when it was asked what to play. Said only if the book then fails: a
@@ -131,10 +145,17 @@ object PlaybackManager {
     @Volatile
     private var held = Load()
 
+    /** The cloud's listing of one book, null when it couldn't be asked or didn't answer in time */
+    private class CloudAnswer(val listing: ContentsResponse?)
+
+    /** The held book's play, while the server is asked where it goes on from ([playHeldBook]) */
+    private var check: Job? = null
+
     /** A new load, which ends the one before: the user left it for this book, and its answer reaches nobody. */
     private fun startLoad(load: Load, play: Boolean, body: suspend CoroutineScope.() -> Unit) {
         load.interrupted = loading?.interrupted ?: (isPlaying.value && _currentPlayable.value != null)
         loading?.job?.cancel()
+        check?.cancel()
         loading = load
         setWaitingPlay(play)
         load.job = scope.launch(Dispatchers.Main) {
@@ -197,8 +218,9 @@ object PlaybackManager {
     val playbackState: StateFlow<Int> = _playbackState.asStateFlow()
 
     /**
-     * Somebody asked to play and the player can't be told yet: it holds the book before. Told once the book asked for is
-     * in it, and from then on Media3's own playWhenReady is the truth. A pause from anywhere forgets it.
+     * Somebody asked to play and the player isn't told yet: the book is still loading, and it holds the one before, or
+     * the server is asked where the book goes on from ([playHeldBook]). Once it's told, Media3's own playWhenReady is the
+     * truth. A pause from anywhere forgets it.
      * [com.tortugapower.audiobookplayer.service.BookTimelinePlayer] shows it to the session's controllers.
      */
     private val _waitingPlay = MutableStateFlow(false)
@@ -996,12 +1018,12 @@ object PlaybackManager {
         item?.currentTime = currentPos
         item?.lastPlayDate = playedAt
 
-        // Never un-finishes the book, as iOS's playback saves don't: Mark as unfinished, the library's Jump to start
-        // and a restart from 0 do, the last once it plays
-        val startsOver = held.startsOver && _isPlaying.value
-        if (startsOver) held.startsOver = false
+        // Never un-finishes the book, as iOS's playback saves don't: Mark as unfinished, the library's Jump to start,
+        // a restart from 0 and another device's newer play do, the last two once it plays
+        val unfinishes = held.unfinishes && _isPlaying.value
+        if (unfinishes) held.unfinishes = false
         return scope.launch(Dispatchers.IO) {
-            if (startsOver) getRepository(context).updateItemProgress(playable.uuid, currentPos, isFinished = false)
+            if (unfinishes) getRepository(context).updateItemProgress(playable.uuid, currentPos, isFinished = false)
             else getRepository(context).savePlaybackProgress(playable.uuid, currentPos, reachedEnd, playedAt)
         }
     }
@@ -1094,7 +1116,7 @@ object PlaybackManager {
         showAsCurrent(context, shown, positionMs = (shown.currentTime * 1000).toLong())
 
         // A play that comes later than a silent load isn't a tap on its book: the player screen stays closed
-        val load = Load(showPlayer = autoplay && showPlayer, startsOver = startsOver)
+        val load = Load(showPlayer = autoplay && showPlayer, unfinishes = startsOver, isAutoplay = isAutoplayTransition)
         startLoad(load, play = autoplay) {
             // Its own row: a caller's can be older, or without the media server it streams from (the widget's, the watch's)
             val book = getRepository(context).getItemById(item.uuid) ?: item
@@ -1112,7 +1134,7 @@ object PlaybackManager {
             val found = resolveBook(context, book, load)
             if (found != null) {
                 connectedPlayer() // a book opened from a widget or a link can be ready before it, as the app starts
-                putInPlayer(load, found)
+                putInPlayer(load, atNewestPlay(load, found))
                 return@startLoad
             }
             // Nothing playable resolved (e.g. no backing files / all URIs empty). Alerts only if somebody is waiting
@@ -1169,9 +1191,17 @@ object PlaybackManager {
         val item: LibraryItemEntity,
         val playable: PlayableItem,
         val files: List<MediaItem>,
-        val start: BoundTimeline.PlayerPosition,
         val speed: Float,
-    )
+        /** When another device last played it, if it goes on from there: smart rewind counts from then */
+        val playedElsewhereAt: Long? = null,
+    ) {
+        /** The saved whole-book time in the player's coordinates (file + offset). For a single BOOK it's the offset. */
+        val start: BoundTimeline.PlayerPosition
+            get() {
+                val positionMs = (item.currentTime * 1000).toLong()
+                return if (playable.isBoundBook) playable.timeline.toLocal(positionMs) else BoundTimeline.PlayerPosition(0, positionMs)
+            }
+    }
 
     /** Gathers the backing items, back-fills any missing artwork, then builds the playback model. Null: nothing to play. */
     private suspend fun resolveBook(context: Context, book: LibraryItemEntity, load: Load): ResolvedBook? {
@@ -1179,12 +1209,46 @@ object PlaybackManager {
         val processedDir = File(context.filesDir, "Processed")
         val (playable, refreshed) = buildPlayableModel(context, book, isBound, processedDir, load)
         val files = withContext(Dispatchers.IO) { buildMediaItems(playable, processedDir) }.ifEmpty { return null }
-        val item = if (load.startsOver) startedOver(refreshed) else refreshed
-        // The saved whole-book time in the player's coordinates (file + offset). For a single BOOK it's the offset.
-        val positionMs = (item.currentTime * 1000).toLong()
-        val start = if (isBound) playable.timeline.toLocal(positionMs) else BoundTimeline.PlayerPosition(0, positionMs)
-        return ResolvedBook(item, playable, files, start, speedFor(context, item))
+        val item = if (load.unfinishes) startedOver(refreshed) else refreshed
+        return ResolvedBook(item, playable, files, speedFor(context, item))
     }
+
+    /** [found], from where another device last played it if that was after this one. Asked only for somebody who waits for it. */
+    private suspend fun atNewestPlay(load: Load, found: ResolvedBook): ResolvedBook {
+        val newer = if (_waitingPlay.value) newerPlay(found.item, load.cloudAnswer) else null
+        if (newer == null) return found
+        val item = found.item.copy(
+            currentTime = newer.currentTime, percentCompleted = LibraryContentsSync.normalizedRemotePercent(newer),
+            isFinished = newer.isFinished, lastPlayDate = newer.playedAtMs,
+        ).also { it.externalResources = found.item.externalResources }
+        val fromStart = shouldRestartFromZero(
+            FinishedPolicy.isAtEnd(newer.currentTime, item.duration), false, load.isAutoplay, autoplayRestartFinished
+        )
+        load.unfinishes = fromStart || !newer.isFinished
+        return ResolvedBook(if (fromStart) startedOver(item) else item, found.playable, found.files, found.speed, newer.playedAtMs)
+    }
+
+    /**
+     * The play-time check, as iOS's (`SyncService.newerPlay`): what the server has of [book] if another device played it
+     * after this one did, whichever way it moved it, else null. This device's own place would be sent as the newest play,
+     * and replace that one. Without an answer in [PLAY_TIME_CHECK_MS] the play starts from here, and a later one is dropped.
+     * [answer]: the cloud's, when the book's link was just asked for: the same request.
+     */
+    private suspend fun newerPlay(book: LibraryItemEntity, answer: CloudAnswer? = null): SyncableItem? {
+        val context = appContext ?: return null
+        val listing = if (answer != null) answer.listing else try {
+            if (getRepository(context).isCloudSyncActive()) BookUrlRefresh.cloudListing(PLAY_TIME_CHECK_MS)(book) else null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null // no network
+        }
+        // The book's date is read now, not when the server was asked: a seek meanwhile is this device's newest play
+        return listing?.content?.firstOrNull { it.uuid.equals(book.uuid, ignoreCase = true) }
+            ?.takeIf { isNewerPlay(it.lastPlayDateTimestamp, book.lastPlayDate) }
+    }
+
+    private val SyncableItem.playedAtMs: Long get() = ((lastPlayDateTimestamp ?: 0.0) * 1000).toLong()
 
     /**
      * Puts [found] in the player, playing if somebody is waiting for it. Nothing here may suspend: a position read halfway
@@ -1197,6 +1261,7 @@ object PlaybackManager {
         loading = null
         held = load
         if (before?.uuid != found.playable.uuid) lastPauseTime = 0 // the book before's pause: this one doesn't rewind for it
+        found.playedElsewhereAt?.let { lastPauseTime = it }
         _isTransitioning.value = true
         _currentItem.value = found.item
         _currentPlayable.value = found.playable
@@ -1206,7 +1271,8 @@ object PlaybackManager {
         _positionMs.value = (found.item.currentTime * 1000).toLong()
         _playbackSpeed.value = found.speed
 
-        p.setMediaItems(found.files, found.start.mediaItemIndex, found.start.positionMs)
+        val start = found.start
+        p.setMediaItems(found.files, start.mediaItemIndex, start.positionMs)
         p.prepare()
         if (play) {
             p.play()
@@ -1355,7 +1421,7 @@ object PlaybackManager {
         player?.pause()
     }
 
-    /** Nobody wants the book loading to play any more: paused, or the player's own pause (headphones unplugged, sound lost) */
+    /** Nobody wants the play that waits any more: paused, or the player's own pause (headphones unplugged, sound lost) */
     internal fun forgetPlay() = setWaitingPlay(false)
 
     /**
@@ -1367,31 +1433,65 @@ object PlaybackManager {
             if (!fromApp) forgetPlay()
             return true
         }
-        if (!fromApp && !askedToPlay()) return false
+        if (!fromApp) {
+            // Told already, and another app took the sound for a moment: the player asks for it back
+            if (isPlaying.value && !_waitingPlay.value) return true
+            askedToPlay() // it tells the player itself, once it's known where from
+            return false
+        }
         if (loading == null) setWaitingPlay(false) // the player is told; else it's an earlier play, arriving as another book was asked for
         return true
     }
 
     /**
-     * Somebody asks to play what the app shows. Returns whether the player can be told: not while that book loads, which
-     * then plays once it's there, nor when the player hasn't got it (it was refused) or failed on it. That one is loaded
-     * again, as on iOS: its link can be dead, or its server back or signed in to since.
+     * Somebody asks to play what the app shows. A book still loading plays once it's there. One the player hasn't got (it
+     * was refused) or failed on is loaded again, as on iOS: its link can be dead, or its server back or signed in to since.
      */
-    private fun askedToPlay(byUser: Boolean = true): Boolean {
+    private fun askedToPlay(byUser: Boolean = true) {
+        if (isPlaying.value) return
         // As the app starts, before its controller is connected, the last book is still to load
-        val loads = loading != null || player == null
-        if (!loads) {
+        if (loading != null || player == null) {
+            setWaitingPlay(true)
+        } else {
             // An empty player told to play would do it with the next book put in it, a sync's too
-            val shown = _currentItem.value ?: return false
+            val shown = _currentItem.value ?: return
             if (shown.uuid != _currentPlayable.value?.uuid || held.failed) {
                 appContext?.let { playItemByPath(it, shown.uuid, showPlayer = _showPlayerScreen.value) }
-                return false
+                return
             }
+            playHeldBook(shown)
         }
-        val restartsTimer = byUser && !isPlaying.value
-        if (loads) setWaitingPlay(true)
-        if (restartsTimer) restartAutoSleepTimer()
-        return !loads
+        if (byUser) restartAutoSleepTimer()
+    }
+
+    /** Plays [book], which the player holds, from where another device last played it if that was after this one ([newerPlay]) */
+    private fun playHeldBook(book: LibraryItemEntity) {
+        val p = player ?: return
+        // Read before the wait, which shows the player as buffering
+        val ended = p.playbackState == Player.STATE_ENDED
+        if (p.playbackState == Player.STATE_IDLE) p.prepare()
+        setWaitingPlay(true)
+        check?.cancel()
+        check = scope.launch {
+            val newer = newerPlay(book)
+            if (!_waitingPlay.value) return@launch // paused meanwhile: the next play asks again
+            if (newer != null) {
+                moveHeldBook(book, newer.currentTime, newer.isFinished)
+                lastPauseTime = newer.playedAtMs // smart rewind counts from when that device stopped
+            } else if (ended) {
+                moveHeldBook(book, book.duration, finished = true)
+            }
+            p.play()
+        }
+    }
+
+    /** Has [book] go on from [at], as a seek by the user, which saves it. Left at its end, it starts over, as on iOS. */
+    private fun moveHeldBook(book: LibraryItemEntity, at: Double, finished: Boolean) {
+        val fromStart = FinishedPolicy.isAtEnd(at, book.duration)
+        held.unfinishes = fromStart || !finished
+        book.isFinished = !held.unfinishes
+        SleepTimerManager.rearmEndOfChapter()
+        seekWholeBook(if (fromStart) 0 else (at * 1000).toLong())
     }
 
     /** iOS restarts the last sleep timer when the user plays, a book just picked included; never for an autoplay */
@@ -1410,8 +1510,9 @@ object PlaybackManager {
         val found = item?.takeUnless { remoteStreamingBlocked(appContext, it, File(appContext.filesDir, "Processed")) }
             ?.let { resolveBook(appContext, it, load) }
         if (found == null) return giveUpLoad(appContext, load)
-        putInPlayer(load, found)
-        showAsCurrent(appContext, found.item, _positionMs.value)
+        val placed = atNewestPlay(load, found)
+        putInPlayer(load, placed)
+        showAsCurrent(appContext, placed.item, _positionMs.value)
     }
 
     /**
@@ -1422,6 +1523,7 @@ object PlaybackManager {
     fun stopAndUnloadCurrentItem(context: Context) {
         updateProgress(context)
         loading?.job?.cancel()
+        check?.cancel()
         loading = null
         pause() // stop() keeps playWhenReady, and the next book's play would then change nothing to be told of
         player?.stop()
@@ -1475,14 +1577,8 @@ object PlaybackManager {
 
     /** Start playback (no-op if already playing). Used by the "play" deep link, which must never pause. */
     fun play() {
-        val p = player ?: return
-        if (isPlaying.value || blockedByStorage() || !askedToPlay()) return
-        if (p.playbackState == Player.STATE_IDLE) {
-            p.prepare()
-        } else if (p.playbackState == Player.STATE_ENDED) {
-            p.seekTo(0)
-        }
-        p.play()
+        if (player == null || isPlaying.value || blockedByStorage()) return
+        askedToPlay()
     }
 
     fun togglePlayPause() {
@@ -1903,7 +1999,10 @@ object PlaybackManager {
                     val cloudServed = BookUrlRefresh(
                         // Bounded like the volume's fetch: it now runs for books with no stored URL too, such as a
                         // media-server book whose server isn't saved here, which should reach its prompt promptly.
-                        fetchCloudFile = BookUrlRefresh.cloudListing(CONTENTS_FETCH_TIMEOUT_MS),
+                        fetchCloudFile = { book ->
+                            load.cloudAnswer = CloudAnswer(null) // asked, whatever comes of it: not asked again
+                            BookUrlRefresh.cloudListing(CONTENTS_FETCH_TIMEOUT_MS)(book).also { load.cloudAnswer = CloudAnswer(it) }
+                        },
                         saveLinks = saveLinks,
                     ).refresh(resolvedItem, externalUrl)
                     if (cloudServed) android.util.Log.d("PlaybackManager", "✅ Refreshed remote URL for single item: ${resolvedItem.title}")
