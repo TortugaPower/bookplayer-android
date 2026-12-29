@@ -286,6 +286,9 @@
     <string name="media_servers_add_button_description">추가</string>
     <string name="media_servers_no_servers_added">추가된 서버 없음</string>
     <string name="media_servers_info_button_description">정보</string>
+    <string name="media_servers_remove_title">%1$s을(를) 제거하시겠습니까?</string>
+    <string name="media_servers_remove_message_everywhere">모든 기기에서 제거됩니다. 이 서버에서 스트리밍하는 도서는 서버를 다시 추가할 때까지 재생되지 않습니다.</string>
+    <string name="media_servers_remove_message">이 서버에서 스트리밍하는 도서는 서버를 다시 추가할 때까지 재생되지 않습니다.</string>
     <string name="media_servers_delete_button_description">삭제</string>
     <string name="media_servers_anonymous_username">익명</string>
 
@@ -329,6 +332,7 @@
     <string name="media_servers_add_server_header_value_placeholder">헤더 값</string>
     <string name="media_servers_add_server_add_header_button">헤더 추가</string>
     <string name="media_servers_add_server_headers_description">여기에 추가된 헤더는 이 서버로 전송되는 모든 요청에 첨부됩니다.</string>
+    <string name="media_servers_header_values_missing">이 헤더 값은 계정에 동기화되지 않았습니다. 이 서버에 접속하려면 값을 입력하세요.</string>
     <string name="media_servers_add_server_username_placeholder">사용자 이름</string>
     <string name="media_servers_add_server_password_placeholder">비밀번호</string>
     <string name="media_servers_error_server_not_found">서버를 찾을 수 없습니다</string>

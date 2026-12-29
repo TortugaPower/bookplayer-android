@@ -1,5 +1,6 @@
 package com.tortugapower.audiobookplayer.logic
 
+import com.tortugapower.audiobookplayer.logic.preferences.SyncedMediaServers
 import com.tortugapower.audiobookplayer.network.NetworkClient
 import android.content.Context
 import com.tortugapower.audiobookplayer.repository.AccountRepository
@@ -13,6 +14,7 @@ internal object PhoneSyncEngine {
         accountRepository: AccountRepository,
         firstSync: FirstSyncCoordinator,
         syncPauseReporter: SyncPauseReporter,
+        syncedMediaServers: SyncedMediaServers,
         onFailure: (Throwable) -> Unit,
     ): TaskConcurrencyManager {
         val processors = listOf(
@@ -38,7 +40,7 @@ internal object PhoneSyncEngine {
             DeleteExternalResourceProcessor(),
             ExternalUpdateProcessor(context),
             PreferenceUploadProcessor(),
-            PreferenceFetchProcessor(context, repository),
+            PreferenceFetchProcessor(context, repository, afterPull = syncedMediaServers::afterPull),
         )
         return TaskConcurrencyManager(
             context, repository, accountRepository, processors,

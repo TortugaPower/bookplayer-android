@@ -68,10 +68,14 @@ class ExternalServerSaverTest {
         assertEquals(mapOf("CF-Access-Client-Id" to "abc"), stored.customHeaders)
     }
 
+    @Test fun `the space a keyboard adds after the username isn't saved`() = runBlocking {
+        assertEquals("gianni", ExternalServerSaver.save(repository, signIn(username = "gianni ")).server.username)
+    }
+
     /** Its books carry the address they were added from, so they have to find it after it moves, also twice and back */
     @Test fun `a server that moves keeps the addresses it had`() = runBlocking {
         suspend fun movedTo(url: String, from: String) =
-            ExternalServerSaver.save(repository, signIn().copy(url = url, startedFrom = from, replacingId = rows().single().id)).server.oldAddresses
+            ExternalServerSaver.save(repository, signIn().copy(url = url, startedFrom = listOf(from), replacingId = rows().single().id)).server.oldAddresses
 
         ExternalServerSaver.save(repository, signIn(url = "http://192.168.1.10:13378"))
         assertNull(rows().single().oldAddresses)

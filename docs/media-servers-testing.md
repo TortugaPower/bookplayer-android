@@ -83,4 +83,17 @@ works until it expires, so wait that long before expecting the alert (steps 12 a
     itself, and signed in, the book plays. Not with the server's library opening over it.
 21. The same with an address that doesn't answer: the address screen, filled in, with the error. Correct it and sign in:
     the book plays, and playing it later doesn't ask again.
-22. A Jellyfin book: Connect opens the empty form, and signed in, the book plays.
+22. A Jellyfin book: Connect opens the empty form, and signed in, the book plays. With the server on the account (below),
+    only the password is left.
+
+**The account's servers** (two devices on one BookPlayer account with a subscription, A and B)
+
+23. Sign in to a server on A with a custom header, then open B → Media Servers lists it with Sign In. It opens on the
+    address with the header's name and no value; filled in, Connect and the password sign in.
+24. Remove a server on A: it asks first, and says it goes from all devices. Open B → it's gone there too, signed in or
+    not, and its streamed book asks to connect it. Closing and opening either app doesn't bring it back.
+25. The same with B in airplane mode, back online later. Then add it again on A: B lists it with Sign In.
+26. Signed out of BookPlayer, or without a subscription, removing one says nothing of other devices, and they keep it.
+    The same with one of two addresses of a Jellyfin server on the same phone.
+27. Install 1.5.0 on B with a server signed in, remove that server on A, then update B: it goes from B, and stays away
+    on A.

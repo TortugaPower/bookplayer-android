@@ -292,6 +292,9 @@
     <string name="media_servers_add_button_description">Añadir</string>
     <string name="media_servers_no_servers_added">No se han añadido servidores</string>
     <string name="media_servers_info_button_description">Información</string>
+    <string name="media_servers_remove_title">¿Quitar %1$s?</string>
+    <string name="media_servers_remove_message_everywhere">Se quitará de todos tus dispositivos. Los libros que se transmiten desde este servidor no se reproducirán hasta que lo añadas de nuevo.</string>
+    <string name="media_servers_remove_message">Los libros que se transmiten desde este servidor no se reproducirán hasta que lo añadas de nuevo.</string>
     <string name="media_servers_delete_button_description">Eliminar</string>
     <string name="media_servers_anonymous_username">Anónimo</string>
 
@@ -335,6 +338,7 @@
     <string name="media_servers_add_server_header_value_placeholder">Valor del encabezado</string>
     <string name="media_servers_add_server_add_header_button">Añadir encabezado</string>
     <string name="media_servers_add_server_headers_description">Los encabezados añadidos aquí se adjuntarán a cada solicitud enviada a este servidor.</string>
+    <string name="media_servers_header_values_missing">Estos valores de encabezado no se sincronizaron con tu cuenta. Introdúcelos para acceder a este servidor.</string>
     <string name="media_servers_add_server_username_placeholder">Nombre de usuario</string>
     <string name="media_servers_add_server_password_placeholder">Contraseña</string>
     <string name="media_servers_error_server_not_found">Servidor no encontrado</string>

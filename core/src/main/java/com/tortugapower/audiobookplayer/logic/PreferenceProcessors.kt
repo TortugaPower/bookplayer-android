@@ -70,6 +70,8 @@ class PreferenceFetchProcessor(
     private val families: List<PreferenceFamily> = PreferenceFamily.ALL,
     private val store: PreferencesStore = DataStorePreferencesStore(context),
     private val changes: PreferenceChanges = PreferenceChanges(store),
+    /** Runs after each pull, with the server's values in place */
+    private val afterPull: suspend () -> Unit = {},
 ) : TaskProcessor {
 
     override fun canHandle(jobType: String): Boolean = jobType == SyncTaskFactory.JOB_FETCH_PREFERENCES
@@ -108,6 +110,7 @@ class PreferenceFetchProcessor(
             }
         }
         uploadUnsentChanges()
+        afterPull()
         return true
     }
 

@@ -56,6 +56,7 @@ import com.tortugapower.audiobookplayer.viewmodel.ImportViewModel
 import com.tortugapower.audiobookplayer.ui.screens.settings.connection.ConnectionFlowSheet
 import com.tortugapower.audiobookplayer.viewmodel.ConnectionFlowMode
 import com.tortugapower.audiobookplayer.logic.ExternalServiceUtils
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -143,8 +144,16 @@ fun MediaServersFlow(
 
                     var showReauthSheet by remember { mutableStateOf(false) }
                     var showDetails by remember { mutableStateOf(false) }
+                    var removing by remember { mutableStateOf(false) }
                     val servers by externalServerViewModel.servers.collectAsState()
                     val liveServer = servers.find { it.id == serverId }
+                    // Signing out is deletion (iOS), here or on another device: the connection this library
+                    // describes no longer exists, so the library leaves with it.
+                    // From the table, not [servers]: that one is empty until it's read.
+                    LaunchedEffect(serverId) {
+                        externalServerRepository.allServers.first { saved -> saved.none { it.id == serverId } }
+                        navController.popBackStack()
+                    }
 
                     ExternalLibraryScreen(
                         viewModel = extLibViewModel,
@@ -165,13 +174,20 @@ fun MediaServersFlow(
                             server = liveServer,
                             onDismiss = { showDetails = false },
                             onRename = { name -> externalServerViewModel.renameServer(liveServer, name) },
-                            onLogout = {
-                                // Signing out is deletion (iOS): the connection this library describes
-                                // no longer exists, so the library leaves with it.
-                                externalServerViewModel.deleteServer(liveServer)
+                            onLogout = { removing = true }
+                        )
+                    }
+
+                    if (removing && liveServer != null) {
+                        RemoveServerDialog(
+                            server = liveServer,
+                            everywhere = externalServerViewModel.removesEverywhere(liveServer),
+                            onRemove = {
+                                externalServerViewModel.removeServer(liveServer)
+                                removing = false
                                 showDetails = false
-                                navController.popBackStack()
-                            }
+                            },
+                            onDismiss = { removing = false }
                         )
                     }
 

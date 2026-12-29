@@ -300,6 +300,9 @@
     <string name="media_servers_add_button_description">إضافة</string>
     <string name="media_servers_no_servers_added">لم يتم إضافة خوادم</string>
     <string name="media_servers_info_button_description">معلومات</string>
+    <string name="media_servers_remove_title">إزالة %1$s؟</string>
+    <string name="media_servers_remove_message_everywhere">ستتم إزالته من جميع أجهزتك. لن يتم تشغيل الكتب التي تُبث منه حتى تضيفه مرة أخرى.</string>
+    <string name="media_servers_remove_message">لن يتم تشغيل الكتب التي تُبث منه حتى تضيفه مرة أخرى.</string>
     <string name="media_servers_delete_button_description">حذف</string>
     <string name="media_servers_anonymous_username">مجهول</string>
 
@@ -343,6 +346,7 @@
     <string name="media_servers_add_server_header_value_placeholder">قيمة الرأس</string>
     <string name="media_servers_add_server_add_header_button">إضافة رأس</string>
     <string name="media_servers_add_server_headers_description">الرؤوس المضافة هنا مرفقة بكل طلب يرسل إلى هذا الخادم.</string>
+    <string name="media_servers_header_values_missing">لم تتم مزامنة قيم الرؤوس هذه مع حسابك. أدخلها للوصول إلى هذا الخادم.</string>
     <string name="media_servers_add_server_username_placeholder">اسم المستخدم</string>
     <string name="media_servers_add_server_password_placeholder">كلمة المرور</string>
     <string name="media_servers_error_server_not_found">لم يتم العثور على الخادم</string>

@@ -286,6 +286,9 @@
     <string name="media_servers_add_button_description">追加</string>
     <string name="media_servers_no_servers_added">サーバーが追加されていません</string>
     <string name="media_servers_info_button_description">情報</string>
+    <string name="media_servers_remove_title">%1$s を削除しますか？</string>
+    <string name="media_servers_remove_message_everywhere">すべてのデバイスから削除されます。このサーバーからストリーミングする本は、もう一度追加するまで再生できません。</string>
+    <string name="media_servers_remove_message">このサーバーからストリーミングする本は、もう一度追加するまで再生できません。</string>
     <string name="media_servers_delete_button_description">削除</string>
     <string name="media_servers_anonymous_username">匿名</string>
 
@@ -329,6 +332,7 @@
     <string name="media_servers_add_server_header_value_placeholder">ヘッダー値</string>
     <string name="media_servers_add_server_add_header_button">ヘッダーを追加</string>
     <string name="media_servers_add_server_headers_description">ここに追加されたヘッダーは、このサーバーに送信されるすべてのリクエストに添付されます。</string>
+    <string name="media_servers_header_values_missing">これらのヘッダーの値はアカウントに同期されていません。このサーバーに接続するには入力してください。</string>
     <string name="media_servers_add_server_username_placeholder">ユーザー名</string>
     <string name="media_servers_add_server_password_placeholder">パスワード</string>
     <string name="media_servers_error_server_not_found">サーバーが見つかりません</string>

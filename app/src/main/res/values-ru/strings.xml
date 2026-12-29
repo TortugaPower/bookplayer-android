@@ -294,6 +294,9 @@
     <string name="media_servers_add_button_description">Добавить</string>
     <string name="media_servers_no_servers_added">Серверы не добавлены</string>
     <string name="media_servers_info_button_description">Инфо</string>
+    <string name="media_servers_remove_title">Удалить %1$s?</string>
+    <string name="media_servers_remove_message_everywhere">Сервер будет удалён со всех ваших устройств. Книги, которые транслируются с него, не будут воспроизводиться, пока вы не добавите его снова.</string>
+    <string name="media_servers_remove_message">Книги, которые транслируются с этого сервера, не будут воспроизводиться, пока вы не добавите его снова.</string>
     <string name="media_servers_delete_button_description">Удалить</string>
     <string name="media_servers_anonymous_username">Анонимный</string>
 
@@ -337,6 +340,7 @@
     <string name="media_servers_add_server_header_value_placeholder">Значение заголовка</string>
     <string name="media_servers_add_server_add_header_button">Добавить заголовок</string>
     <string name="media_servers_add_server_headers_description">Заголовки, добавленные здесь, прикрепляются к каждому запросу, отправляемому на этот сервер.</string>
+    <string name="media_servers_header_values_missing">Значения этих заголовков не синхронизированы с вашим аккаунтом. Введите их, чтобы подключиться к этому серверу.</string>
     <string name="media_servers_add_server_username_placeholder">Имя пользователя</string>
     <string name="media_servers_add_server_password_placeholder">Пароль</string>
     <string name="media_servers_error_server_not_found">Сервер не найден</string>

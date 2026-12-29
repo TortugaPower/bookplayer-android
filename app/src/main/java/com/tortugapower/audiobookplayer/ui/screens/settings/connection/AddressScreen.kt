@@ -165,6 +165,7 @@ fun AddressScreen(
                     headers = state.headers,
                     enabled = !state.isLoading,
                     dropped = state.droppedHeaderIds,
+                    missesValues = state.missesHeaderValues,
                     onAdd = onHeaderAdded,
                     onChange = onHeaderChanged,
                     onRemove = onHeaderRemoved,

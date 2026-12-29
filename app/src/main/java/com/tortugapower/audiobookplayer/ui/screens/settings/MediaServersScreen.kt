@@ -26,9 +26,9 @@ import com.tortugapower.audiobookplayer.viewmodel.ExternalServerViewModel
 import java.util.Locale
 
 /**
- * The saved media servers, one section per integration, each with an add button. Adding a server
- * runs the connection flow ([ConnectionFlowSheet]); on success the sheet has already hidden itself
- * and the new server's library opens through [onServerClick].
+ * The media servers, one section per integration, each with an add button: the saved ones, then the account's
+ * others, to sign in to. Adding a server or signing in to one runs the connection flow ([ConnectionFlowSheet]); on
+ * success the sheet has already hidden itself and the server's library opens through [onServerClick].
  */
 @Composable
 fun MediaServersScreen(
@@ -38,7 +38,9 @@ fun MediaServersScreen(
     onServerClick: (ExternalServerEntity) -> Unit,
 ) {
     val servers by viewModel.servers.collectAsState()
-    var addServerType by remember { mutableStateOf<ExternalServiceType?>(null) }
+    val offered by viewModel.offered.collectAsState()
+    var connecting by remember { mutableStateOf<Pair<ExternalServiceType, ConnectionFlowMode>?>(null) }
+    var removing by remember { mutableStateOf<ExternalServerEntity?>(null) }
     var showServerInfo by remember { mutableStateOf<ExternalServerEntity?>(null) }
     var isEditing by remember { mutableStateOf(false) }
 
@@ -77,10 +79,12 @@ fun MediaServersScreen(
                     ServerTypeSection(
                         type = type,
                         servers = servers.filter { it.type == type },
+                        offered = offered.filter { it.type == type },
                         isEditing = isEditing,
-                        onAddClick = { addServerType = type },
-                        onDeleteClick = { viewModel.deleteServer(it) },
+                        onAddClick = { connecting = type to ConnectionFlowMode.AddServer },
+                        onDeleteClick = { removing = it },
                         onServerClick = onServerClick,
+                        onSignInClick = { connecting = type to ConnectionFlowMode.Reauth(it) },
                         onInfoClick = { showServerInfo = it }
                     )
                 }
@@ -95,22 +99,32 @@ fun MediaServersScreen(
             server = live,
             onDismiss = { showServerInfo = null },
             onRename = { name -> viewModel.renameServer(live, name) },
-            onLogout = {
-                viewModel.deleteServer(live)
-                showServerInfo = null
-            }
+            onLogout = { removing = live }
         )
     }
 
-    addServerType?.let { type ->
+    removing?.let { server ->
+        RemoveServerDialog(
+            server = server,
+            everywhere = viewModel.removesEverywhere(server),
+            onRemove = {
+                viewModel.removeServer(server)
+                removing = null
+                showServerInfo = null
+            },
+            onDismiss = { removing = null }
+        )
+    }
+
+    connecting?.let { (type, mode) ->
         ConnectionFlowSheet(
             type = type,
-            mode = ConnectionFlowMode.AddServer,
+            mode = mode,
             externalServerRepository = externalServerRepository,
-            onDismiss = { addServerType = null },
+            onDismiss = { connecting = null },
             onSignedIn = { server ->
                 // The sheet has finished hiding by now, so presenting the library can't race it.
-                addServerType = null
+                connecting = null
                 onServerClick(server)
             },
         )
@@ -121,10 +135,12 @@ fun MediaServersScreen(
 fun ServerTypeSection(
     type: ExternalServiceType,
     servers: List<ExternalServerEntity>,
+    offered: List<ExternalServerEntity>,
     isEditing: Boolean,
     onAddClick: () -> Unit,
     onDeleteClick: (ExternalServerEntity) -> Unit,
     onServerClick: (ExternalServerEntity) -> Unit,
+    onSignInClick: (ExternalServerEntity) -> Unit,
     onInfoClick: (ExternalServerEntity) -> Unit
 ) {
     Column {
@@ -149,7 +165,7 @@ fun ServerTypeSection(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        if (servers.isEmpty()) {
+        if (servers.isEmpty() && offered.isEmpty()) {
             Text(
                 text = stringResource(id = R.string.media_servers_no_servers_added),
                 style = MaterialTheme.typography.bodyMedium,
@@ -167,18 +183,28 @@ fun ServerTypeSection(
                         onInfoClick = { onInfoClick(server) }
                     )
                 }
+                offered.forEach { server ->
+                    ServerItem(
+                        server = server,
+                        isEditing = isEditing,
+                        onDeleteClick = { onDeleteClick(server) },
+                        onClick = { onSignInClick(server) },
+                        onInfoClick = null
+                    )
+                }
             }
         }
     }
 }
 
+/** One server's row. Without [onInfoClick] it isn't signed in to here, and says Sign In instead. */
 @Composable
 fun ServerItem(
     server: ExternalServerEntity,
     isEditing: Boolean,
     onDeleteClick: () -> Unit,
     onClick: () -> Unit,
-    onInfoClick: () -> Unit
+    onInfoClick: (() -> Unit)?
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -199,7 +225,7 @@ fun ServerItem(
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = server.name,
+                    text = server.name.ifBlank { server.url },
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Bold
                 )
@@ -210,11 +236,19 @@ fun ServerItem(
                 )
             }
 
-            IconButton(onClick = onInfoClick) {
-                Icon(
-                    Icons.Default.Info,
-                    contentDescription = stringResource(id = R.string.media_servers_info_button_description),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+            if (onInfoClick != null) {
+                IconButton(onClick = onInfoClick) {
+                    Icon(
+                        Icons.Default.Info,
+                        contentDescription = stringResource(id = R.string.media_servers_info_button_description),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                    )
+                }
+            } else {
+                Text(
+                    text = stringResource(id = R.string.media_servers_add_server_sign_in_button),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
         }
@@ -385,6 +419,26 @@ fun ServerInfoSheet(
             }
         }
     }
+}
+
+/** Asks before a server is removed, from the account's other devices too when [everywhere] */
+@Composable
+fun RemoveServerDialog(server: ExternalServerEntity, everywhere: Boolean, onRemove: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(id = R.string.media_servers_remove_title, server.name.ifBlank { server.url })) },
+        text = {
+            Text(stringResource(id = if (everywhere) R.string.media_servers_remove_message_everywhere else R.string.media_servers_remove_message))
+        },
+        confirmButton = {
+            TextButton(onClick = onRemove) {
+                Text(stringResource(id = R.string.common_remove), color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(id = R.string.common_cancel)) }
+        }
+    )
 }
 
 /** Renames a saved connection. Save is enabled only for a non-blank name that differs from the current one. */

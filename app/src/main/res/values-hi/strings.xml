@@ -288,6 +288,9 @@
     <string name="media_servers_add_button_description">जोड़ें</string>
     <string name="media_servers_no_servers_added">कोई सर्वर जोड़ा नहीं गया है</string>
     <string name="media_servers_info_button_description">जानकारी</string>
+    <string name="media_servers_remove_title">%1$s हटाएं?</string>
+    <string name="media_servers_remove_message_everywhere">इसे आपके सभी डिवाइस से हटा दिया जाएगा। इससे स्ट्रीम होने वाली पुस्तकें तब तक नहीं चलेंगी जब तक आप इसे फिर से नहीं जोड़ते।</string>
+    <string name="media_servers_remove_message">इससे स्ट्रीम होने वाली पुस्तकें तब तक नहीं चलेंगी जब तक आप इसे फिर से नहीं जोड़ते।</string>
     <string name="media_servers_delete_button_description">हटाएं</string>
     <string name="media_servers_anonymous_username">गुमनाम</string>
 
@@ -331,6 +334,7 @@
     <string name="media_servers_add_server_header_value_placeholder">हेडर का मान</string>
     <string name="media_servers_add_server_add_header_button">हेडर जोड़ें</string>
     <string name="media_servers_add_server_headers_description">यहां जोड़े गए हेडर इस सर्वर पर भेजे गए प्रत्येक अनुरोध से जुड़े होते हैं।</string>
+    <string name="media_servers_header_values_missing">ये हेडर मान आपके खाते में सिंक नहीं किए गए थे। इस सर्वर तक पहुँचने के लिए इन्हें दर्ज करें।</string>
     <string name="media_servers_add_server_username_placeholder">उपयोगकर्ता नाम</string>
     <string name="media_servers_add_server_password_placeholder">पासवर्ड</string>
     <string name="media_servers_error_server_not_found">सर्वर नहीं मिला</string>
