@@ -260,6 +260,7 @@ abstract class MediaPlaybackService : MediaLibraryService() {
                 chapterIndexFlow = PlaybackManager.currentChapterIndex,
                 scope = serviceScope,
                 waitingPlayFlow = PlaybackManager.waitingPlay,
+                isLoadingBook = { PlaybackManager.isLoadingBook },
                 onPlayWhenReady = { PlaybackManager.onSessionPlayWhenReady(it, fromApp = isFromApp()) },
             ).also { timelinePlayer = it }
 

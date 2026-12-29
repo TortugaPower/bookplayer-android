@@ -14,7 +14,6 @@ import com.tortugapower.audiobookplayer.logic.VideoTracks.hasPlayableVideo
 import com.tortugapower.audiobookplayer.core.R
 import android.os.Bundle
 import androidx.media3.session.MediaController
-import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
@@ -22,7 +21,6 @@ import com.tortugapower.audiobookplayer.service.MediaPlaybackService
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
-import com.google.common.util.concurrent.SettableFuture
 import com.tortugapower.audiobookplayer.database.AppDatabase
 import com.tortugapower.audiobookplayer.database.entities.BookmarkEntity
 import com.tortugapower.audiobookplayer.database.entities.LibraryItemEntity
@@ -126,6 +124,9 @@ object PlaybackManager {
      */
     private var loading: Load? = null
 
+    /** Whether the player holds a book the user has left, silent: a seek or a skip isn't for that one */
+    internal val isLoadingBook: Boolean get() = loading != null
+
     /** The load the player's files are from */
     @Volatile
     private var held = Load()
@@ -136,7 +137,17 @@ object PlaybackManager {
         loading?.job?.cancel()
         loading = load
         setWaitingPlay(play)
-        load.job = scope.launch(Dispatchers.Main, block = body)
+        load.job = scope.launch(Dispatchers.Main) {
+            try {
+                body()
+            } finally {
+                // It threw (a full disk, which the app survives): over all the same, and the next play loads the book again
+                if (loading === load) {
+                    loading = null
+                    setWaitingPlay(false)
+                }
+            }
+        }
     }
 
     /** The player's last failure, as [noteStreamFailure] was told of it */
@@ -1167,7 +1178,7 @@ object PlaybackManager {
         val isBound = book.type == com.tortugapower.audiobookplayer.database.entities.ItemType.BOUND
         val processedDir = File(context.filesDir, "Processed")
         val (playable, refreshed) = buildPlayableModel(context, book, isBound, processedDir, load)
-        val files = buildMediaItems(playable, processedDir).ifEmpty { return null }
+        val files = withContext(Dispatchers.IO) { buildMediaItems(playable, processedDir) }.ifEmpty { return null }
         val item = if (load.startsOver) startedOver(refreshed) else refreshed
         // The saved whole-book time in the player's coordinates (file + offset). For a single BOOK it's the offset.
         val positionMs = (item.currentTime * 1000).toLong()
@@ -1633,7 +1644,7 @@ object PlaybackManager {
      * in-app controls go through [seekForward]/[seekBackward]/[seekWholeBook] instead.
      */
     fun seekRelativeAcrossChapters(player: Player, deltaMs: Long) {
-        if (_waitingPlay.value) return // the book before's, silent: nobody would hear its place move
+        if (isLoadingBook) return // the book before's, silent: nobody would hear its place move
         // Operates on the REAL (file) playlist, so the file layer of the whole-book timeline applies to
         // both BOUND and single books (single = one file span, identity). Sourced from _currentPlayable
         // like the rest of the file (not _currentTimeline).

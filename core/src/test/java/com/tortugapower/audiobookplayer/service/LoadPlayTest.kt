@@ -71,10 +71,14 @@ class LoadPlayTest : BookLoadRig() {
         listenTo(playing = true)
         tapSlow("skipped")
         val silentAt = app.service.real.currentPosition
-        press(KeyEvent.KEYCODE_MEDIA_NEXT)
-        app.service.session.player.seekTo(5_000)
-        app.idle(300)
-        assertEquals(silentAt, app.service.real.currentPosition)
+        for (awaited in listOf(true, false)) {
+            if (!awaited) player.togglePlayPause()
+            press(KeyEvent.KEYCODE_MEDIA_NEXT)
+            app.service.session.player.seekTo(5_000)
+            app.idle(300)
+            assertEquals("while the next is to play: $awaited", silentAt, app.service.real.currentPosition)
+        }
+        player.togglePlayPause()
         runBlocking { player.createBookmarkAtCurrentPosition(app.context) }
         assertEquals(1, runBlocking { app.database.libraryDao().getBookmarksForBook("local").first() }.size)
         // It pauses for the time the next book needs: that one doesn't rewind for it (smart rewind, from 2 s on)

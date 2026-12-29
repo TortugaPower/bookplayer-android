@@ -3,6 +3,7 @@ package com.tortugapower.audiobookplayer.service
 import com.tortugapower.audiobookplayer.database.entities.AccountEntity
 import com.tortugapower.audiobookplayer.database.entities.AccountTier
 import com.tortugapower.audiobookplayer.logic.PlaybackSettingsManager
+import com.tortugapower.audiobookplayer.logic.StorageMonitor
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -31,10 +32,11 @@ class LoadFailureTest : BookLoadRig() {
         signedOut += "signed-out"
         start(lastPlayed = null, streamed = listOf("not-streamed", "refused", "signed-out")) {
             app.addDownloaded("ending", at = 1.0, seconds = 4)
+            app.addDownloaded("first-time", at = 100.0, seconds = 40_000)
             addEmptyVolume("empty")
             app.addStreamed("elsewhere", at = 700.0, serverUrl = "https://elsewhere.example.com")
         }
-        runBlocking { listOf("ending", "empty", "not-streamed", "local", "elsewhere").forEachIndexed { i, uuid -> app.database.libraryDao().setOrderRank(uuid = uuid, rank = i) } }
+        runBlocking { listOf("ending", "empty", "not-streamed", "local", "elsewhere", "first-time").forEachIndexed { i, uuid -> app.database.libraryDao().setOrderRank(uuid = uuid, rank = i) } }
 
         // Refused with nothing in the player: a play says so again. It played the next book in the list.
         signOut()
@@ -106,6 +108,19 @@ class LoadFailureTest : BookLoadRig() {
         app.waitUntil("it asks to sign in") { player.expiredStream.value != null }
         assertNull(player.playbackError.value)
         player.clearExpiredStream()
+
+        // The phone's storage fills up during a load. With room again, the book loads on the next play.
+        listenTo(playing = false)
+        app.diskIsFull = true
+        app.play("first-time")
+        app.waitUntil("it can't be loaded") { StorageMonitor.isCritical }
+        app.idle(300)
+        assertFalse("nor is it about to play", player.isPlaying.value)
+        app.diskIsFull = false
+        StorageMonitor.refresh(app.context)
+        app.idle(300)
+        player.togglePlayPause()
+        app.waitUntil("it plays") { loadedToPlay("first-time") }
 
         // The next book can't play, after one that ended: said once, not each time the alert is closed
         app.play("ending")

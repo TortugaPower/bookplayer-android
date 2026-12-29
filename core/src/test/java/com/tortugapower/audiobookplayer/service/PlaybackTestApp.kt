@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Intent
 import android.content.IntentFilter
+import android.database.sqlite.SQLiteFullException
 import android.os.Looper
 import androidx.media3.common.Player
 import androidx.media3.session.CommandButton
@@ -15,6 +16,7 @@ import com.tortugapower.audiobookplayer.core.CoreContext
 import com.tortugapower.audiobookplayer.database.AppDatabase
 import com.tortugapower.audiobookplayer.database.entities.AccountEntity
 import com.tortugapower.audiobookplayer.database.entities.AccountTier
+import com.tortugapower.audiobookplayer.database.entities.ChapterEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalResourceEntity
 import com.tortugapower.audiobookplayer.database.entities.ItemType
 import com.tortugapower.audiobookplayer.database.entities.LibraryItemEntity
@@ -23,6 +25,7 @@ import com.tortugapower.audiobookplayer.logic.PlaybackManager
 import com.tortugapower.audiobookplayer.logic.PlaybackSettingsManager
 import com.tortugapower.audiobookplayer.logic.StorageMonitor
 import com.tortugapower.audiobookplayer.network.NetworkConstants
+import com.tortugapower.audiobookplayer.repository.LibraryRepository
 import com.tortugapower.audiobookplayer.repository.RoomLibraryRepository
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
@@ -60,7 +63,18 @@ class PlaybackTestApp {
 
     val context: Application = ApplicationProvider.getApplicationContext()
     val database by lazy { AppDatabase.getDatabase(context) }
-    val repository by lazy { RoomLibraryRepository(context, database.libraryDao()) }
+    val repository: LibraryRepository by lazy {
+        val room = RoomLibraryRepository(context, database.libraryDao())
+        object : LibraryRepository by room {
+            override suspend fun replaceChaptersForBook(bookUuid: String, chapters: List<ChapterEntity>) {
+                if (diskIsFull) throw SQLiteFullException()
+                room.replaceChaptersForBook(bookUuid, chapters)
+            }
+        }
+    }
+
+    /** A book played for the first time can't store its chapters then */
+    @Volatile var diskIsFull = false
 
     /** Before the books are added. [cloudUrl]: what answers as BookPlayer's API, for a PRO account. */
     fun setUp(cloudUrl: String) = runBlocking {

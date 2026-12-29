@@ -52,6 +52,8 @@ class BookTimelinePlayer(
     scope: CoroutineScope,
     /** Whether a play was asked for that the player can't be told yet (PlaybackManager.waitingPlay) */
     private val waitingPlayFlow: StateFlow<Boolean> = MutableStateFlow(false),
+    /** Whether the wrapped player holds a book the user has left for one still loading (PlaybackManager.isLoadingBook) */
+    private val isLoadingBook: () -> Boolean = { false },
     /** Asked about every play and pause, whoever sends it: whether the player is to do it (PlaybackManager.onSessionPlayWhenReady) */
     private val onPlayWhenReady: (Boolean) -> Boolean = { true },
 ) : ForwardingSimpleBasePlayer(wrapped) {
@@ -285,7 +287,7 @@ class BookTimelinePlayer(
     }
 
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
-        if (waitingPlayFlow.value) return Futures.immediateVoidFuture() // the book before's, silent: nobody would hear its place move
+        if (isLoadingBook()) return Futures.immediateVoidFuture() // the book before's, silent: nobody would hear its place move
         val playable = playableFlow.value
         val timeline = playable?.timeline
         return when {
