@@ -21,8 +21,10 @@ class SmartRewindPlayTest : BookLoadRig() {
 
     private val hourAgo get() = System.currentTimeMillis() - 3_600_000
 
-    /** The book in the player was left an hour ago: 30 s back, the most it goes */
+    /** The book in the player was heard, and left an hour ago: 30 s back, the most it goes */
     private fun leftAnHourAgo() {
+        if (!toldToPlay()) player.togglePlayPause()
+        waitUntilHeard()
         player.pause()
         app.idle(300)
         player.currentItem.value!!.lastPlayDate = hourAgo

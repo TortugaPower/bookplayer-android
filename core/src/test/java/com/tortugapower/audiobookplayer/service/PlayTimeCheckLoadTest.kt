@@ -30,7 +30,7 @@ class PlayTimeCheckLoadTest : BookLoadRig() {
 
     @Test fun aBookOpenedStartsAtTheNewestPlayOfAnyDevice() {
         app.syncs = true
-        start(lastPlayed = null, streamed = listOf("streamed", "in-the-cloud", "silent")) {
+        start(lastPlayed = null, streamed = listOf("streamed", "in-the-cloud", "silent", "late", "loaded-in-silence")) {
             app.addDownloaded("downloaded", at = 100.0, seconds = 40_000)
             app.addDownloaded("rewound", at = 100.0, seconds = 40_000)
             app.addDownloaded("ending", at = 1.0, seconds = 4)
@@ -40,12 +40,13 @@ class PlayTimeCheckLoadTest : BookLoadRig() {
             runBlocking {
                 app.database.libraryDao().run {
                     updateItem(getItemById("finished")!!.copy(isFinished = true, lastPlayDate = now - 7_200_000))
+                    for (uuid in listOf("late", "loaded-in-silence")) updateItem(getItemById(uuid)!!.copy(lastPlayDate = now - 7_200_000))
                     deleteExternalResource("in-the-cloud", "audiobookshelf") // only BookPlayer's cloud has it
                     listOf("ending", "next", "local").forEachIndexed { i, uuid -> setOrderRank(uuid = uuid, rank = 100 + i) }
                 }
             }
         }
-        listOf("downloaded" to 20_000.0, "rewound" to 30_000.0, "streamed" to 300.0, "in-the-cloud" to 200.0, "silent" to 300.0, "volume" to 2_500.0, "next" to 7_000.0)
+        listOf("downloaded" to 20_000.0, "rewound" to 30_000.0, "streamed" to 300.0, "in-the-cloud" to 200.0, "silent" to 300.0, "late" to 300.0, "loaded-in-silence" to 300.0, "volume" to 2_500.0, "next" to 7_000.0)
             .forEach { (uuid, at) -> cloud[uuid] = CloudPlay(at, playedAt = now - 3_600_000) }
 
         smartRewind(false)
@@ -93,6 +94,35 @@ class PlayTimeCheckLoadTest : BookLoadRig() {
             player.togglePlayPause()
             answer("silent")
         })
+
+        // Played while the server is silent, and paused before it's heard: this device hasn't played it, though it went back
+        // for that, so the next play still goes on from the other one's
+        smartRewind(true)
+        fileDelay = 3_000
+        for ((uuid, play) in listOf<Pair<String, () -> Unit>>(
+            "late" to { app.play("late") },
+            "loaded-in-silence" to {
+                player.syncLastPlayed(app.context, row("loaded-in-silence"))
+                app.waitUntil("it's in the player") { app.loaded() == "loaded-in-silence" }
+                player.togglePlayPause()
+            },
+        )) {
+            hold("cloud:$uuid")
+            play()
+            app.pass(2_300)
+            app.waitUntil("it's told to play, from here") { app.loaded() == uuid && toldToPlay() }
+            PlaybackManager.pause()
+            app.idle(300)
+            letAnswer("cloud:$uuid")
+            assertEquals(uuid, listOf(270_000L), placesDuring {
+                player.togglePlayPause()
+                app.waitUntil("it plays") { toldToPlay() }
+            })
+            PlaybackManager.pause()
+            app.idle(300)
+        }
+        fileDelay = 0
+        smartRewind(false)
 
         // Autoplay going on to the next book asks too
         autoplay(true)

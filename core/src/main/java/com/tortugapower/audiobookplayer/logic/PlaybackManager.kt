@@ -119,6 +119,9 @@ object PlaybackManager {
         /** Whether it was silenced for this one, or for one before it that never came: a book refused leaves it playing */
         var silenced = false
 
+        /** Whether it went back for a play and hasn't been heard since: paused and played again, it doesn't go back once more */
+        var wentBack = false
+
         /** Whether the player failed on it: the next play loads it again. The player forgets, once a headset has it prepare. */
         var failed = false
 
@@ -480,6 +483,7 @@ object PlaybackManager {
                         if (!playing) {
                             updateProgress(appContext, paused = true)
                         } else {
+                            held.wentBack = false
                             // Persist once on the genuine play-start transition so lastPlayDate/recents
                             // reflect the book immediately (not up to ~10s later). Done HERE, not in
                             // startProgressTracker — that also restarts when a UI collector reappears
@@ -495,7 +499,10 @@ object PlaybackManager {
                     override fun onPlaybackSuppressionReasonChanged(reason: Int) {
                         // Another app gives the sound back, and the player goes on by itself: the one play that isn't asked
                         // for here, where the others go back before they start
-                        if (reason == Player.PLAYBACK_SUPPRESSION_REASON_NONE && mediaController.playWhenReady) goOnRewound()
+                        if (reason == Player.PLAYBACK_SUPPRESSION_REASON_NONE && mediaController.playWhenReady) {
+                            goOnRewound()
+                            held.wentBack = false // it's heard already
+                        }
                     }
 
                     // Who asked is recorded where they ask (askedToPlay, pause): a pause of a paused player isn't told here
@@ -1002,7 +1009,9 @@ object PlaybackManager {
         val item = _currentItem.value?.takeIf { it.uuid == playable.uuid }
         // The current book is in the player but not ready: all there is to read is where it starts
         if (item != null && _isTransitioning.value) {
-            if (sought) item.lastPlayDate = System.currentTimeMillis() // a place picked: smart rewind doesn't count from before
+            // A place the listener picks: smart rewind doesn't count from before. Its own seek dates nothing: the book wasn't
+            // heard, and another device's play can still be the newest.
+            if (sought && !held.wentBack) item.lastPlayDate = System.currentTimeMillis()
             return null
         }
         val p = player ?: return null
@@ -1057,7 +1066,8 @@ object PlaybackManager {
     /** Has the book in the player go on from [atMs], or from where it is, [rewound]: as a seek by the user, which saves it */
     private fun goOnRewound(atMs: Long? = null, lastPlayed: Long? = _currentItem.value?.lastPlayDate) {
         val here = currentWholeBookMs()
-        val to = rewound(atMs ?: here, lastPlayed)
+        val to = if (atMs == null && held.wentBack) here else rewound(atMs ?: here, lastPlayed)
+        held.wentBack = true
         if (to != here) seekWholeBook(to)
     }
 
@@ -1276,8 +1286,7 @@ object PlaybackManager {
         _currentTimeline.value = if (found.playable.isBoundBook) found.playable.timeline else null
         val savedMs = (found.item.currentTime * 1000).toLong()
         val positionMs = if (play) rewound(savedMs, found.item.lastPlayDate) else savedMs
-        // Paused before it's heard, and played again, it doesn't go back once more
-        if (play) found.item.lastPlayDate = System.currentTimeMillis()
+        load.wentBack = play
         // Whole-book, for the UI: the player isn't ready on it yet
         _positionMs.value = positionMs
         _playbackSpeed.value = found.speed
