@@ -407,6 +407,9 @@ class MediaServerStreamsTest {
         // Its other address says so for the dead one: a download doesn't wait for that one
         val gone = lookUpAt(home, home to isAway, moved to hasNot, users = mapOf(home to "u1", moved to "u1"))
         assertEquals(setOf("b1") to emptySet<String>(), gone.noFile to gone.unreachable)
+        // A proxy left behind at the address it moved from can answer 404 to anything
+        val there = lookUpAt(home, home to hasNot, moved to { kotlinx.coroutines.delay(50); hasIt() }, users = mapOf(home to "u1", moved to "u1"))
+        assertEquals(mapOf("b1" to "$moved/api/items/abs-1/file/470"), there.urls)
     }
 
     /** Its item ids come from the files' paths: two servers can share one */

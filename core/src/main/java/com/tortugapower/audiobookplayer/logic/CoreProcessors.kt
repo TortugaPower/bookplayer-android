@@ -1079,6 +1079,7 @@ class ExternalUpdateProcessor(
         val servers = sessions.servers.allServers.first()
         val candidates = ExternalServiceUtils.candidates(servers, type, hostIdStr)
         val isItsOwn = ExternalServiceUtils.serverForHost(servers, type, hostIdStr) != null
+        var isGone = false
         // The one that has the item takes it: any other AudiobookShelf answers 404 and changes nothing
         val done = candidates.map { server ->
             try {
@@ -1086,8 +1087,8 @@ class ExternalUpdateProcessor(
                     push(ready, providerId, currentTime, percentCompleted, lastPlayDate)
                         .also { if (it.code() == 401) throw SessionExpiredException(ready.id) }
                 }
-                // Gone from its own server at one address, it's gone at the others, though they may not answer
-                if (response.isSuccessful || (isItsOwn && response.code() == 404)) return true
+                if (response.isSuccessful) return true
+                isGone = isGone || response.code() == 404
                 handleResponse(providerName, response)
             } catch (e: CancellationException) {
                 throw e
@@ -1106,8 +1107,9 @@ class ExternalUpdateProcessor(
             Log.e("ExternalUpdateProcessor", "❌ No server here took the progress for provider '$providerName' and hostId '$hostIdStr'. Discarding task.")
             return true
         }
-        // The answer of the server at the book's address
-        return done.first()
+        // Gone from its own server at one address, the item is gone, though another may not answer. Else the answer of the
+        // server at the book's address
+        return isGone || done.first()
     }
 
     private suspend fun push(

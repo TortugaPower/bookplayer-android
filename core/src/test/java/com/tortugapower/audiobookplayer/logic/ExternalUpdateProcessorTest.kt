@@ -199,6 +199,9 @@ class ExternalUpdateProcessorTest {
         assertEquals(true to listOf("friend", "home"), push(addedAt = "http://192.168.1.10:13378"))
         answers["home"] = 503
         assertEquals("away from home", true to listOf("home", "outside"), push(addedAt = home))
+        answers["home"] = 404
+        assertEquals("a proxy left behind there", true to listOf("home", "outside"), push(addedAt = home))
+        answers["home"] = 503
         answers["outside"] = 503
         assertEquals("sent again later", false to listOf("home", "outside"), push(addedAt = home))
         answers["outside"] = 404
