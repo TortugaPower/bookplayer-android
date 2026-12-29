@@ -15,7 +15,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 
@@ -43,42 +42,54 @@ class SyncedMediaServers(
         // (1.1.3). Where it is now goes first, with its id.
         val movedAway = known.flatMap { it.oldAddresses.orEmpty() }.toSet()
         val seen = saved.toMutableList()
-        known.sortedWith(compareBy({ ExternalServiceUtils.canonicalServerKey(it.url) in movedAway }, { it.stableId == null }))
+        known.map { asKnown(it, known) }
+            .sortedWith(compareBy({ ExternalServiceUtils.canonicalServerKey(it.url) in movedAway }, { it.stableId == null }))
             .filter { server -> seen.none { isSame(it, server) }.also { seen += server } }
             .sortedBy { it.name.lowercase() }
     }.distinctUntilChanged()
 
-    /** Whether [remove] reaches the account's other devices: it does with a subscription, as the rest of the sync */
-    val removesEverywhere: Flow<Boolean> =
-        accountRepository.getAccountFlow().map { TaskAccessPolicy.canAccessSyncService(it?.tier) }.distinctUntilChanged()
+    /**
+     * Whether [remove] takes a server off the account's other devices: it does with a subscription, as the rest of the
+     * sync, unless it's also saved here at another address.
+     */
+    val removesEverywhere: Flow<(ExternalServerEntity) -> Boolean> =
+        combine(accountRepository.getAccountFlow(), servers.allServers, store.observeAll()) { account, saved, stored ->
+            { server ->
+                val known = asKnown(server, live(stored).values)
+                TaskAccessPolicy.canAccessSyncService(account?.tier) && saved.count { isSame(it, known) } < 2
+            }
+        }
 
     /** [server] was signed in to or renamed here */
     suspend fun put(server: ExternalServerEntity) {
         val key = keyOf(server)
-        val value = SyncedMediaServer.toJson(server) ?: return
+        val stored = store.getString(key)?.let(SyncedMediaServer::fromJson)
+        // This device can know less than the account: added here by hand, it has no address from before, nor the one
+        // another device is at (one entry for both, with Jellyfin's id)
+        val value = SyncedMediaServer.toJson(server.withOldAddresses(stored?.let(::addressesOf).orEmpty())) ?: return
         // As servers: the text can differ, the API doesn't keep the fields' order
-        if (store.getString(key)?.let(SyncedMediaServer::fromJson) != SyncedMediaServer.fromJson(value)) writer.set(key, value)
+        if (stored != SyncedMediaServer.fromJson(value)) writer.set(key, value)
     }
 
     /**
      * Removes [server], saved here or [offered], from this device, the account and so its other devices
-     * ([afterPull]). Only from this device without sync ([removesEverywhere]), or when the same server is also
-     * saved here at another address.
+     * ([afterPull]), or only from this one ([removesEverywhere]).
      */
     suspend fun remove(server: ExternalServerEntity) = withContext(NonCancellable) {
         // Read again: the row on screen can be older than the session's last renewal
         servers.getServerById(server.id)?.let { drop(it) }
-        val other = servers.allServers.first().firstOrNull { isSame(it, server) }
+        val stored = store.observeAll().first()
+        val known = asKnown(server, live(stored).values)
+        val other = servers.allServers.first().firstOrNull { isSame(it, known) }
         if (other != null) {
             // Signed out, it stays out of the next account's list
             if (accountRepository.getAccount() != null) put(other)
             return@withContext
         }
-        val stored = store.observeAll().first()
         // By each address too: a device that hasn't synced yet can have it at one it had before
-        val keys = live(stored).filterValues { isSame(it, server) }.keys + keyOf(server) +
-            addressesOf(server).map { keyOf(server.copy(url = it, stableId = null)) }
-        val everywhere = removesEverywhere.first()
+        val keys = live(stored).filterValues { isSame(it, known) }.keys + keyOf(known) +
+            addressesOf(known).map { keyOf(known.copy(url = it, stableId = null)) }
+        val everywhere = removesEverywhere.first()(server)
         keys.forEach { key ->
             when {
                 !everywhere -> store.remove(key)
@@ -140,15 +151,32 @@ class SyncedMediaServers(
         private fun account(server: ExternalServerEntity): String = server.username.orEmpty().trim().lowercase()
 
         /** The same account on the same server: by its id, or by any address it has or had when one of them has none */
-        fun isSame(a: ExternalServerEntity, b: ExternalServerEntity): Boolean {
+        private fun isSame(a: ExternalServerEntity, b: ExternalServerEntity): Boolean {
             if (a.type != b.type || account(a) != account(b)) return false
             val (idA, idB) = a.stableId to b.stableId
             return if (idA != null && idB != null) idA.equals(idB, ignoreCase = true)
             else addressesOf(a).any { it in addressesOf(b) }
         }
 
+        /**
+         * [server] with every address the account knows it had: signed in to here where it is now, this device never heard
+         * of the others, and a server that moved twice is linked one move at a time.
+         */
+        private fun asKnown(server: ExternalServerEntity, known: Collection<ExternalServerEntity>): ExternalServerEntity {
+            var whole = server
+            val others = known.toMutableList()
+            while (true) {
+                val same = others.firstOrNull { isSame(it, whole) } ?: return whole
+                others -= same
+                whole = whole.withOldAddresses(addressesOf(same))
+            }
+        }
+
         private fun addressesOf(server: ExternalServerEntity): List<String> =
             server.oldAddresses.orEmpty() + ExternalServiceUtils.canonicalServerKey(server.url)
+
+        private fun ExternalServerEntity.withOldAddresses(more: List<String>): ExternalServerEntity =
+            copy(oldAddresses = (more + oldAddresses.orEmpty()).distinct().minus(ExternalServiceUtils.canonicalServerKey(url)).ifEmpty { null })
     }
 }
 

@@ -94,6 +94,13 @@ class SyncedMediaServersTest {
         suspend fun signIn(server: ExternalServerEntity): ExternalServerEntity =
             server.copy(id = servers.saveServer(server.copy(id = 0))).also { synced.put(it) }
 
+        /** Signed in to again at another address, corrected on the way */
+        suspend fun moved(server: ExternalServerEntity, url: String) {
+            val moved = server.copy(url = url, oldAddresses = server.oldAddresses.orEmpty() + server.url)
+            servers.replaceServer(moved)
+            synced.put(moved)
+        }
+
         /** The preferences lane: what's queued goes up, then the pull */
         suspend fun sync() {
             queued().forEach { task -> assertTrue(PreferenceUploadProcessor(api, changes).process(task)); tasks.deleteTask(task) }
@@ -335,6 +342,79 @@ class SyncedMediaServersTest {
         for (device in devices) assertTrue(device.saved().isEmpty() && device.offered().isEmpty())
     }
 
+    /** Added there by hand, that device never knew the address it had before. The account does */
+    @Test fun `a device that only knows the new address counts the old one too`() = runBlocking {
+        val (phone, tablet, new) = listOf(Device(), Device(), Device())
+        phone.moved(phone.signIn(abs), "https://books.example.com")
+        for (device in listOf(phone, tablet)) device.sync()
+
+        val onTablet = tablet.signIn(abs.copy(url = "https://books.example.com"))
+        for (device in listOf(tablet, phone, new)) device.sync()
+        assertEquals(listOf(0, 0, 1), devices.map { it.offered().size })
+        assertEquals(listOf(abs.url), new.offered().single().oldAddresses)
+
+        assertTrue(tablet.synced.removesEverywhere.first()(onTablet))
+        tablet.synced.remove(onTablet)
+        for (device in listOf(tablet, phone, new)) device.sync()
+        for (device in devices) assertTrue(device.saved().isEmpty() && device.offered().isEmpty())
+    }
+
+    /** It moved, was added at its new address by hand, and the sign-in at the old one is cleared away */
+    @Test fun `clearing away the old address keeps the server`() = runBlocking {
+        val (phone, tablet) = Device() to Device()
+        val onPhone = phone.signIn(abs)
+        phone.sync()
+        tablet.sync()
+        val onTablet = tablet.signIn(abs)
+        phone.moved(onPhone, "https://books.example.com")
+        for (device in listOf(phone, tablet)) device.sync()
+        tablet.signIn(abs.copy(url = "https://books.example.com"))
+        for (device in listOf(tablet, phone, tablet)) device.sync()
+
+        assertTrue(!tablet.synced.removesEverywhere.first()(onTablet))
+        tablet.synced.remove(onTablet)
+        for (device in listOf(tablet, phone)) device.sync()
+        assertEquals(List(2) { listOf("https://books.example.com") }, devices.map { it.saved() })
+        assertEquals(listOf(0, 0), devices.map { it.offered().size })
+    }
+
+    /** Moved on one device, then again on another that hadn't known of the first time */
+    @Test fun `a server that moved twice is still one`() = runBlocking {
+        for (server in listOf("ana", "bruno", "gianni").map { abs.copy(username = it) }) {
+            api.stored.clear()
+            val (phone, tablet, new) = listOf(Device(), Device(), Device())
+            phone.moved(phone.signIn(server), "https://books.example.com")
+            for (device in listOf(phone, tablet)) device.sync()
+            val onTablet = tablet.signIn(server.copy(url = "https://abs.example.com", oldAddresses = listOf("https://books.example.com")))
+            for (device in listOf(tablet, phone, new)) device.sync()
+            assertEquals(listOf(0, 0, 1), listOf(phone, tablet, new).map { it.offered().size })
+            val offered = new.offered().single()
+            assertEquals("https://abs.example.com", offered.url)
+            assertEquals("books added at any of them find it", setOf(abs.url, "https://books.example.com"), offered.oldAddresses?.toSet())
+
+            tablet.synced.remove(onTablet)
+            for (device in listOf(tablet, phone, new)) device.sync()
+            for (device in listOf(phone, tablet, new)) assertTrue(device.saved().isEmpty() && device.offered().isEmpty())
+        }
+    }
+
+    /** Home and away, and an old sign-in that knows the server by its home address alone */
+    @Test fun `each address of a server with an id stays known`() = runBlocking {
+        val (phone, tablet, old) = listOf(Device(), Device(), Device())
+        val home = jellyfin.copy(url = "http://192.168.1.10:8096")
+        phone.signIn(home)
+        for (device in listOf(phone, tablet)) device.sync()
+        val onTablet = tablet.signIn(jellyfin)
+        tablet.sync()
+        old.servers.saveServer(home.copy(stableId = null))
+        for (device in listOf(old, phone, tablet)) device.sync()
+        assertEquals(listOf(0, 0, 0), devices.map { it.offered().size })
+
+        tablet.synced.remove(onTablet)
+        for (device in listOf(tablet, phone, old)) device.sync()
+        for (device in devices) assertTrue(device.saved().isEmpty() && device.offered().isEmpty())
+    }
+
     /** Typed with the space a keyboard adds, AudiobookShelf's sign-in works, and versions before kept it */
     @Test fun `a space after the username doesn't make another server`() = runBlocking {
         val (phone, tablet) = Device() to Device()
@@ -372,11 +452,11 @@ class SyncedMediaServersTest {
         phone.sync()
         tablet.sync()
         tablet.signIn(abs)
-        assertTrue(phone.synced.removesEverywhere.first())
+        assertTrue(phone.synced.removesEverywhere.first()(onPhone))
 
         phone.signOut()
         assertEquals("a sign-in is the device's", listOf(abs.url), phone.saved())
-        assertTrue(!phone.synced.removesEverywhere.first())
+        assertTrue(!phone.synced.removesEverywhere.first()(onPhone))
         val added = phone.signIn(abs.copy(username = "ana"))
         phone.synced.remove(onPhone)
         phone.synced.remove(added)
@@ -422,7 +502,7 @@ class SyncedMediaServersTest {
         tablet.signIn(abs)
 
         phone.lapse()
-        assertTrue(!phone.synced.removesEverywhere.first())
+        assertTrue(!phone.synced.removesEverywhere.first()(onPhone))
         phone.synced.remove(onPhone)
         assertTrue(phone.saved().isEmpty() && phone.offered().isEmpty())
 
