@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Intent
 import android.content.IntentFilter
+import android.database.sqlite.SQLiteFullException
 import android.os.Looper
 import androidx.media3.common.Player
 import androidx.media3.session.CommandButton
@@ -15,6 +16,7 @@ import com.tortugapower.audiobookplayer.core.CoreContext
 import com.tortugapower.audiobookplayer.database.AppDatabase
 import com.tortugapower.audiobookplayer.database.entities.AccountEntity
 import com.tortugapower.audiobookplayer.database.entities.AccountTier
+import com.tortugapower.audiobookplayer.database.entities.ChapterEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalResourceEntity
 import com.tortugapower.audiobookplayer.database.entities.ItemType
 import com.tortugapower.audiobookplayer.database.entities.LibraryItemEntity
@@ -23,6 +25,7 @@ import com.tortugapower.audiobookplayer.logic.PlaybackManager
 import com.tortugapower.audiobookplayer.logic.PlaybackSettingsManager
 import com.tortugapower.audiobookplayer.logic.StorageMonitor
 import com.tortugapower.audiobookplayer.network.NetworkConstants
+import com.tortugapower.audiobookplayer.repository.LibraryRepository
 import com.tortugapower.audiobookplayer.repository.RoomLibraryRepository
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
@@ -38,19 +41,40 @@ import java.time.Duration
  * The app's own [PlaybackManager], session service and ExoPlayer, for a test to use as the user does.
  *
  * [PlaybackManager] is one object for the process, and restores the last book once. So a test class that starts it has
- * one test, in a `@Config(sdk)` no other such class uses: each SDK gets its own copy of the app's classes.
+ * one test, and its own copy of the app's classes: a `@Config` whose `sdk` or `instrumentedPackages` (a made-up name) no
+ * other such class has.
  */
 class PlaybackTestApp {
 
     class Service : MediaPlaybackService() {
         override fun createSessionActivity(): PendingIntent? = null
         override fun createSessionCallback(): BaseLibrarySessionCallback = object : BaseLibrarySessionCallback() {}
+
+        val session get() = mediaSession!!
+
+        /** The real player, behind what the session presents */
+        val real get() = player!!
+
         override fun buildMediaButtonPreferences(): List<CommandButton> = emptyList()
     }
 
+    lateinit var service: Service
+        private set
+
     val context: Application = ApplicationProvider.getApplicationContext()
     val database by lazy { AppDatabase.getDatabase(context) }
-    val repository by lazy { RoomLibraryRepository(context, database.libraryDao()) }
+    val repository: LibraryRepository by lazy {
+        val room = RoomLibraryRepository(context, database.libraryDao())
+        object : LibraryRepository by room {
+            override suspend fun replaceChaptersForBook(bookUuid: String, chapters: List<ChapterEntity>) {
+                if (diskIsFull) throw SQLiteFullException()
+                room.replaceChaptersForBook(bookUuid, chapters)
+            }
+        }
+    }
+
+    /** A book played for the first time can't store its chapters then */
+    @Volatile var diskIsFull = false
 
     /** Before the books are added. [cloudUrl]: what answers as BookPlayer's API, for a PRO account. */
     fun setUp(cloudUrl: String) = runBlocking {
@@ -69,7 +93,7 @@ class PlaybackTestApp {
             listOf(MediaLibraryService.SERVICE_INTERFACE, MediaSessionService.SERVICE_INTERFACE)
                 .forEach { addIntentFilterForService(component, IntentFilter(it)) }
         }
-        val service = Robolectric.buildService(Service::class.java).create().get()
+        service = Robolectric.buildService(Service::class.java).create().get()
         shadowOf(context).setComponentNameAndServiceForBindService(
             component, service.onBind(Intent(MediaLibraryService.SERVICE_INTERFACE).setComponent(component))
         )
@@ -116,6 +140,12 @@ class PlaybackTestApp {
             Thread.sleep(10)
         }
         return until()
+    }
+
+    /** [ms] on the app's clock, which [idle] can fall short of on a busy machine: for what waits by it (a timer, a double press) */
+    fun pass(ms: Long) = repeat((ms / 10).toInt()) {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
+        Thread.sleep(5)
     }
 
     fun waitUntil(what: String, condition: () -> Boolean) =

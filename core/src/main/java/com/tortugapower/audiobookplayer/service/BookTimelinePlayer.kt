@@ -14,6 +14,7 @@ import com.tortugapower.audiobookplayer.logic.BoundTimeline
 import com.tortugapower.audiobookplayer.logic.ChapterQueueWindow
 import com.tortugapower.audiobookplayer.logic.PlayableItem
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
@@ -48,14 +49,20 @@ class BookTimelinePlayer(
     private val chapterContextFlow: StateFlow<Boolean>,
     private val playableFlow: StateFlow<PlayableItem?>,
     chapterIndexFlow: StateFlow<Int>,
-    scope: CoroutineScope
+    scope: CoroutineScope,
+    /** Whether a play was asked for that the player can't be told yet (PlaybackManager.waitingPlay) */
+    private val waitingPlayFlow: StateFlow<Boolean> = MutableStateFlow(false),
+    /** Whether the wrapped player holds a book the user has left for one still loading (PlaybackManager.isLoadingBook) */
+    private val isLoadingBook: () -> Boolean = { false },
+    /** Asked about every play and pause, whoever sends it: whether the player is to do it (PlaybackManager.onSessionPlayWhenReady) */
+    private val onPlayWhenReady: (Boolean) -> Boolean = { true },
 ) : ForwardingSimpleBasePlayer(wrapped) {
 
     init {
         // Re-publish whenever the timeline, context toggle, current chapter, or loaded book changes. The
         // wrapped player's own changes (position, play/pause, file transitions) already invalidate via base.
         scope.launch {
-            combine(timelineFlow, chapterContextFlow, chapterIndexFlow, playableFlow) { _, _, _, _ -> Unit }
+            combine(timelineFlow, chapterContextFlow, chapterIndexFlow, playableFlow, waitingPlayFlow) { _, _, _, _, _ -> Unit }
                 .drop(1) // base state is already published at init; only react to subsequent changes
                 .collect { invalidateState() }
         }
@@ -85,7 +92,30 @@ class BookTimelinePlayer(
         return playable.chapterAt(currentAbsMs(playable.timeline))?.title
     }
 
+    /**
+     * What the session presents. While a play waits for its book the player is paused on the one before: shown as about
+     * to play, so that a headset's play/pause key, the car and the watch pause it (Android's own media controls show a
+     * spinner in place of the button, as for any book that buffers).
+     */
     override fun getState(): SimpleBasePlayer.State {
+        val state = bookState()
+        if (!waitingPlayFlow.value || wrapped.playWhenReady) return state
+        return state.buildUpon()
+            .setPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            .setPlaybackState(if (state.playlist.isEmpty()) Player.STATE_IDLE else Player.STATE_BUFFERING) // an empty one can't buffer
+            .setPlayerError(null) // the book before's
+            .build()
+    }
+
+    override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> =
+        if (onPlayWhenReady(playWhenReady)) super.handleSetPlayWhenReady(playWhenReady) else Futures.immediateVoidFuture()
+
+    override fun handleStop(): ListenableFuture<*> {
+        onPlayWhenReady(false)
+        return super.handleStop()
+    }
+
+    private fun bookState(): SimpleBasePlayer.State {
         val base = super.getState()
         val playable = playableFlow.value
         return when {
@@ -257,6 +287,7 @@ class BookTimelinePlayer(
     }
 
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
+        if (isLoadingBook()) return Futures.immediateVoidFuture() // the book before's, silent: nobody would hear its place move
         val playable = playableFlow.value
         val timeline = playable?.timeline
         return when {

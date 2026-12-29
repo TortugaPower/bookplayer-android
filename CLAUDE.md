@@ -189,6 +189,11 @@ browserdrop/               # standalone library (no :core/:app deps), package co
   `COMMAND_GET_TIMELINE` from it, since media3 can leave it on a playlist that isn't the session's
   (ANDROID-BOOKPLAYER-Q, `docs/crash-repro.md`). `PlaybackManager.player` answers one item at index 0: read chapters and
   files from `currentPlayable`, and seek by whole-book position. Other controllers (Android Auto) keep the playlist.
+- **While a book loads, the player still holds the one before.** `PlaybackManager.currentItem` is the book shown,
+  `currentPlayable` the one in the player, and `waitingPlay` says somebody asked to play the one loading: it's read when the
+  load ends, and a pause from anywhere forgets it. Every play and pause of the session goes through
+  `PlaybackManager.onSessionPlayWhenReady` (`BookTimelinePlayer`), and the app's own through `play`/`pause`: never call
+  them on `player` directly. Tests: `Load*Test`, `LaunchLoadTest` (`BookLoadRig`), each class in a sandbox of its own.
 - **Only a play dates a book.** The server keeps the place with the newest play date, so `PlaybackManager.updateProgress`
   saves a book that isn't playing only as it pauses, ends or is sought. `isNewerPlay` is the one rule for whether another
   device's play is newer: by date, never by how far it got.

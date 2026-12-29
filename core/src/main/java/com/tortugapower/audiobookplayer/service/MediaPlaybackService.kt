@@ -222,6 +222,19 @@ abstract class MediaPlaybackService : MediaLibraryService() {
                     loudnessBooster.attach(audioSessionId)
                 }
 
+                // The player's own pauses, headphones unplugged or the sound lost to another app. Read on the REAL player:
+                // while a play waits for its book the session shows "playing", and its controllers aren't told. A lost
+                // sound is told again at every pause until the next play: only the first is news.
+                private var soundLost = false
+
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    val lost = reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS
+                    if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY || (lost && !soundLost)) {
+                        PlaybackManager.forgetPlay()
+                    }
+                    soundLost = !playWhenReady && (soundLost || lost)
+                }
+
                 // Read here on the REAL player: the cause chain doesn't survive the session-controller
                 // bundling that PlaybackManager, told of the same error right after, sees.
                 override fun onPlayerError(error: PlaybackException) {
@@ -245,7 +258,10 @@ abstract class MediaPlaybackService : MediaLibraryService() {
                 chapterContextFlow = PlaybackManager.useChapterContext,
                 playableFlow = PlaybackManager.currentPlayable,
                 chapterIndexFlow = PlaybackManager.currentChapterIndex,
-                scope = serviceScope
+                scope = serviceScope,
+                waitingPlayFlow = PlaybackManager.waitingPlay,
+                isLoadingBook = { PlaybackManager.isLoadingBook },
+                onPlayWhenReady = { PlaybackManager.onSessionPlayWhenReady(it, fromApp = isFromApp()) },
             ).also { timelinePlayer = it }
 
             val callback = createSessionCallback().also { sessionCallback = it }
@@ -327,6 +343,10 @@ abstract class MediaPlaybackService : MediaLibraryService() {
         controller.packageName == packageName &&
             controller.controllerVersion != MediaSession.ControllerInfo.LEGACY_CONTROLLER_VERSION &&
             !session.isMediaNotificationController(controller)
+
+    /** Whether the command being handled is our own controller's. Nobody's (the app swiped away) isn't. */
+    private fun isFromApp(): Boolean =
+        mediaSession?.let { session -> session.controllerForCurrentRequest?.let { isInAppController(session, it) } } == true
 
     /**
      * CPU-only wake lock for local files; CPU + Wi-Fi lock only when the item streams from a remote
