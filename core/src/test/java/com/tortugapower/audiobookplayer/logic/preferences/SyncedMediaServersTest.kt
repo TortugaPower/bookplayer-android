@@ -448,6 +448,21 @@ class SyncedMediaServersTest {
         assertEquals(listOf("Books"), old.offered().map { it.name })
     }
 
+    /** Signed in to at two addresses, and removed at both, before signing in to BookPlayer */
+    @Test fun `a server removed while signed out stays removed`() = runBlocking {
+        val phone = Device(tier = null)
+        val away = "https://books.example.com"
+        phone.signIn(abs)
+        phone.signIn(abs.copy(url = away))
+        phone.remove(away)
+        phone.remove(abs.url)
+        assertTrue(phone.offered().isEmpty())
+
+        phone.signInToBookPlayer()
+        phone.sync()
+        assertTrue(phone.offered().isEmpty() && api.stored.isEmpty())
+    }
+
     @Test fun `the servers saved before go up once, never to the next account`() = runBlocking {
         val phone = Device()
         phone.servers.saveServer(abs)

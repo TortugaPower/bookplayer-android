@@ -49,8 +49,8 @@ object MediaServerStreams {
      * whose session is over, so playback can offer to sign in again instead of reporting a generic failure.
      * [noFile] holds the items whose server answered but has no file for them (the item is gone, or has
      * several files but was imported as one book): asking again won't change that, unlike a failed lookup.
-     * [unreachable] holds the items whose server timed out or couldn't be reached: asking later may work,
-     * unlike a server that answered with an error.
+     * [unreachable] holds the items whose own server timed out or couldn't be reached: asking later may work,
+     * unlike a server that answered with an error, or one that may not even have the item.
      * [serverMissing] holds the items whose server isn't here: none is saved at their address, and none that was asked
      * instead ([ExternalServiceUtils.candidates]) has them.
      */
@@ -100,14 +100,15 @@ object MediaServerStreams {
                     .also { if (it is Answer.Expired || it is Answer.Unreachable) given[server.id] = it }
             }
             // Nobody has it, and its own server isn't here to say so
-            if ((answer == null || answer.isEmpty) && ExternalServiceUtils.serverForHost(saved, type, hostId) == null) {
+            val isItsOwn = ExternalServiceUtils.serverForHost(saved, type, hostId) != null
+            if ((answer == null || answer.isEmpty) && !isItsOwn) {
                 members.mapTo(serverMissing) { it.uuid }
                 continue
             }
             val (server, files) = when (answer) {
                 is Answer.Files -> answer.server to answer.files
                 is Answer.Expired -> { expiredServerId = answer.server.id; continue }
-                Answer.Unreachable -> { members.mapTo(unreachable) { it.uuid }; continue }
+                Answer.Unreachable -> { if (isItsOwn) members.mapTo(unreachable) { it.uuid }; continue }
                 Answer.Refused, null -> continue
             }
             if (files == null) {

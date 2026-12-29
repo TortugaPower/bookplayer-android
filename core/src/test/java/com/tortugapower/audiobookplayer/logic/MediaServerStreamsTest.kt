@@ -383,7 +383,9 @@ class MediaServerStreamsTest {
         assertEquals("not one to ask again for", emptySet<String>(), lookUpAt(home, friend to hasNot).noFile)
 
         val away = lookUpAt(home, friend to hasNot, moved to isAway)
-        assertEquals(setOf("b1") to emptySet<String>(), away.unreachable to away.serverMissing)
+        assertEquals("it may be that one", emptySet<String>(), away.serverMissing)
+        assertEquals("a download can't wait for a server that may not have it", emptySet<String>(), away.unreachable)
+        assertEquals("its own, it waits for", setOf("b1"), lookUpAt(home, home to isAway).unreachable)
         val over = lookUpAt(home, friend to isAway, moved to isOver)
         assertEquals(2L to emptySet<String>(), over.expiredServerId to over.serverMissing)
     }

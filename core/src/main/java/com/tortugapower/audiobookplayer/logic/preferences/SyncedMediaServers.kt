@@ -2,6 +2,7 @@ package com.tortugapower.audiobookplayer.logic.preferences
 
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import com.tortugapower.audiobookplayer.database.entities.AccountEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
 import com.tortugapower.audiobookplayer.logic.ExternalServiceUtils
@@ -53,7 +54,7 @@ class SyncedMediaServers(
         combine(accountRepository.getAccountFlow(), servers.allServers, store.observeAll()) { account, saved, stored ->
             { server ->
                 TaskAccessPolicy.canAccessSyncService(account?.tier) && saved.count { isSame(it, server) } < 2 &&
-                    !isElsewhere(server, stored)
+                    !isElsewhere(server, stored, account)
             }
         }
 
@@ -92,7 +93,7 @@ class SyncedMediaServers(
             if (accountRepository.getAccount() != null) put(other)
             return@withContext
         }
-        if (isElsewhere(server, stored)) return@withContext
+        if (isElsewhere(server, stored, accountRepository.getAccount())) return@withContext
         // By its address too: a device can have it from a sign-in saved without its id, and the account not know of that one
         val keys = live(stored).filterValues { isSame(it, server) }.keys + keyOf(server) + addressKeyOf(server)
         val everywhere = removesEverywhere.first()(server)
@@ -130,10 +131,11 @@ class SyncedMediaServers(
 
     /**
      * The account has [server] at another address, from another device: it moved, and clearing away the sign-in that no
-     * longer works here must leave the others theirs. It's offered here at that address next.
+     * longer works here must leave the others theirs. It's offered here at that address next. Signed out of BookPlayer,
+     * the entry is this phone's own.
      */
-    private fun isElsewhere(server: ExternalServerEntity, stored: Map<String, String>): Boolean =
-        stored[keyOf(server)]?.let(SyncedMediaServer::fromJson)?.let { canonicalKey(it) != canonicalKey(server) } ?: false
+    private fun isElsewhere(server: ExternalServerEntity, stored: Map<String, String>, account: AccountEntity?): Boolean =
+        account != null && stored[keyOf(server)]?.let(SyncedMediaServer::fromJson)?.let { canonicalKey(it) != canonicalKey(server) } ?: false
 
     private suspend fun drop(server: ExternalServerEntity) {
         servers.deleteServer(server)
