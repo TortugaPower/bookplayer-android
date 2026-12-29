@@ -113,8 +113,11 @@ object PlaybackManager {
     ) {
         var job: Job? = null
 
-        /** Whether the book before was playing when this load silenced it: it plays on if this one comes to nothing */
+        /** Whether the book before was playing as this one was asked for: it plays on if this one comes to nothing */
         var interrupted = false
+
+        /** Whether it was silenced for this one, or for one before it that never came: a book refused leaves it playing */
+        var silenced = false
 
         /** Whether the player failed on it: the next play loads it again. The player forgets, once a headset has it prepare. */
         var failed = false
@@ -154,6 +157,7 @@ object PlaybackManager {
     /** A new load, which ends the one before: the user left it for this book, and its answer reaches nobody. */
     private fun startLoad(load: Load, play: Boolean, body: suspend CoroutineScope.() -> Unit) {
         load.interrupted = loading?.interrupted ?: (isPlaying.value && _currentPlayable.value != null)
+        load.silenced = loading?.silenced == true
         loading?.job?.cancel()
         check?.cancel()
         loading = load
@@ -210,7 +214,7 @@ object PlaybackManager {
     val hasPreviousItem: StateFlow<Boolean> = _hasPreviousItem.asStateFlow()
 
     // ACTUAL playback (Media3 onIsPlayingChanged = READY + playWhenReady + not suppressed). Drives the
-    // internal side-effects (progress tracker, smart-rewind, statistics, pause time) — deliberately NOT the
+    // internal side-effects (progress tracker, saves, statistics) — deliberately NOT the
     // public button state, which must reflect intent (below), not whether audio is literally advancing.
     private val _isPlaying = MutableStateFlow(false)
 
@@ -353,7 +357,6 @@ object PlaybackManager {
     private val _videoSize = MutableStateFlow(VideoSize.UNKNOWN)
     val videoSize: StateFlow<VideoSize> = _videoSize.asStateFlow()
 
-    private var lastPauseTime: Long = 0
     private var smartRewindEnabled = true
     private var smartRewindLimit = 30
     // Both default TRUE, matching iOS (autoplayEnabled / autoplayRestartEnabled in
@@ -475,12 +478,8 @@ object PlaybackManager {
                         if (_isPlaying.value == playing) return
                         _isPlaying.value = playing
                         if (!playing) {
-                            lastPauseTime = System.currentTimeMillis()
                             updateProgress(appContext, paused = true)
                         } else {
-                            if (smartRewindEnabled) {
-                                applySmartRewind()
-                            }
                             // Persist once on the genuine play-start transition so lastPlayDate/recents
                             // reflect the book immediately (not up to ~10s later). Done HERE, not in
                             // startProgressTracker — that also restarts when a UI collector reappears
@@ -491,6 +490,12 @@ object PlaybackManager {
                             startProgressTracker(appContext)
                         }
                         StatisticsManager.setPlaybackState(appContext, _currentItem.value, playing)
+                    }
+
+                    override fun onPlaybackSuppressionReasonChanged(reason: Int) {
+                        // Another app gives the sound back, and the player goes on by itself: the one play that isn't asked
+                        // for here, where the others go back before they start
+                        if (reason == Player.PLAYBACK_SUPPRESSION_REASON_NONE && mediaController.playWhenReady) goOnRewound()
                     }
 
                     // Who asked is recorded where they ask (askedToPlay, pause): a pause of a paused player isn't told here
@@ -996,7 +1001,10 @@ object PlaybackManager {
         val playable = _currentPlayable.value ?: return null
         val item = _currentItem.value?.takeIf { it.uuid == playable.uuid }
         // The current book is in the player but not ready: all there is to read is where it starts
-        if (item != null && _isTransitioning.value) return null
+        if (item != null && _isTransitioning.value) {
+            if (sought) item.lastPlayDate = System.currentTimeMillis() // a place picked: smart rewind doesn't count from before
+            return null
+        }
         val p = player ?: return null
         
         // Safety: Only update if the player is actually on an item in this context
@@ -1034,27 +1042,33 @@ object PlaybackManager {
         player?.volume = volume.coerceIn(0.0f, 1.0f)
     }
 
-    private fun applySmartRewind() {
-        if (lastPauseTime == 0L) return
-        val pauseDuration = (System.currentTimeMillis() - lastPauseTime) / 1000 // in seconds
-        if (pauseDuration < 2) return // No rewind for very short pauses
-
-        val p = player ?: return
-        val wholeBookMs = currentWholeBookMs(p)
+    /**
+     * Where the book in the player goes on from when it was [lastPlayed] at [wholeBookMs]: smart rewind takes it back a
+     * little, by how long ago that was, as on iOS. Asked before the play: after it, the start is heard twice, and a stream
+     * buffers again.
+     */
+    private fun rewound(wholeBookMs: Long, lastPlayed: Long?): Long {
+        if (!smartRewindEnabled || lastPlayed == null) return wholeBookMs
         val chapterStartMs = _currentPlayable.value?.chapterAt(wholeBookMs)?.let { (it.start * 1000).toLong() } ?: 0L
-        val rewindMs = smartRewindMs(pauseDuration, smartRewindLimit, wholeBookMs - chapterStartMs)
-        // The same distance in the controller's own coordinates: it stays inside the chapter, so inside its item
-        if (rewindMs > 0) p.seekTo(p.currentPosition - rewindMs)
-        lastPauseTime = 0
+        val pauseSecs = (System.currentTimeMillis() - lastPlayed) / 1000
+        return wholeBookMs - smartRewindMs(pauseSecs, smartRewindLimit, wholeBookMs - chapterStartMs)
+    }
+
+    /** Has the book in the player go on from [atMs], or from where it is, [rewound]: as a seek by the user, which saves it */
+    private fun goOnRewound(atMs: Long? = null, lastPlayed: Long? = _currentItem.value?.lastPlayDate) {
+        val here = currentWholeBookMs()
+        val to = rewound(atMs ?: here, lastPlayed)
+        if (to != here) seekWholeBook(to)
     }
 
     /**
-     * How far smart rewind goes back after a pause of [pauseSecs]: never past the start of the chapter
-     * playing (iOS `handleSmartRewind`: `min(rewindTimeMin, timeInChapter, timePassed)`). Back in the
+     * How far smart rewind goes back after a pause of [pauseSecs]: not at all after a very short one, and never past
+     * the start of the chapter playing (iOS `handleSmartRewind`: `min(rewindTimeMin, timeInChapter, timePassed)`). Back in the
      * previous chapter, an end-of-chapter sleep timer would fire again right after a resume.
      * Pure — pinned by SmartRewindTest.
      */
     internal fun smartRewindMs(pauseSecs: Long, limitSecs: Int, timeInChapterMs: Long): Long {
+        if (pauseSecs < 2) return 0L
         val rewindSecs = (pauseSecs / 10 + 2).coerceAtMost(limitSecs.toLong())
         return (rewindSecs * 1000L).coerceAtMost(timeInChapterMs.coerceAtLeast(0L))
     }
@@ -1130,7 +1144,7 @@ object PlaybackManager {
                     context.getString(R.string.playback_error_file_missing) + "\n" + (book.relativePath ?: "")
                 return@startLoad
             }
-            silenceHeldBook()
+            silenceHeldBook(load)
             val found = resolveBook(context, book, load)
             if (found != null) {
                 connectedPlayer() // a book opened from a widget or a link can be ready before it, as the app starts
@@ -1178,7 +1192,8 @@ object PlaybackManager {
      * Stops the book before as another one is asked for, as iOS does. Its place is saved as it stops. A paused one is
      * paused again: headphones unplugged from now on are told apart from the last time (forgetPlay).
      */
-    private fun silenceHeldBook() {
+    private fun silenceHeldBook(load: Load) {
+        load.silenced = true
         player?.pause()
     }
 
@@ -1192,16 +1207,11 @@ object PlaybackManager {
         val playable: PlayableItem,
         val files: List<MediaItem>,
         val speed: Float,
-        /** When another device last played it, if it goes on from there: smart rewind counts from then */
-        val playedElsewhereAt: Long? = null,
-    ) {
-        /** The saved whole-book time in the player's coordinates (file + offset). For a single BOOK it's the offset. */
-        val start: BoundTimeline.PlayerPosition
-            get() {
-                val positionMs = (item.currentTime * 1000).toLong()
-                return if (playable.isBoundBook) playable.timeline.toLocal(positionMs) else BoundTimeline.PlayerPosition(0, positionMs)
-            }
-    }
+    )
+
+    /** A whole-book time in the player's coordinates (file + offset). For a single BOOK it's the offset. */
+    private fun PlayableItem.filePosition(wholeBookMs: Long): BoundTimeline.PlayerPosition =
+        if (isBoundBook) timeline.toLocal(wholeBookMs) else BoundTimeline.PlayerPosition(0, wholeBookMs)
 
     /** Gathers the backing items, back-fills any missing artwork, then builds the playback model. Null: nothing to play. */
     private suspend fun resolveBook(context: Context, book: LibraryItemEntity, load: Load): ResolvedBook? {
@@ -1225,7 +1235,7 @@ object PlaybackManager {
             FinishedPolicy.isAtEnd(newer.currentTime, item.duration), false, load.isAutoplay, autoplayRestartFinished
         )
         load.unfinishes = fromStart || !newer.isFinished
-        return ResolvedBook(if (fromStart) startedOver(item) else item, found.playable, found.files, found.speed, newer.playedAtMs)
+        return ResolvedBook(if (fromStart) startedOver(item) else item, found.playable, found.files, found.speed)
     }
 
     /**
@@ -1256,22 +1266,23 @@ object PlaybackManager {
      */
     private fun putInPlayer(load: Load, found: ResolvedBook) {
         val p = player ?: return
-        val before = _currentPlayable.value
         val play = _waitingPlay.value
         loading = null
         held = load
-        if (before?.uuid != found.playable.uuid) lastPauseTime = 0 // the book before's pause: this one doesn't rewind for it
-        found.playedElsewhereAt?.let { lastPauseTime = it }
         _isTransitioning.value = true
         _currentItem.value = found.item
         _currentPlayable.value = found.playable
         // BOUND books expose a whole-book timeline to the session; single books pass through.
         _currentTimeline.value = if (found.playable.isBoundBook) found.playable.timeline else null
+        val savedMs = (found.item.currentTime * 1000).toLong()
+        val positionMs = if (play) rewound(savedMs, found.item.lastPlayDate) else savedMs
+        // Paused before it's heard, and played again, it doesn't go back once more
+        if (play) found.item.lastPlayDate = System.currentTimeMillis()
         // Whole-book, for the UI: the player isn't ready on it yet
-        _positionMs.value = (found.item.currentTime * 1000).toLong()
+        _positionMs.value = positionMs
         _playbackSpeed.value = found.speed
 
-        val start = found.start
+        val start = found.playable.filePosition(positionMs)
         p.setMediaItems(found.files, start.mediaItemIndex, start.positionMs)
         p.prepare()
         if (play) {
@@ -1292,7 +1303,12 @@ object PlaybackManager {
             ?.let { showAsCurrent(context, it, positionMs = currentWholeBookMs()) }
         loading = null
         _isTransitioning.value = false
-        if (_waitingPlay.value && load.interrupted) player?.play() else setWaitingPlay(false)
+        if (_waitingPlay.value && load.interrupted) {
+            if (load.silenced) goOnRewound()
+            player?.play()
+        } else {
+            setWaitingPlay(false)
+        }
     }
 
     /** Makes [item] the book the app shows, at the whole-book [positionMs], and the one it opens with next time */
@@ -1476,23 +1492,23 @@ object PlaybackManager {
         check = scope.launch {
             val newer = newerPlay(book)
             if (!_waitingPlay.value) return@launch // paused meanwhile: the next play asks again
-            if (newer != null) {
-                moveHeldBook(book, newer.currentTime, newer.isFinished)
-                lastPauseTime = newer.playedAtMs // smart rewind counts from when that device stopped
-            } else if (ended && book.lastPlayDate == lastPlayed) { // not sought meanwhile
-                moveHeldBook(book, book.duration, finished = true)
+            val at = when {
+                newer != null -> goOnFrom(book, newer.currentTime, newer.isFinished)
+                ended && book.lastPlayDate == lastPlayed -> goOnFrom(book, book.duration, finished = true) // not sought meanwhile
+                else -> null
             }
+            goOnRewound(at, newer?.playedAtMs ?: book.lastPlayDate)
             p.play()
         }
     }
 
-    /** Has [book] go on from [at], as a seek by the user, which saves it. Left at its end, it starts over, as on iOS. */
-    private fun moveHeldBook(book: LibraryItemEntity, at: Double, finished: Boolean) {
+    /** Has [book] go on from [at], and says where that is in whole-book ms. Left at its end, it starts over, as on iOS. */
+    private fun goOnFrom(book: LibraryItemEntity, at: Double, finished: Boolean): Long {
         val fromStart = FinishedPolicy.isAtEnd(at, book.duration)
         held.unfinishes = fromStart || !finished
         book.isFinished = !held.unfinishes
         SleepTimerManager.rearmEndOfChapter()
-        seekWholeBook(if (fromStart) 0 else (at * 1000).toLong())
+        return if (fromStart) 0 else (at * 1000).toLong()
     }
 
     /** iOS restarts the last sleep timer when the user plays, a book just picked included; never for an autoplay */

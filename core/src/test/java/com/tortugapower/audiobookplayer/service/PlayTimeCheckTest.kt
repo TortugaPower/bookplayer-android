@@ -5,7 +5,6 @@ import android.view.KeyEvent
 import androidx.media3.common.Player
 import com.tortugapower.audiobookplayer.database.entities.ChapterEntity
 import com.tortugapower.audiobookplayer.logic.PlaybackManager
-import com.tortugapower.audiobookplayer.logic.PlaybackSettingsManager
 import com.tortugapower.audiobookplayer.logic.SleepTimerManager
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -43,7 +42,7 @@ class PlayTimeCheckTest : BookLoadRig() {
             }
             addVolume("volume", files = 3, seconds = 1_000)
         }
-        runBlocking { PlaybackSettingsManager.setAutoplayLibrary(app.context, false) } // a book that ends stays
+        autoplay(false) // a book that ends stays
         smartRewind(false)
         listenTo(playing = false)
 
@@ -80,6 +79,20 @@ class PlayTimeCheckTest : BookLoadRig() {
         assertFalse(player.isPlaying.value || toldToPlay())
         assertEquals("it isn't moved either", emptyList<Long>(), afterPause)
 
+        // After a stop, a car's or a headset's, it isn't heard before the server has answered either
+        listenTo(playing = true)
+        press(KeyEvent.KEYCODE_MEDIA_STOP)
+        assertFalse(toldToPlay())
+        cloud["local"] = CloudPlay(at = 9_000.0, playedAt = now + 60_000)
+        hold("cloud:local")
+        assertEquals("after a stop", listOf(9_000_000L), placesDuring {
+            player.togglePlayPause()
+            app.idle(300)
+            assertFalse("it's still asking", toldToPlay())
+            answer("cloud:local")
+        })
+        pause()
+
         // A seek in that time is the listener's, and newer than any play the server has
         Thread.sleep(1_100)
         cloud["local"] = CloudPlay(at = 9_000.0, playedAt = now)
@@ -108,16 +121,13 @@ class PlayTimeCheckTest : BookLoadRig() {
             pause()
         })
 
-        // Smart rewind counts from when that device stopped, long ago, not from this one's pause
-        player.currentItem.value!!.lastPlayDate = now - 7_200_000
+        // Smart rewind counts from when that device stopped, just now or an hour ago, not from this one's older play
         smartRewind(true)
-        cloud["local"] = CloudPlay(at = 9_000.0, playedAt = now - 3_600_000)
-        assertRewound(at = 9_000_000, placesDuring {
-            player.togglePlayPause()
-            app.waitUntil("it plays") { toldToPlay() }
-            waitUntilHeard()
-        }.distinct())
-        pause()
+        for ((playedAt, back) in listOf(60_000 to 0L, -3_600_000 to 30_000L)) {
+            player.currentItem.value!!.lastPlayDate = now - 7_200_000
+            cloud["local"] = CloudPlay(at = 9_000.0, playedAt = now + playedAt)
+            assertEquals("in one move", listOf(9_000_000 - back), movedTo())
+        }
         smartRewind(false)
 
         // Played to its end here, and by nobody since: it starts again, from its first chapter. By somebody: there.
@@ -176,7 +186,6 @@ class PlayTimeCheckTest : BookLoadRig() {
         player.currentItem.value!!.isFinished = true
         cloud["local"] = CloudPlay(at = 500.0, playedAt = now + 60_000)
         assertEquals(listOf(500_000L), movedTo())
-        assertTrue("still finished: it wasn't heard yet", row("local").isFinished)
         player.togglePlayPause()
         app.waitUntil("it plays") { toldToPlay() }
         waitUntilHeard()

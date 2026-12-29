@@ -13,6 +13,10 @@ class SmartRewindTest {
         assertEquals(8_000L, PlaybackManager.smartRewindMs(pauseSecs = 60, limitSecs = 30, timeInChapterMs = 600_000))
     }
 
+    @Test fun `not after a moment`() {
+        assertEquals(0L, PlaybackManager.smartRewindMs(pauseSecs = 1, limitSecs = 30, timeInChapterMs = 600_000))
+    }
+
     @Test fun `never more than the limit`() {
         assertEquals(30_000L, PlaybackManager.smartRewindMs(pauseSecs = 3_600, limitSecs = 30, timeInChapterMs = 600_000))
     }

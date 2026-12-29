@@ -112,6 +112,7 @@ class BookTimelinePlayer(
 
     override fun handleStop(): ListenableFuture<*> {
         onPlayWhenReady(false)
+        wrapped.pause() // a stop leaves it told to play, and the next play would start before anybody asks where from
         return super.handleStop()
     }
 

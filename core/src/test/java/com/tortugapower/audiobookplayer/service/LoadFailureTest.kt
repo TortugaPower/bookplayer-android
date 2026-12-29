@@ -50,6 +50,16 @@ class LoadFailureTest : BookLoadRig() {
             assertEquals("not-streamed", player.currentItem.value?.uuid)
             assertNull("nothing plays instead", app.loaded())
         }
+        // Over one that plays, it's refused before that one is silenced: it plays on where it is, and doesn't go back
+        listenTo(playing = true)
+        player.clearPlaybackError()
+        runBlocking { app.database.libraryDao().run { updateItem(getItemById("local")!!.copy(lastPlayDate = 0)) } }
+        assertEquals(emptyList<Long>(), placesDuring {
+            app.play("not-streamed")
+            waitUntilSaid()
+            app.idle(300)
+        })
+        assertTrue("and plays on", loadedToPlay("local"))
         assertFalse("nor counts as a book listened to", runBlocking { PlaybackSettingsManager.getAskReview(app.context).first() })
         signIn()
         player.clearPlaybackError()
