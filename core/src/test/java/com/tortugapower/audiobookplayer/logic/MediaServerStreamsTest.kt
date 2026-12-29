@@ -403,6 +403,10 @@ class MediaServerStreamsTest {
 
         assertEquals(setOf("b1") to emptySet<String>(), lookup.noFile to lookup.serverMissing)
         assertEquals(listOf(home), abs.lookups)
+
+        // Its other address says so for the dead one: a download doesn't wait for that one
+        val gone = lookUpAt(home, home to isAway, moved to hasNot, users = mapOf(home to "u1", moved to "u1"))
+        assertEquals(setOf("b1") to emptySet<String>(), gone.noFile to gone.unreachable)
     }
 
     /** Its item ids come from the files' paths: two servers can share one */

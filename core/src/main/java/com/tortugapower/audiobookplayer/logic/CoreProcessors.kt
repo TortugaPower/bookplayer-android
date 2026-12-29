@@ -1078,6 +1078,7 @@ class ExternalUpdateProcessor(
         val type = ExternalServiceUtils.serviceTypeFor(providerName) ?: return true
         val servers = sessions.servers.allServers.first()
         val candidates = ExternalServiceUtils.candidates(servers, type, hostIdStr)
+        val isItsOwn = ExternalServiceUtils.serverForHost(servers, type, hostIdStr) != null
         // The one that has the item takes it: any other AudiobookShelf answers 404 and changes nothing
         val done = candidates.map { server ->
             try {
@@ -1085,7 +1086,8 @@ class ExternalUpdateProcessor(
                     push(ready, providerId, currentTime, percentCompleted, lastPlayDate)
                         .also { if (it.code() == 401) throw SessionExpiredException(ready.id) }
                 }
-                if (response.isSuccessful) return true
+                // Gone from its own server at one address, it's gone at the others, though they may not answer
+                if (response.isSuccessful || (isItsOwn && response.code() == 404)) return true
                 handleResponse(providerName, response)
             } catch (e: CancellationException) {
                 throw e
@@ -1098,7 +1100,7 @@ class ExternalUpdateProcessor(
                 false
             }
         }
-        if (ExternalServiceUtils.serverForHost(servers, type, hostIdStr) == null) {
+        if (!isItsOwn) {
             // Server was removed by the user, or none here is known to have the book: retried until one that may not
             // even have it answers, the task might never end (iOS too)
             Log.e("ExternalUpdateProcessor", "❌ No server here took the progress for provider '$providerName' and hostId '$hostIdStr'. Discarding task.")

@@ -95,12 +95,12 @@ object MediaServerStreams {
             if (members.isEmpty()) continue
             val type = ExternalServiceUtils.serviceTypeFor(owner.resource.providerName) ?: continue
             val hostId = owner.resource.hostId
-            val answer = firstWithFiles(ExternalServiceUtils.candidates(saved, type, hostId)) { server ->
+            val isItsOwn = ExternalServiceUtils.serverForHost(saved, type, hostId) != null
+            val answer = firstThatSettles(ExternalServiceUtils.candidates(saved, type, hostId), isItsOwn) { server ->
                 given[server.id] ?: ask(server, owner.resource.providerId, sessions, serviceFor(type), timeoutMs)
                     .also { if (it is Answer.Expired || it is Answer.Unreachable) given[server.id] = it }
             }
             // Nobody has it, and its own server isn't here to say so
-            val isItsOwn = ExternalServiceUtils.serverForHost(saved, type, hostId) != null
             if ((answer == null || answer.isEmpty) && !isItsOwn) {
                 members.mapTo(serverMissing) { it.uuid }
                 continue
@@ -148,12 +148,18 @@ object MediaServerStreams {
     }
 
     /**
-     * Asks [servers] at once, and the first with files is the item's server: who has it is waited for, not everyone. With
-     * none, a server that couldn't tell may be the one, so it goes before the ones that don't have it. Null without servers.
+     * Asks [servers] at once, and the first with files is the item's server: who has it is waited for, not everyone. The
+     * item's own server ([isItsOwn]) has the last word at any of its addresses, even to say that it's gone. With none, a
+     * server that couldn't tell may be the one, so it goes before the ones that don't have it. Null without servers.
      */
-    private suspend fun firstWithFiles(servers: List<ExternalServerEntity>, ask: suspend (ExternalServerEntity) -> Answer): Answer? {
+    private suspend fun firstThatSettles(
+        servers: List<ExternalServerEntity>,
+        isItsOwn: Boolean,
+        ask: suspend (ExternalServerEntity) -> Answer,
+    ): Answer? {
         val answers = mutableListOf<Answer>()
-        return servers.map { flow { emit(ask(it)) } }.merge().onEach { answers += it }.firstOrNull { it is Answer.Files && !it.isEmpty }
+        return servers.map { flow { emit(ask(it)) } }.merge().onEach { answers += it }
+            .firstOrNull { it is Answer.Files && (isItsOwn || !it.isEmpty) }
             ?: answers.find { it is Answer.Expired }
             ?: answers.find { it is Answer.Unreachable }
             ?: answers.find { it is Answer.Refused }
