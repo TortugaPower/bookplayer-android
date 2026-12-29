@@ -83,6 +83,8 @@ works until it expires, so wait that long before expecting the alert (steps 12 a
     itself, and signed in, the book plays. Not with the server's library opening over it.
 21. The same with an address that doesn't answer: the address screen, filled in, with the error. Correct it and sign in:
     the book plays, and playing it later doesn't ask again.
+    An ABS book found that way is asked for on every ABS server signed in to: with a second one that doesn't have it, it
+    plays all the same, downloads, and its progress reaches its own server.
 22. A Jellyfin book: Connect opens the empty form, and signed in, the book plays. With the server on the account (below),
     only the password is left.
 
@@ -94,6 +96,8 @@ works until it expires, so wait that long before expecting the alert (steps 12 a
     not, and its streamed book asks to connect it. Closing and opening either app doesn't bring it back.
 25. The same with B in airplane mode, back online later. Then add it again on A: B lists it with Sign In.
 26. Signed out of BookPlayer, or without a subscription, removing one says nothing of other devices, and they keep it.
-    The same with one of two addresses of a Jellyfin server on the same phone.
+    The same with one of two addresses of a server on the same phone, Jellyfin or ABS.
 27. Install 1.5.0 on B with a server signed in, remove that server on A, then update B: it goes from B, and stays away
     on A.
+28. A server that moved: A and B signed in at its address, log out on A and add it at another one. B keeps its row; Delete
+    there says nothing of other devices, A stays signed in, and B lists the new address with Sign In.

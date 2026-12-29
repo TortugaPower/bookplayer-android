@@ -486,7 +486,7 @@ class ConnectionFlowViewModel(
             ExternalServerSaver.SignIn(
                 type = type,
                 // One of the account's keeps the name it has there
-                name = startedFrom?.takeIf { it.id == 0L }?.name?.ifBlank { null } ?: result.name ?: fallbackName,
+                name = startedFrom?.takeIf { it.id == 0L }?.let(ExternalServiceUtils::givenName) ?: result.name ?: fallbackName,
                 url = url,
                 username = username,
                 token = result.token,
@@ -495,7 +495,6 @@ class ConnectionFlowViewModel(
                 userId = result.userId,
                 replacingId = startedFrom?.id,
                 refreshToken = result.refreshToken,
-                startedFrom = startedFrom?.let { it.oldAddresses.orEmpty() + it.url }.orEmpty(),
             )
         )
         saved.staleTokenToRevoke?.let(revokeStaleToken)

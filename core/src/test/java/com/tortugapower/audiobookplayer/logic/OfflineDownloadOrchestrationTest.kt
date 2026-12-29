@@ -204,7 +204,7 @@ private class FakeSyncTaskRepository(private val pending: SyncTaskEntity? = null
 private class FakeLibraryRepository(private val lookupDelayMs: Long = 0, private val slowUuids: Set<String>? = null) : LibraryRepository {
     override suspend fun resolveStreamingUrl(item: LibraryItemEntity): LibraryItemEntity = item
     override suspend fun externalStreamUrlFor(item: LibraryItemEntity): String? = null
-    override suspend fun externalStreamUrlsFor(items: List<LibraryItemEntity>, onSessionExpired: ((serverId: Long) -> Unit)?): Map<String, String> {
+    override suspend fun externalStreamUrlsFor(items: List<LibraryItemEntity>, onLookup: ((MediaServerStreams.Lookup) -> Unit)?): Map<String, String> {
         if (slowUuids == null || items.any { it.uuid in slowUuids }) kotlinx.coroutines.delay(lookupDelayMs)
         return emptyMap()
     }

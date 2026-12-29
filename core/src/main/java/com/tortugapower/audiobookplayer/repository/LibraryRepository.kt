@@ -2,6 +2,7 @@ package com.tortugapower.audiobookplayer.repository
 
 import com.tortugapower.audiobookplayer.database.entities.BookmarkEntity
 import com.tortugapower.audiobookplayer.database.entities.LibraryItemEntity
+import com.tortugapower.audiobookplayer.logic.MediaServerStreams
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -151,9 +152,9 @@ interface LibraryRepository {
 
     /**
      * [externalStreamUrlFor] for several items, keyed by uuid (items no server can serve are absent): a
-     * streamed volume's books cost one server lookup together. [onSessionExpired] runs when a server
-     * rejected its stored token.
+     * streamed volume's books cost one server lookup together. [onLookup] gets all that the servers
+     * said, for the items without a URL.
      */
-    suspend fun externalStreamUrlsFor(items: List<LibraryItemEntity>, onSessionExpired: ((serverId: Long) -> Unit)? = null): Map<String, String> =
+    suspend fun externalStreamUrlsFor(items: List<LibraryItemEntity>, onLookup: ((MediaServerStreams.Lookup) -> Unit)? = null): Map<String, String> =
         items.mapNotNull { item -> externalStreamUrlFor(item)?.let { item.uuid to it } }.toMap()
 }

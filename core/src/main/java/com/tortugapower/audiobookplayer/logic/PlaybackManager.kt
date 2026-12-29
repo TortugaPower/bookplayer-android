@@ -163,6 +163,15 @@ object PlaybackManager {
          */
         @Volatile
         var expiredServerId: Long? = null
+
+        /** Whether its server isn't on this phone ([MediaServerStreams.Lookup.serverMissing]). Said as the one above is. */
+        @Volatile
+        var serverMissing = false
+
+        fun note(lookup: MediaServerStreams.Lookup) {
+            lookup.expiredServerId?.let { expiredServerId = it }
+            if (lookup.serverMissing.isNotEmpty()) serverMissing = true
+        }
     }
 
     /** The load of the book the app shows */
@@ -219,10 +228,11 @@ object PlaybackManager {
         /** The saved server to sign in to again; null when that wouldn't help */
         val expiredServerId: Long?,
         val connectionLost: Boolean,
+        val serverMissing: Boolean,
     )
 
     @Volatile
-    private var lastFailure = StreamFailure(expiredServerId = null, connectionLost = false)
+    private var lastFailure = StreamFailure(expiredServerId = null, connectionLost = false, serverMissing = false)
 
     /**
      * From the session service, whose player has the error's causes, before the controller's onPlayerError here.
@@ -231,7 +241,8 @@ object PlaybackManager {
      */
     internal fun noteStreamFailure(expiredServerId: Long?, connectionLost: Boolean) {
         remoteChapterAttempts.clear() // the server that didn't play a book didn't give its chapters either
-        lastFailure = StreamFailure(expiredServerId ?: held.expiredServerId.takeUnless { connectionLost }, connectionLost)
+        lastFailure =
+            StreamFailure(expiredServerId ?: held.expiredServerId.takeUnless { connectionLost }, connectionLost, held.serverMissing)
     }
 
     private var repository: LibraryRepository? = null
@@ -647,7 +658,7 @@ object PlaybackManager {
                         // asked for afterwards retries it, and that one alerts.
                         if (!playRequested) return
                         val book = _currentItem.value ?: return
-                        scope.launch { sayItCannotPlay(appContext, book, failure.expiredServerId, failure.connectionLost) }
+                        scope.launch { sayItCannotPlay(appContext, book, failure.expiredServerId, failure.serverMissing, failure.connectionLost) }
                     }
                 })
 
@@ -1216,7 +1227,7 @@ object PlaybackManager {
             // book loads it again and surfaces the right dialog then.
             val alerts = _playIntent.value.waits
             giveUpLoad(context)
-            if (alerts) sayItCannotPlay(context, book, load.expiredServerId)
+            if (alerts) sayItCannotPlay(context, book, load.expiredServerId, load.serverMissing)
         }
         // Resolving the book re-seeds the same position once the timeline is known.
         showAsCurrent(context, shown, positionMs = (shown.currentTime * 1000).toLong())
@@ -1228,6 +1239,7 @@ object PlaybackManager {
         context: Context,
         item: LibraryItemEntity,
         expiredServerId: Long?,
+        serverMissing: Boolean,
         connectionLost: Boolean = false,
     ) {
         if (expiredServerId != null) {
@@ -1239,7 +1251,7 @@ object PlaybackManager {
         val book = getRepository(context).getItemById(item.uuid) ?: item
         // Cross-device external item with no matching local server: the connect-your-server prompt
         // INSTEAD of the generic error (never both).
-        val missing = missingExternalServerPrompt(context, book, processedDir, connectionLost)
+        val missing = missingExternalServerPrompt(serverMissing, book, processedDir, connectionLost)
         if (missing != null) {
             _missingExternalServer.value = missing
         } else {
@@ -1428,18 +1440,15 @@ object PlaybackManager {
      * connection, so its cloud link may have a file after all.
      */
     private suspend fun missingExternalServerPrompt(
-        context: Context,
+        serverMissing: Boolean,
         item: LibraryItemEntity,
         processedDir: File,
         connectionLost: Boolean = false,
     ): ExternalServiceUtils.MissingServer? = withContext(Dispatchers.IO) {
         val hasLocalFile = item.relativePath?.let { File(processedDir, it).exists() } == true
-        val servers = com.tortugapower.audiobookplayer.repository.ExternalServerRepository(
-            AppDatabase.getDatabase(context).externalServerDao()
-        )
         // Pure decision lives in ExternalServiceUtils (testable without this singleton).
         ExternalServiceUtils.missingServerPrompt(
-            servers, item.externalResources, hasLocalFile,
+            serverMissing, item.externalResources, hasLocalFile,
             hasRemoteUrl = !item.remoteURL.isNullOrEmpty(),
             connectionLost = connectionLost,
         )
@@ -1979,24 +1988,24 @@ object PlaybackManager {
 
     /**
      * Saves each not-downloaded sub-book's media-server URL, in one lookup per streamed volume: buildBound
-     * reads sub-books back from the database. Local-only (the URL is never synced). [onSessionExpired] runs
-     * when a server's session is over. Returns the uuids that got one.
+     * reads sub-books back from the database. Local-only (the URL is never synced). [onLookup] gets
+     * what the servers said. Returns the uuids that got one.
      */
     private suspend fun saveSubStreams(
         context: Context,
         repo: LibraryRepository,
         subItems: List<LibraryItemEntity>,
         processedDir: File,
-        onSessionExpired: (serverId: Long) -> Unit,
+        onLookup: (MediaServerStreams.Lookup) -> Unit,
     ): Set<String> {
         val remote = subItems.filter { sub -> sub.relativePath?.let { File(processedDir, it).isFile } != true }
-        val urls = repo.externalStreamUrlsFor(remote, onSessionExpired)
+        val urls = repo.externalStreamUrlsFor(remote, onLookup)
         val dao = AppDatabase.getDatabase(context).libraryDao()
         urls.forEach { (uuid, url) -> dao.updateLinks(uuid, url, artworkURL = null) }
         return urls.keys
     }
 
-    /** A media server whose session is over while looking up what to stream is noted in [load], for if the book fails */
+    /** What the media servers said while looking up what to stream is noted in [load], for if the book fails */
     private suspend fun refreshRemoteUrlsIfNecessary(
         context: Context,
         item: LibraryItemEntity,
@@ -2004,7 +2013,6 @@ object PlaybackManager {
         processedDir: File,
         load: Load
     ): LibraryItemEntity {
-        val onSessionExpired: (Long) -> Unit = { serverId -> load.expiredServerId = serverId }
         val repo = getRepository(context)
         val isLocal = if (isBound) {
             val subItems = repo.getItemsInPathSync(item.relativePath ?: "")
@@ -2026,7 +2034,7 @@ object PlaybackManager {
             // both purposes: a non-null URL IS the "a saved server can serve this" signal the
             // media-server-first branch below keys on (no second server read + token decrypt). A bound
             // book has no file of its own: its sub-books are resolved below.
-            val externalUrl = if (isBound) null else repo.externalStreamUrlsFor(listOf(item), onSessionExpired)[item.uuid]
+            val externalUrl = if (isBound) null else repo.externalStreamUrlsFor(listOf(item), load::note)[item.uuid]
             val resolvedItem = item.also { if (externalUrl != null) it.remoteURL = externalUrl }
             // The fresh links are stored as links only, never by writing the book back (LibraryDao.updateLinks): the
             // re-read below then has them, with the position as it is now
@@ -2066,7 +2074,7 @@ object PlaybackManager {
                             }
                         },
                         booksIn = { path -> repo.getItemsInPathSync(path) },
-                        saveStreams = { books -> saveSubStreams(context, repo, books, processedDir, onSessionExpired) },
+                        saveStreams = { books -> saveSubStreams(context, repo, books, processedDir, load::note) },
                         saveLinks = saveLinks,
                     ).refresh(resolvedItem.relativePath ?: "")
                     android.util.Log.d("PlaybackManager", "✅ Refreshed remote URLs for bound item sub-books")

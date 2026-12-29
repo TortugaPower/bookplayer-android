@@ -80,7 +80,7 @@ abstract class BookLoadRig {
                 held[book]?.await()
                 return when {
                     book in signedOut -> MockResponse().setResponseCode(401)
-                    path.startsWith("/api/items/") -> MockResponse().setBody(PlaybackTestApp.expandedItem(book))
+                    path.startsWith("/api/items/") && book in streamed -> MockResponse().setBody(PlaybackTestApp.expandedItem(book))
                     else -> MockResponse().setResponseCode(404)
                 }
             }

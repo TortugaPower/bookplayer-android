@@ -32,7 +32,10 @@ class ExpiredStreamTest {
     @Volatile private var signedIn = false
 
     /** The books of "Home", whose session is over: nothing it's asked gets another answer than 401 */
-    private val expired = listOf("at-launch", "tapped", "in-the-cloud-only-by-name", "cloud-unreachable")
+    private val expired = listOf("at-launch", "tapped", "in-the-cloud-only-by-name", "cloud-unreachable", "added-before-it-moved")
+
+    /** The books of a server that isn't set up here */
+    private val elsewhere = listOf("on-another-phone", "cloud-unreachable-elsewhere")
 
     @After fun tearDown() = server.shutdown()
 
@@ -72,6 +75,14 @@ class ExpiredStreamTest {
         assertEquals(listOf("connect https://elsewhere.example.com for on-another-phone"), alertsAfterPlaying("on-another-phone"))
         // …unless the phone couldn't reach the cloud: it may have one then, as a volume's files do after an upload
         assertEquals(listOf("error"), alertsAfterPlaying("cloud-unreachable-elsewhere"))
+
+        // Added before Home moved, so at another address. While its session is over, it's the sign-in that's missing…
+        assertEquals(listOf("1 added-before-it-moved"), alertsAfterPlaying("added-before-it-moved"))
+        // …and signed in again, it plays from there
+        signedIn = true
+        assertEquals(emptyList<String>(), alertsAfterPlaying("added-before-it-moved"))
+        assertTrue(app.isPlaying("added-before-it-moved"))
+        assertTrue(file("added-before-it-moved")!!.path!!.startsWith("/home/"))
     }
 
     /** Everything said for one tap, each closed as soon as it's up, as someone quick does */
@@ -108,6 +119,7 @@ class ExpiredStreamTest {
                     path.startsWith("/cloud/file/cloud-unreachable") -> MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
                     path == "/v1/library" -> cloudLink(request.requestUrl!!.queryParameter("relativePath")!!.removeSuffix(".m4b"))
                     path.startsWith("/home/") && book in expired && !signedIn -> MockResponse().setResponseCode(401)
+                    book in elsewhere -> MockResponse().setResponseCode(404)
                     path.endsWith("/file/1") && book == "forbidden" -> MockResponse().setResponseCode(403)
                     path.endsWith("/file/1") -> MockResponse().setBody(Buffer().write(PlaybackTestApp.streamedSound))
                     book.isNotEmpty() -> MockResponse().setBody(PlaybackTestApp.expandedItem(book))
@@ -123,10 +135,8 @@ class ExpiredStreamTest {
                 ExternalServerEntity(id = 1, name = "Home", type = ExternalServiceType.AUDIOBOOKSHELF, url = home, token = "token")
             )
         }
-        (expired + "forbidden").forEach { app.addStreamed(it, at = 700.0, serverUrl = home, played = true) }
-        listOf("on-another-phone", "cloud-unreachable-elsewhere").forEach {
-            app.addStreamed(it, at = 700.0, serverUrl = "https://elsewhere.example.com")
-        }
+        (expired + "forbidden" - "added-before-it-moved").forEach { app.addStreamed(it, at = 700.0, serverUrl = home, played = true) }
+        (elsewhere + "added-before-it-moved").forEach { app.addStreamed(it, at = 700.0, serverUrl = "https://elsewhere.example.com") }
         app.start(lastPlayed)
     }
 

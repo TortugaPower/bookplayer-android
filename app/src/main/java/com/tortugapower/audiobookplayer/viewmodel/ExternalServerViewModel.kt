@@ -45,7 +45,7 @@ class ExternalServerViewModel(
         val trimmed = name.trim()
         if (trimmed.isEmpty() || trimmed == server.name) return
         viewModelScope.launch {
-            repository.updateServer(server.id) { it.copy(name = trimmed) }?.let { syncedServers.put(it) }
+            repository.updateServer(server.id) { it.copy(name = trimmed) }?.let { syncedServers.rename(it) }
         }
     }
 

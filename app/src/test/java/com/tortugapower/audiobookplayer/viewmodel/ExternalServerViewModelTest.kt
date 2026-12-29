@@ -105,7 +105,7 @@ class ExternalServerViewModelTest {
     @Test fun `the account's other servers are listed apart, and leave with the ones removed here`() = runTest(dispatcher) {
         val here = saved()
         syncedServers.put(here)
-        syncedServers.put(here.copy(name = "Work", url = "https://work.example.com", stableId = null))
+        syncedServers.put(here.copy(name = "Work", url = "https://work.example.com", userId = "u2"))
         val vm = ExternalServerViewModel(repository, syncedServers)
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.offered.collect {} }
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.servers.collect {} }
@@ -113,7 +113,7 @@ class ExternalServerViewModelTest {
         assertEquals(listOf("Work" to 0L), vm.offered.value.map { it.name to it.id })
         assertEquals(true, vm.removesEverywhere(here))
         // Saved here at another address too, only the one goes
-        val home = repository.saveServer(here.copy(id = 0, url = "http://192.168.1.10", oldAddresses = listOf("https://abs.example.com")))
+        val home = repository.saveServer(here.copy(id = 0, url = "http://192.168.1.10"))
         advanceUntilIdle()
         assertEquals(false, vm.removesEverywhere(here))
         repository.deleteServer(repository.getServerById(home)!!)
