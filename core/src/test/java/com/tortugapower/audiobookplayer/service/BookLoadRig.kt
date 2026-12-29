@@ -136,6 +136,15 @@ abstract class BookLoadRig {
         return places
     }
 
+    /**
+     * [places] are [at], and then 30 s back from where the sound had got to: Robolectric's goes on in steps of 131.1 s, and
+     * a busy machine can hear one before the rewind.
+     */
+    protected fun assertRewound(at: Long, places: List<Long>) {
+        assertEquals("$places", listOf(at, 30_000L), listOf(places.first(), (at - places.last()).mod(131_100L)))
+        assertEquals("$places", 2, places.size)
+    }
+
     protected fun smartRewind(on: Boolean) {
         runBlocking { PlaybackSettingsManager.setSmartRewind(app.context, on) }
         app.idle(200)

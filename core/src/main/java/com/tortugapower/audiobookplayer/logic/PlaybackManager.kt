@@ -1469,6 +1469,7 @@ object PlaybackManager {
         val p = player ?: return
         // Read before the wait, which shows the player as buffering
         val ended = p.playbackState == Player.STATE_ENDED
+        val lastPlayed = book.lastPlayDate
         if (p.playbackState == Player.STATE_IDLE) p.prepare()
         setWaitingPlay(true)
         check?.cancel()
@@ -1478,7 +1479,7 @@ object PlaybackManager {
             if (newer != null) {
                 moveHeldBook(book, newer.currentTime, newer.isFinished)
                 lastPauseTime = newer.playedAtMs // smart rewind counts from when that device stopped
-            } else if (ended) {
+            } else if (ended && book.lastPlayDate == lastPlayed) { // not sought meanwhile
                 moveHeldBook(book, book.duration, finished = true)
             }
             p.play()

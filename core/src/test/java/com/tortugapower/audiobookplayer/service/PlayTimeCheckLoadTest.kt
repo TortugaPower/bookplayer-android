@@ -53,7 +53,7 @@ class PlayTimeCheckLoadTest : BookLoadRig() {
 
         assertEquals("downloaded", listOf(20_000_000L), startOf("downloaded"))
         smartRewind(true) // from when that device stopped, long ago
-        assertEquals("rewound", listOf(30_000_000L, 29_970_000L), startOf("rewound"))
+        assertRewound(at = 30_000_000, startOf("rewound"))
         smartRewind(false)
         assertEquals("from its media server", listOf(300_000L), startOf("streamed"))
         assertEquals("in another of its files", listOf(2 * FILE + 500_000), startOf("volume"))

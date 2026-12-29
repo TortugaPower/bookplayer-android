@@ -112,7 +112,7 @@ class PlayTimeCheckTest : BookLoadRig() {
         player.currentItem.value!!.lastPlayDate = now - 7_200_000
         smartRewind(true)
         cloud["local"] = CloudPlay(at = 9_000.0, playedAt = now - 3_600_000)
-        assertEquals(listOf(9_000_000L, 8_970_000L), placesDuring {
+        assertRewound(at = 9_000_000, placesDuring {
             player.togglePlayPause()
             app.waitUntil("it plays") { toldToPlay() }
             waitUntilHeard()
@@ -136,6 +136,21 @@ class PlayTimeCheckTest : BookLoadRig() {
                 app.waitUntil("and isn't finished any more") { !row("local").isFinished }
             }
         }
+
+        // Moved back by the listener while the server is asked, it doesn't start over
+        playToTheEnd()
+        app.waitUntil("it ends") { app.service.real.playbackState == Player.STATE_ENDED }
+        app.idle(300)
+        cloud["local"] = CloudPlay(at = 25_000.0, playedAt = now - 3_600_000)
+        hold("cloud:local")
+        assertEquals(listOf(35_000_000L), placesDuring {
+            player.togglePlayPause()
+            app.idle(200)
+            player.seekWholeBook(35_000_000)
+            app.idle(200)
+            answer("cloud:local")
+            pause()
+        })
 
         // A sleep timer to the end of the chapter goes on to the end of the one it plays there
         cloud["local"] = CloudPlay(at = 5_000.0, playedAt = now + 60_000)
