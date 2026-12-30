@@ -91,6 +91,16 @@ class LoadFailureTest : BookLoadRig() {
             player.clearPlaybackError()
         }
 
+        // Another one was tapped first, and left for it: what the book before did is from before both
+        listenTo(playing = false)
+        tapSlow("refused")
+        app.play("empty")
+        waitUntilSaid()
+        app.idle(500)
+        player.clearPlaybackError()
+        assertLoadedPaused("two books that come to nothing, over a paused one", "local")
+        letAnswer("refused")
+
         // Another device's last book, which this phone can't play: nobody asked for it here
         listenTo(playing = false)
         hold("empty")

@@ -37,11 +37,11 @@ class SmartRewindPlayTest : BookLoadRig() {
     }
 
     @Test fun aPlayGoesBackFirstByHowLongAgoTheBookWasPlayed() {
-        start(lastPlayed = null, streamed = listOf("streamed", "slow", "slower")) {
+        start(lastPlayed = null, streamed = listOf("streamed", "slow", "slower", "called")) {
             app.addDownloaded("other", at = 5_000.0, seconds = 40_000)
             app.addDownloaded("new", at = 3_000.0, seconds = 40_000)
             app.addDownloaded("synced", at = 7_000.0, seconds = 40_000)
-            for (uuid in listOf("other", "synced", "slow", "slower")) {
+            for (uuid in listOf("other", "synced", "slow", "slower", "called")) {
                 runBlocking { app.database.libraryDao().run { updateItem(getItemById(uuid)!!.copy(lastPlayDate = hourAgo)) } }
             }
         }
@@ -89,6 +89,18 @@ class SmartRewindPlayTest : BookLoadRig() {
         player.currentItem.value!!.lastPlayDate = hourAgo
         assertEquals("a call", 1, placesDuring { loseTheSound(AudioManager.AUDIOFOCUS_GAIN) }.size)
 
+        // It still has it, and the listener plays: that takes the sound back, and goes back once, as any play
+        loseTheSound(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        player.pause()
+        app.idle(300)
+        player.currentItem.value!!.lastPlayDate = hourAgo
+        val left = player.currentWholeBookMs()
+        assertEquals("played during a call", listOf(left - 30_000), placesDuring {
+            player.togglePlayPause()
+            app.waitUntil("it plays") { toldToPlay() }
+            app.idle(300)
+        })
+
         // A stream that takes a while to buffer isn't left: it went back again each time it was about to be heard, and
         // buffered again for that, without end
         app.play("streamed")
@@ -100,6 +112,16 @@ class SmartRewindPlayTest : BookLoadRig() {
             player.togglePlayPause()
             app.idle(8_000)
         }.size)
+
+        // A call as a book loads: it went back for the play that waits
+        player.pause()
+        app.idle(300)
+        app.play("called")
+        app.waitUntil("it plays") { loadedToPlay("called") }
+        loseTheSound(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        app.waitUntil("it's loaded, silent") { app.service.real.playbackState == Player.STATE_READY }
+        app.idle(300)
+        assertEquals("a call before it's heard", emptyList<Long>(), placesDuring { loseTheSound(AudioManager.AUDIOFOCUS_GAIN) })
 
         // One that isn't ready yet: paused before it's heard and played again, it doesn't go back once more. And a place
         // picked by then is where it plays from.
