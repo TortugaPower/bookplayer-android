@@ -275,6 +275,7 @@ class ConnectionFlowViewModel(
         val refused = startedFrom?.token
         return repository.allServers.first()
             .filter { it.type == type && it.stableId.equals(stableId, ignoreCase = true) && it.token != refused }
+            .distinctBy { it.token }
             .mapNotNull { saved ->
                 val token = saved.token?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
                 val userId = capable.userIdFor(server.url, token, headersMap()) ?: return@mapNotNull null

@@ -61,6 +61,12 @@ class ExternalServerUpsertTest {
         assertNull(ExternalServerUpsert.rowToReplace(existing, incoming("https://abs.example.com", username = "someone-else", userId = "u1")))
     }
 
+    /** Else the old row would stay beside the new one, and go on asking to sign in */
+    @Test fun `legacy rows match the username however it's written`() {
+        val existing = listOf(row(1, "https://abs.example.com", username = "gianni", userId = null))
+        assertEquals(1L, ExternalServerUpsert.rowToReplace(existing, incoming("https://abs.example.com", username = "Gianni ", userId = "u1"))?.id)
+    }
+
     /** The moved-server case: the account match finds nothing at the new URL; the re-auth origin row must be replaced, keeping its id. */
     @Test fun `re-auth at an edited URL replaces the origin row when the account matches`() {
         val existing = listOf(row(1, "https://old.example.com"))
