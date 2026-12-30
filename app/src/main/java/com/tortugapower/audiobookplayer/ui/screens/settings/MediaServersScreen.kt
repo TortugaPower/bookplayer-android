@@ -39,6 +39,7 @@ fun MediaServersScreen(
 ) {
     val servers by viewModel.servers.collectAsState()
     val offered by viewModel.offered.collectAsState()
+    val addressOf by viewModel.addressOf.collectAsState()
     var connecting by remember { mutableStateOf<Pair<ExternalServiceType, ConnectionFlowMode>?>(null) }
     var removing by remember { mutableStateOf<ExternalServerEntity?>(null) }
     var showServerInfo by remember { mutableStateOf<ExternalServerEntity?>(null) }
@@ -80,6 +81,7 @@ fun MediaServersScreen(
                         type = type,
                         servers = servers.filter { it.type == type },
                         offered = offered.filter { it.type == type },
+                        addressOf = addressOf,
                         isEditing = isEditing,
                         onAddClick = { connecting = type to ConnectionFlowMode.AddServer },
                         onDeleteClick = { removing = it },
@@ -106,6 +108,7 @@ fun MediaServersScreen(
     removing?.let { server ->
         RemoveServerDialog(
             server = server,
+            address = addressOf(server),
             everywhere = viewModel.removesEverywhere(server),
             onRemove = {
                 viewModel.removeServer(server)
@@ -136,6 +139,7 @@ fun ServerTypeSection(
     type: ExternalServiceType,
     servers: List<ExternalServerEntity>,
     offered: List<ExternalServerEntity>,
+    addressOf: (ExternalServerEntity) -> String?,
     isEditing: Boolean,
     onAddClick: () -> Unit,
     onDeleteClick: (ExternalServerEntity) -> Unit,
@@ -177,6 +181,7 @@ fun ServerTypeSection(
                 servers.forEach { server ->
                     ServerItem(
                         server = server,
+                        address = addressOf(server),
                         isEditing = isEditing,
                         onDeleteClick = { onDeleteClick(server) },
                         onClick = { onServerClick(server) },
@@ -186,6 +191,7 @@ fun ServerTypeSection(
                 offered.forEach { server ->
                     ServerItem(
                         server = server,
+                        address = addressOf(server),
                         isEditing = isEditing,
                         onDeleteClick = { onDeleteClick(server) },
                         onClick = { onSignInClick(server) },
@@ -197,10 +203,11 @@ fun ServerTypeSection(
     }
 }
 
-/** One server's row. Without [onInfoClick] it isn't signed in to here, and says Sign In instead. */
+/** One server's row, with its [address] when it needs one. Without [onInfoClick] it isn't signed in to here, and says Sign In instead. */
 @Composable
 fun ServerItem(
     server: ExternalServerEntity,
+    address: String?,
     isEditing: Boolean,
     onDeleteClick: () -> Unit,
     onClick: () -> Unit,
@@ -229,6 +236,9 @@ fun ServerItem(
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Bold
                 )
+                if (address != null) {
+                    Text(text = address, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Text(
                     text = server.username ?: stringResource(id = R.string.media_servers_anonymous_username),
                     style = MaterialTheme.typography.bodySmall,
@@ -423,10 +433,16 @@ fun ServerInfoSheet(
 
 /** Asks before a server is removed, from the account's other devices too when [everywhere] */
 @Composable
-fun RemoveServerDialog(server: ExternalServerEntity, everywhere: Boolean, onRemove: () -> Unit, onDismiss: () -> Unit) {
+fun RemoveServerDialog(
+    server: ExternalServerEntity,
+    address: String?,
+    everywhere: Boolean,
+    onRemove: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(id = R.string.media_servers_remove_title, server.name.ifBlank { server.url })) },
+        title = { Text(stringResource(id = R.string.media_servers_remove_title, address ?: server.name.ifBlank { server.url })) },
         text = {
             Text(stringResource(id = if (everywhere) R.string.media_servers_remove_message_everywhere else R.string.media_servers_remove_message))
         },

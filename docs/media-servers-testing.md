@@ -96,8 +96,10 @@ works until it expires, so wait that long before expecting the alert (steps 12 a
     not, and its streamed book asks to connect it. Closing and opening either app doesn't bring it back.
 25. The same with B in airplane mode, back online later. Then add it again on A: B lists it with Sign In.
 26. Signed out of BookPlayer, or without a subscription, removing one says nothing of other devices, and they keep it.
-    The same with one of two addresses of a server on the same phone, Jellyfin or ABS.
 27. Install 1.5.0 on B with a server signed in, remove that server on A, then update B: it goes from B, and stays away
     on A.
-28. A server that moved: A and B signed in at its address, log out on A and add it at another one. B keeps its row; Delete
-    there says nothing of other devices, A stays signed in, and B lists the new address with Sign In.
+28. A server that moved: A and B signed in at its address, log out on A and add it at another one, in either order. Open
+    B → the old address is gone, and the new one is listed with Sign In.
+29. Add a server's second address on A and keep the first: B lists it beside the one it has. Removing one of them on A
+    takes it off B, and the other stays on both. Two Jellyfin rows of the same name show their addresses, and so does the
+    question before removing one.

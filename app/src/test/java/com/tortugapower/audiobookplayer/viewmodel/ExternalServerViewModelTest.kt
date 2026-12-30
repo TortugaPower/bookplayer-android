@@ -112,11 +112,11 @@ class ExternalServerViewModelTest {
         advanceUntilIdle()
         assertEquals(listOf("Work" to 0L), vm.offered.value.map { it.name to it.id })
         assertEquals(true, vm.removesEverywhere(here))
-        // Saved here at another address too, only the one goes
-        val home = repository.saveServer(here.copy(id = 0, url = "http://192.168.1.10"))
+        // The server was set up again there, and the sign-in to the old one is still beside the new one
+        val again = repository.saveServer(here.copy(id = 0, userId = "new"))
         advanceUntilIdle()
         assertEquals(false, vm.removesEverywhere(here))
-        repository.deleteServer(repository.getServerById(home)!!)
+        repository.deleteServer(repository.getServerById(again)!!)
         advanceUntilIdle()
 
         // Renamed here, and then not here any more: the account has the new name
