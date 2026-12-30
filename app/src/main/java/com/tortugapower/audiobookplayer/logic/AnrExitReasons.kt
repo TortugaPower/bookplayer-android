@@ -15,9 +15,9 @@ import io.sentry.util.HintUtils
  * Sentry reads only the exit's thread dump, never its description ("Context.startForegroundService() did not then
  * call Service.startForeground()", "executing service …", "Broadcast of Intent …"). An ANR whose main thread was idle
  * when the dump was taken then says nothing of its cause, and Sentry groups them all as one issue
- * (ANDROID-BOOKPLAYER-33: 20 events, the main thread in `nativePollOnce` in every one). The description is found by
+ * (ANDROID-BOOKPLAYER-33: the main thread in `nativePollOnce` in every event). The description is found by
  * the exit's timestamp, which Sentry's hint carries, and goes on the event as the `anr.reason` tag (a short kind, to
- * split the issue by cause) and the full text in the `anr` context.
+ * filter and count the events by cause) and the full text in the `anr` context.
  *
  * Android writes the cause into the description from Android 13 on ("bg anr: Broadcast of Intent …"). Android 11 and
  * 12 keep it from the app and write only how the process was killed ("bg anr"), so those ANRs are tagged `unknown`.
