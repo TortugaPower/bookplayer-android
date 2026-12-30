@@ -1,7 +1,6 @@
 package com.tortugapower.audiobookplayer.ui.screens.settings
 
 import android.content.Context
-import android.media.MediaMetadataRetriever
 import android.text.format.Formatter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,6 +29,7 @@ import com.tortugapower.audiobookplayer.database.AppDatabase
 import com.tortugapower.audiobookplayer.database.entities.LibraryItemEntity
 import com.tortugapower.audiobookplayer.logic.ArtworkManager
 import com.tortugapower.audiobookplayer.logic.ImportManager
+import com.tortugapower.audiobookplayer.logic.LocalBookMetadata
 import com.tortugapower.audiobookplayer.repository.LibraryRepository
 import com.tortugapower.audiobookplayer.repository.RoomLibraryRepository
 import com.tortugapower.audiobookplayer.ui.components.BookPlayerTabScaffold
@@ -364,19 +364,6 @@ private data class BackupSnapshot(
     val totalSpace: Long = 0L
 )
 
-private fun getDuration(file: File): Double {
-    val retriever = MediaMetadataRetriever()
-    return try {
-        retriever.setDataSource(file.absolutePath)
-        val time = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-        time?.toDoubleOrNull()?.div(1000.0) ?: 0.0
-    } catch (e: Exception) {
-        0.0
-    } finally {
-        retriever.release()
-    }
-}
-
 suspend fun restoreBackupFile(context: Context, file: File, repository: LibraryRepository) {
     withContext(Dispatchers.IO) {
         if (!file.exists()) return@withContext
@@ -384,7 +371,7 @@ suspend fun restoreBackupFile(context: Context, file: File, repository: LibraryR
         val processedDir = File(context.filesDir, "Processed")
         if (!processedDir.exists()) processedDir.mkdirs()
         
-        val duration = getDuration(file)
+        val metadata = LocalBookMetadata.read(file)
         
         val artworkDir = File(context.filesDir, "Artworks")
         if (!artworkDir.exists()) artworkDir.mkdirs()
@@ -404,11 +391,12 @@ suspend fun restoreBackupFile(context: Context, file: File, repository: LibraryR
         
         val entity = LibraryItemEntity(
             uuid = java.util.UUID.randomUUID().toString(),
-            title = file.name.substringBeforeLast('.'),
+            title = metadata.title,
+            author = metadata.author,
             originalFileName = file.name,
             relativePath = file.name,
             type = com.tortugapower.audiobookplayer.database.entities.ItemType.BOOK,
-            duration = duration,
+            duration = metadata.duration,
             artworkURL = if (hasArtwork) artworkFile.absolutePath else null,
             orderRank = currentMaxRank + 1
         )
