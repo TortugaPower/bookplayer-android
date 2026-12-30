@@ -84,6 +84,16 @@ class ImportManagerReceivedTest {
         assertEquals("Dr. Jekyll and Mr. Hyde", ImportManager.importCompletion!!.suggestedName)
     }
 
+    // A volume named like the file would take the path of the book it's made from.
+    @Test fun `a title that is the file's own name is suggested without its extension`() = runBlocking {
+        val stored = File(context.filesDir, "Processed/01.mp3").absolutePath
+        ShadowMediaMetadataRetriever.addMetadata(stored, MediaMetadataRetriever.METADATA_KEY_TITLE, "01.mp3")
+
+        ImportManager.importReceivedFolder(context, receivedFolder("01.mp3" to "a"), targetFolderPath = null)
+
+        assertEquals("01", ImportManager.importCompletion!!.suggestedName)
+    }
+
     @Test fun `received files land in the folder being browsed`() = runBlocking {
         val folder = receivedFolder("loose.mp3" to "c")
 

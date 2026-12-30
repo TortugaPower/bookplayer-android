@@ -451,7 +451,7 @@ object ImportManager : ImportService {
                     if (createdItems.isNotEmpty()) {
                         importCompletion = ImportCompletion(
                             items = createdItems.toList(),
-                            suggestedName = suggestedFolderName ?: createdItems.first().title,
+                            suggestedName = suggestedFolderName ?: nameFromTitle(createdItems.first().title),
                             basePath = targetFolderPath
                         )
                     }
@@ -508,7 +508,7 @@ object ImportManager : ImportService {
                 if (createdItems.isNotEmpty()) {
                     importCompletion = ImportCompletion(
                         items = createdItems.toList(),
-                        suggestedName = suggestedName ?: createdItems.first().title,
+                        suggestedName = suggestedName ?: nameFromTitle(createdItems.first().title),
                         basePath = targetFolderPath
                     )
                 }
@@ -518,6 +518,13 @@ object ImportManager : ImportService {
             importsRunning--
         }
     }
+
+    /**
+     * A title as a folder or volume name. Some files carry their own name as the title ("01.mp3"): kept whole, a
+     * volume would take the path of the book it's made from. And a name can't hold a slash ("11/22/63").
+     */
+    private fun nameFromTitle(title: String): String =
+        (if (ImportArchiveUtils.isAudioFile(title)) ImportArchiveUtils.stripExtension(title) else title).replace('/', '-')
 
     /**
      * Moves the received folder's top-level entries into the backup folder, as [startImport] copies picked
@@ -831,7 +838,7 @@ object ImportManager : ImportService {
 
     /**
      * Creates a BOOK item for [file], which must already sit at its final location under the
-     * processed folder: extracts duration, embedded artwork, and chapters, then inserts the entity.
+     * processed folder: reads its tags ([LocalBookMetadata]), embedded artwork, and chapters, then inserts the entity.
      */
     private suspend fun createBookItem(
         context: Context,
