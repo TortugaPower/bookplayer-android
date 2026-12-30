@@ -451,9 +451,7 @@ object ImportManager : ImportService {
                     if (createdItems.isNotEmpty()) {
                         importCompletion = ImportCompletion(
                             items = createdItems.toList(),
-                            suggestedName = ImportArchiveUtils.stripExtension(
-                                suggestedFolderName ?: createdItems.first().title
-                            ),
+                            suggestedName = suggestedFolderName ?: createdItems.first().title,
                             basePath = targetFolderPath
                         )
                     }
@@ -510,7 +508,7 @@ object ImportManager : ImportService {
                 if (createdItems.isNotEmpty()) {
                     importCompletion = ImportCompletion(
                         items = createdItems.toList(),
-                        suggestedName = ImportArchiveUtils.stripExtension(suggestedName ?: createdItems.first().title),
+                        suggestedName = suggestedName ?: createdItems.first().title,
                         basePath = targetFolderPath
                     )
                 }

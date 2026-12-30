@@ -87,6 +87,20 @@ class ImportManagerStreamTest {
         assertEquals(listOf("Shelf/Golf.m4b"), completion.items.map { it.relativePath })
     }
 
+    // What follows a title's last dot isn't an extension.
+    @Test fun `the prompt suggests the whole title as a folder's name`() {
+        val item = ExternalLibraryItem(
+            entity = LibraryItemEntity(uuid = "abs-9", title = "Dr. Golf and Mr. Hotel", originalFileName = "Golf.m4b", type = ItemType.BOOK),
+        )
+
+        ImportManager.startStreamImport(context, listOf(item), "audiobookshelf", "https://abs.example.com", 0)
+        awaitUntil { ImportManager.importedFiles.isNotEmpty() }
+        ImportManager.acceptImport(context, null)
+        awaitUntil { ImportManager.importCompletion != null && !ImportManager.isImporting }
+
+        assertEquals("Dr. Golf and Mr. Hotel", ImportManager.importCompletion!!.suggestedName)
+    }
+
     // An item already in the library wasn't imported, so there's nothing to place: only the new one is.
     @Test fun `a stream import prompts only for the items it created, not one already in the library`() {
         runBlocking {
