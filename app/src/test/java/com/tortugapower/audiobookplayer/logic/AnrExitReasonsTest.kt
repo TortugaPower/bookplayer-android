@@ -30,6 +30,23 @@ class AnrExitReasonsTest {
         assertEquals("unknown", AnrExitReasons.kind(null))
     }
 
+    /** As recorded on Android 16 and 17, killed silently ("bg anr") or closed from the dialog ("user request …") */
+    @Test
+    fun kindReadsTheCauseAfterHowTheProcessWasKilled() {
+        val broadcast = "bg anr: Broadcast of Intent { flg=0x10400010 cmp=x/.R (has extras) }"
+
+        assertEquals("broadcast", AnrExitReasons.kind(broadcast))
+        assertEquals("broadcast", AnrExitReasons.kind("[BROADCAST OF INTENT ANR] $broadcast"))
+        assertEquals("fgs_start", AnrExitReasons.kind("user request after error: $fgsDescription"))
+        assertEquals("other", AnrExitReasons.kind("bg anr: something new"))
+    }
+
+    @Test
+    fun anAnrWhoseCauseAndroid11And12KeepFromTheAppIsUnknown_notAnotherKind() {
+        assertEquals("unknown", AnrExitReasons.kind("bg anr"))
+        assertEquals("unknown", AnrExitReasons.kind("user request after error"))
+    }
+
     @Test
     fun anAnrEventGetsTheReasonOfTheExitWithItsTimestamp() {
         val exits = listOf(AnrExitReasons.Exit(100, "executing service a"), AnrExitReasons.Exit(200, fgsDescription))

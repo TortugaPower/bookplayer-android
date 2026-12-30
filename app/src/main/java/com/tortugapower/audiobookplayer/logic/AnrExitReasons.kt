@@ -18,6 +18,9 @@ import io.sentry.util.HintUtils
  * (ANDROID-BOOKPLAYER-33: 20 events, the main thread in `nativePollOnce` in every one). The description is found by
  * the exit's timestamp, which Sentry's hint carries, and goes on the event as the `anr.reason` tag (a short kind, to
  * split the issue by cause) and the full text in the `anr` context.
+ *
+ * Android writes the cause into the description from Android 13 on ("bg anr: Broadcast of Intent …"). Android 11 and
+ * 12 keep it from the app and write only how the process was killed ("bg anr"), so those ANRs are tagged `unknown`.
  */
 object AnrExitReasons {
 
@@ -30,6 +33,9 @@ object AnrExitReasons {
     /** The context holding the full description */
     const val CONTEXT_KEY = "anr"
 
+    /** How ActivityManager says it killed the process, before the cause: all of the description on Android 11 and 12 */
+    private val WITHOUT_CAUSE = setOf("bg anr", "user request after error")
+
     /** The description of the ANR exit at [timestamp], if one of [exits] is it */
     fun descriptionAt(exits: List<Exit>, timestamp: Long): String? =
         exits.firstOrNull { it.timestamp == timestamp }?.description
@@ -37,10 +43,10 @@ object AnrExitReasons {
     /**
      * A short name for the kind of ANR [description] reports, from the texts ActivityManager writes (AOSP
      * `TimeoutRecord`): the obligation of a foreground service start, a service callback, a broadcast, input, a
-     * content provider, a job, or `other`.
+     * content provider, a job, or `other`; `unknown` when it names no cause.
      */
     fun kind(description: String?): String {
-        val text = description ?: return "unknown"
+        val text = description?.takeUnless { it in WITHOUT_CAUSE } ?: return "unknown"
         return when {
             text.contains("startForegroundService") -> "fgs_start"
             text.contains("executing service") -> "service"
