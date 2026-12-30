@@ -313,6 +313,7 @@
     <string name="media_servers_address_port_label">Puerto</string>
     <string name="media_servers_name_section_title">NOMBRE</string>
     <string name="media_servers_password_signin_button">Nombre de usuario y contraseña</string>
+    <string name="media_servers_continue_as_button">Continuar como %1$s</string>
     <string name="media_servers_headers_detail_footer">Estos encabezados se adjuntan a cada solicitud enviada a este servidor. Se pueden editar desde la pantalla de dirección del servidor.</string>
     <string name="media_servers_sso_button">Iniciar sesión con SSO</string>
     <string name="media_servers_quick_connect_button">Usar Quick Connect</string>

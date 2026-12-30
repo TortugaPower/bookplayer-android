@@ -119,7 +119,8 @@ class SyncedMediaServers(
 
     private suspend fun drop(server: ExternalServerEntity) {
         servers.deleteServer(server)
-        endSession(server)
+        // A Jellyfin server's addresses share one sign-in
+        if (servers.allServers.first().none { it.token == server.token }) endSession(server)
     }
 
     companion object {

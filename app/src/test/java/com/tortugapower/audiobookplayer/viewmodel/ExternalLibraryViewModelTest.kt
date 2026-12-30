@@ -125,6 +125,17 @@ class ExternalLibraryViewModelTest {
         assertEquals(Triple("a2", "r2", "lib-1"), Triple(saved.token, saved.refreshToken, saved.selectedLibraryId))
     }
 
+    /** Jellyfin tells it with each library. A server saved before the app kept it can't be matched to its other addresses */
+    @Test fun `a server saved without its id gets it as its library opens`() = runTest(dispatcher) {
+        serverId = servers.saveServer(ExternalServerEntity(name = "Home", type = ExternalServiceType.JELLYFIN, url = "https://jf.example.com", username = "gianni", token = "tok"))
+        library.libraries = { listOf(ExternalLibraryInfo(id = "lib-1", name = "Audiobooks", serverStableId = "srv-1")) }
+        viewModel()
+        advanceUntilIdle()
+
+        val saved = servers.getServerById(serverId)!!
+        assertEquals(listOf("srv-1", "tok", "lib-1"), listOf(saved.stableId, saved.token, saved.selectedLibraryId))
+    }
+
     @Test fun `retry while unresolved re-runs resolution`() = runTest(dispatcher) {
         library.libraries = { throw IllegalStateException("libraries down") }
         library.items = { LibraryResult(listOf(item("a")), 1) }

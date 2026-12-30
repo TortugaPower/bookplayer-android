@@ -372,6 +372,18 @@ browserdrop/               # standalone library (no :core/:app deps), package co
     `connect.sid`), only the IdP URL goes to the browser, and the exchange runs on the same client.
     Never log the authorization code, the PKCE verifier, or a token. Device testing recipe:
     `docs/media-servers-testing.md`.
+  - **A Jellyfin server's addresses share one sign-in** (iOS too). Jellyfin ends a user's sign-in when they sign in again
+    from the same device, so a password at a second address would end the first one's, and a token works at every address.
+    So Connect looks for this phone's sign-ins to the same server (`stableId`) and asks the new address whose each token is
+    (`SharedSignInCapable`, `Users/Me`), since a copied server has the same id. The new address's own headers go along,
+    never the other one's.
+    - When the person is known (a saved row to sign in to again, one of the account's servers), theirs is saved right away,
+      without a password, and nobody else's is offered. At a typed address the method screen offers `Continue as …` first.
+    - A password sign-in is never written into the other rows: it was tried, and breaks a copied server's. Their token is
+      refused, and the alert's Sign In goes on with the new one.
+    - Removing an address ends the session only when no other saved server has its token (`SyncedMediaServers.drop`).
+    - A missing `stableId` (a row signed in to before 1.1.3) is filled in as the library opens.
+    - AudiobookShelf keeps a session per row: its refresh token works once.
   - **A saved server's token comes from `MediaServerSessions` only, as the request is sent** (iOS
     `AudiobookShelfSessions`). An ABS sign-in is a session since 2.26.0, and nothing else from 3.0.0 (which removed the
     legacy token that never expired): an access token of an hour (`token`) and a refresh token of 30 days, single use

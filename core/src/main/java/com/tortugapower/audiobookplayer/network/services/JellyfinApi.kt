@@ -80,6 +80,12 @@ interface JellyfinApi {
         @Header("Authorization") authHeader: String
     ): Response<JellyfinSystemInfo>
 
+    // Whose token the header carries.
+    @GET("Users/Me")
+    suspend fun getCurrentUser(
+        @Header("Authorization") authHeader: String
+    ): Response<JellyfinUser>
+
     // Revokes the session behind the supplied token.
     @POST("Sessions/Logout")
     suspend fun logout(
@@ -164,7 +170,9 @@ data class JellyfinItem(
     @SerializedName("Path") val path: String?,
     @SerializedName("Genres") val genres: List<String>?,
     /** Only present when `Fields=MediaSources` was requested (see [JellyfinApi.getItemsByIds]). */
-    @SerializedName("MediaSources") val mediaSources: List<JellyfinMediaSource>? = null
+    @SerializedName("MediaSources") val mediaSources: List<JellyfinMediaSource>? = null,
+    /** The id of the server it's on, the same as [JellyfinSystemInfo.id] */
+    @SerializedName("ServerId") val serverId: String? = null
 )
 
 data class JellyfinMediaSource(

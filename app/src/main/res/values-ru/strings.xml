@@ -315,6 +315,7 @@
     <string name="media_servers_address_port_label">Порт</string>
     <string name="media_servers_name_section_title">ИМЯ</string>
     <string name="media_servers_password_signin_button">Имя пользователя и пароль</string>
+    <string name="media_servers_continue_as_button">Продолжить как %1$s</string>
     <string name="media_servers_headers_detail_footer">Эти заголовки прикрепляются к каждому запросу, отправляемому на этот сервер. Их можно изменить на экране адреса сервера.</string>
     <string name="media_servers_sso_button">Войти через SSO</string>
     <string name="media_servers_quick_connect_button">Использовать Quick Connect</string>

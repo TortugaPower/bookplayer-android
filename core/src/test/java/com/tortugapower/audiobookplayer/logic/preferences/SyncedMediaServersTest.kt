@@ -277,6 +277,25 @@ class SyncedMediaServersTest {
         }
     }
 
+    /** One Jellyfin sign-in works at both of a server's addresses: ended with the first, the other would ask for the password */
+    @Test fun `a sign-in two addresses share ends with the last of them`() = runBlocking {
+        val (phone, tablet) = Device() to Device()
+        for (url in listOf(home, new)) {
+            phone.signIn(jellyfin.copy(url = url))
+            tablet.signIn(jellyfin.copy(url = url, token = "its own"))
+        }
+        for (device in devices) device.sync()
+
+        phone.remove(home)
+        for (device in devices) device.sync()
+        for (device in devices) assertEquals(listOf(new) to emptyList<String?>(), device.saved() to device.ended)
+
+        phone.remove(new)
+        for (device in devices) device.sync()
+        for (device in devices) assertTrue(device.saved().isEmpty())
+        assertEquals(listOf(listOf<String?>("s3cret-token"), listOf<String?>("its own")), devices.map { it.ended })
+    }
+
     /** Set up again at its address, a server has new ids for its users: the old sign-in stays beside the new one */
     @Test fun `removing the sign-in to a server set up again keeps the new one`() = runBlocking {
         val (phone, tablet) = Device() to Device()

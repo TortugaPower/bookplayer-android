@@ -309,6 +309,7 @@
     <string name="media_servers_address_port_label">Port</string>
     <string name="media_servers_name_section_title">NOM</string>
     <string name="media_servers_password_signin_button">Nom d\'utilisateur et mot de passe</string>
+    <string name="media_servers_continue_as_button">Continuer en tant que %1$s</string>
     <string name="media_servers_headers_detail_footer">Ces en-têtes sont joints à chaque requête envoyée à ce serveur. Ils peuvent être modifiés depuis l\'écran d\'adresse du serveur.</string>
     <string name="media_servers_sso_button">Se connecter avec le SSO</string>
     <string name="media_servers_quick_connect_button">Utiliser Quick Connect</string>

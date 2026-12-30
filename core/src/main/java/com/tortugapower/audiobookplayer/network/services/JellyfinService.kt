@@ -10,6 +10,7 @@ import com.tortugapower.audiobookplayer.network.ExternalService
 import com.tortugapower.audiobookplayer.network.PendingServer
 import com.tortugapower.audiobookplayer.network.ProbeResult
 import com.tortugapower.audiobookplayer.network.QuickConnectCapable
+import com.tortugapower.audiobookplayer.network.SharedSignInCapable
 import com.tortugapower.audiobookplayer.logic.JellyfinQuickConnect
 import java.io.IOException
 import com.tortugapower.audiobookplayer.network.ServerCapabilities
@@ -20,7 +21,7 @@ import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import com.tortugapower.audiobookplayer.logic.ExternalServiceUtils
 
-class JellyfinService : ExternalService, QuickConnectCapable {
+class JellyfinService : ExternalService, QuickConnectCapable, SharedSignInCapable {
 
     private fun getApi(url: String, headers: Map<String, String>? = null): JellyfinApi {
         val sanitizedUrl = ExternalServiceUtils.sanitizeUrl(url)
@@ -116,6 +117,16 @@ class JellyfinService : ExternalService, QuickConnectCapable {
         }
     }
 
+    override suspend fun userIdFor(url: String, token: String, headers: Map<String, String>?): String? {
+        return try {
+            getApi(url, headers).getCurrentUser(getAuthHeader(token)).body()?.id
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     // MARK: - Quick Connect
 
     override fun quickConnect(url: String, headers: Map<String, String>?): JellyfinQuickConnect =
@@ -179,7 +190,8 @@ class JellyfinService : ExternalService, QuickConnectCapable {
                 name = view.name,
                 artworkUrl = if (view.imageTags?.containsKey("Primary") == true) {
                     "${sanitizedUrl}Items/${view.id}/Images/Primary?fillHeight=100&fillWidth=100&quality=90"
-                } else null
+                } else null,
+                serverStableId = view.serverId
             )
         }
     }

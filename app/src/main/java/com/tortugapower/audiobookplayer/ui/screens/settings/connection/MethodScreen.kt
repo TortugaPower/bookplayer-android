@@ -25,28 +25,30 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.tortugapower.audiobookplayer.R
+import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.network.AlternativeSignIn
 import com.tortugapower.audiobookplayer.viewmodel.ConnectionFlowUiState
 
 /**
- * Screen 2 · Method. "How do you want to sign in?" — rendered only when the server offers an
- * alternative to the password. The alternative is primary; the password path, when the server
- * accepts one at all, is secondary. No method-explanation copy: the address in the title says which
+ * Screen 2 · Method. "How do you want to sign in?" — rendered only when there's an alternative to
+ * the password: this phone's own sign-ins at the server's other addresses, primary when there are any,
+ * or what the server offers, primary otherwise. The password path, when the server accepts one at all,
+ * is secondary. No method-explanation copy: the address in the title says which
  * server this is, the Name section is a fact the server told us.
  */
 @Composable
 fun MethodScreen(
     state: ConnectionFlowUiState,
     onBack: () -> Unit,
+    onContinueWith: (ExternalServerEntity) -> Unit,
     onStartAlternative: () -> Unit,
     onUsePassword: () -> Unit,
     onShowHeaders: () -> Unit,
 ) {
-    val primaryTitle = when (val alternative = state.alternativeSignIn) {
+    val alternativeTitle = when (val alternative = state.alternativeSignIn) {
         is AlternativeSignIn.Oidc -> alternative.buttonText ?: stringResource(R.string.media_servers_sso_button)
         AlternativeSignIn.QuickConnect -> stringResource(R.string.media_servers_quick_connect_button)
-        // Unreachable by routing: this screen is only pushed when an alternative exists.
-        null -> stringResource(R.string.media_servers_add_server_sign_in_button)
+        null -> null
     }
     val headerCount = state.headers.count { it.key.isNotBlank() && it.value.isNotBlank() }
 
@@ -107,15 +109,26 @@ fun MethodScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    FlowPrimaryButton(title = primaryTitle, enabled = !state.isLoading, onClick = onStartAlternative)
-                    if (state.supportsPassword) {
-                        TextButton(onClick = onUsePassword, enabled = !state.isLoading) {
-                            Text(
-                                stringResource(R.string.media_servers_password_signin_button),
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Medium,
-                            )
+                    state.sharedSignIns.forEach { signIn ->
+                        FlowPrimaryButton(
+                            title = stringResource(R.string.media_servers_continue_as_button, signIn.username.orEmpty()),
+                            enabled = !state.isLoading,
+                            onClick = { onContinueWith(signIn) },
+                        )
+                    }
+                    if (alternativeTitle != null) {
+                        if (state.sharedSignIns.isEmpty()) {
+                            FlowPrimaryButton(title = alternativeTitle, enabled = !state.isLoading, onClick = onStartAlternative)
+                        } else {
+                            SecondaryButton(title = alternativeTitle, enabled = !state.isLoading, onClick = onStartAlternative)
                         }
+                    }
+                    if (state.supportsPassword) {
+                        SecondaryButton(
+                            title = stringResource(R.string.media_servers_password_signin_button),
+                            enabled = !state.isLoading,
+                            onClick = onUsePassword,
+                        )
                     }
                 }
 
@@ -124,5 +137,12 @@ fun MethodScreen(
         }
 
         if (state.isLoading) FlowLoadingOverlay()
+    }
+}
+
+@Composable
+private fun SecondaryButton(title: String, enabled: Boolean, onClick: () -> Unit) {
+    TextButton(onClick = onClick, enabled = enabled) {
+        Text(title, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
     }
 }

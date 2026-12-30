@@ -321,6 +321,7 @@
     <string name="media_servers_address_port_label">المنفذ</string>
     <string name="media_servers_name_section_title">الاسم</string>
     <string name="media_servers_password_signin_button">اسم المستخدم وكلمة المرور</string>
+    <string name="media_servers_continue_as_button">المتابعة باسم %1$s</string>
     <string name="media_servers_headers_detail_footer">تُرفق هذه الرؤوس بكل طلب يُرسل إلى هذا الخادم. ويمكن تعديلها من شاشة عنوان الخادم.</string>
     <string name="media_servers_sso_button">تسجيل الدخول عبر SSO</string>
     <string name="media_servers_quick_connect_button">استخدام Quick Connect</string>

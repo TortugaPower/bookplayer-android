@@ -550,6 +550,7 @@
     <string name="media_servers_address_host_placeholder_audiobookshelf">audiobookshelf.example.com</string>
     <string name="media_servers_name_section_title">NAME</string>
     <string name="media_servers_password_signin_button">Username &amp; Password</string>
+    <string name="media_servers_continue_as_button">Continue as %1$s</string>
     <string name="media_servers_headers_detail_footer">These headers are attached to every request sent to this server. They can be edited from the server address screen.</string>
     <string name="media_servers_sso_button">Sign in with SSO</string>
     <string name="media_servers_quick_connect_button">Use Quick Connect</string>

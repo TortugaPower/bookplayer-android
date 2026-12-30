@@ -103,3 +103,15 @@ works until it expires, so wait that long before expecting the alert (steps 12 a
 29. Add a server's second address on A and keep the first: B lists it beside the one it has. Removing one of them on A
     takes it off B, and the other stays on both. Two Jellyfin rows of the same name show their addresses, and so does the
     question before removing one.
+
+**A Jellyfin server's two addresses** (the LAN one and a tunnel's, say)
+
+30. Signed in at one, add the other: the method screen has "Continue as <you>" first, then Quick Connect (when it's on) and
+    the password. Continue signs in without a password, both libraries open, and Dashboard → Devices lists this phone once.
+31. On B, signed in at one, tap Sign In on the other: it goes straight in. With B signed in as another user, it asks for
+    the password.
+32. Revoke the token server-side, open one address and sign in with the password. Then open the other: its alert's Sign In
+    goes straight in.
+33. Remove one: the other still opens. Remove that one too: the phone is gone from Dashboard → Devices.
+34. A copy of the server on another port, made before signing in: adding it asks for the password.
+35. AudiobookShelf at two addresses: each asks for its own sign-in.

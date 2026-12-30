@@ -21,6 +21,7 @@ import com.tortugapower.audiobookplayer.network.ExternalServiceFactory
 import com.tortugapower.audiobookplayer.network.PendingServer
 import com.tortugapower.audiobookplayer.network.ProbeResult
 import com.tortugapower.audiobookplayer.network.QuickConnectCapable
+import com.tortugapower.audiobookplayer.network.SharedSignInCapable
 import com.tortugapower.audiobookplayer.network.SsoCapable
 import com.tortugapower.audiobookplayer.network.SsoResult
 import com.tortugapower.audiobookplayer.network.WebAuthenticator
@@ -117,6 +118,8 @@ data class ConnectionFlowUiState(
     val displayAddress: String get() = pending?.url?.let { ServerAddress.parse(it)?.displayAddress } ?: address.displayAddress
     val alternativeSignIn: AlternativeSignIn? get() = route?.alternativeSignIn
     val supportsPassword: Boolean get() = route?.supportsPassword ?: true
+    /** This phone's sign-ins at the server's other addresses, to go on with here */
+    val sharedSignIns: List<ExternalServerEntity> get() = route?.sharedSignIns.orEmpty()
     /** Header rows that won't be sent — the editor strikes their key through as a hint. */
     val droppedHeaderIds: Set<Long> get() = ConnectionFlowViewModel.droppedHeaderIds(headers)
     val missesHeaderValues: Boolean get() = headers.any { it.missesValue }
@@ -145,6 +148,7 @@ class ConnectionFlowViewModel(
 
     /** What the sheet is up for. It outlives the sheet, so each [present] brings its own. */
     private var mode = initialMode
+    private val startedFrom: ExternalServerEntity? get() = (mode as? ConnectionFlowMode.Reauth)?.server
 
     private val _uiState = MutableStateFlow(initialState(type, mode))
     val uiState: StateFlow<ConnectionFlowUiState> = _uiState.asStateFlow()
@@ -236,7 +240,13 @@ class ConnectionFlowViewModel(
                 is ProbeResult.Failure -> _uiState.update { it.copy(pending = null, route = null, error = result.error.toUiText()) }
                 is ProbeResult.Found -> {
                     val isSecure = _uiState.value.address.scheme == ServerAddress.Scheme.HTTPS
-                    when (val decision = ConnectionRouting.decide(type, result.server.capabilities, isSecure, ssoAvailableOnDevice())) {
+                    val decision = ConnectionRouting.decide(
+                        type, result.server.capabilities, isSecure, ssoAvailableOnDevice(),
+                        sharedSignIns = sharedSignIns(result.server),
+                        username = startedFrom?.username,
+                    )
+                    when (decision) {
+                        is ConnectionRouting.Decision.Continue -> finishWith(decision.signIn, result.server)
                         is ConnectionRouting.Decision.Blocked ->
                             _uiState.update { it.copy(pending = null, route = null, error = decision.error.toUiText()) }
                         is ConnectionRouting.Decision.Route -> {
@@ -252,6 +262,40 @@ class ConnectionFlowViewModel(
             }
         }
     }
+
+    /**
+     * The sign-ins this phone has to [server] at its other addresses, one per user: they work at this one too, and
+     * signing in again would end them. This address says whose each token is, since a copied server has the same id. Its
+     * own headers go along, never the other address's, which are often a proxy's passwords. A row from before 1.2.0 has no
+     * user id of its own to compare.
+     */
+    private suspend fun sharedSignIns(server: PendingServer): List<ExternalServerEntity> {
+        val capable = service as? SharedSignInCapable ?: return emptyList()
+        val stableId = server.stableId ?: return emptyList()
+        val refused = startedFrom?.token
+        return repository.allServers.first()
+            .filter { it.type == type && it.stableId.equals(stableId, ignoreCase = true) && it.token != refused }
+            .mapNotNull { saved ->
+                val token = saved.token?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                val userId = capable.userIdFor(server.url, token, headersMap()) ?: return@mapNotNull null
+                saved.copy(userId = userId).takeIf { saved.userId == null || saved.userId == userId }
+            }
+            .distinctBy { it.userId }
+    }
+
+    /** From the method screen: goes on with one of the [ConnectionFlowUiState.sharedSignIns]. */
+    fun continueWith(signIn: ExternalServerEntity) {
+        val pending = _uiState.value.pending ?: return
+        runAction { finishWith(signIn, pending) }
+    }
+
+    private suspend fun finishWith(signIn: ExternalServerEntity, server: PendingServer) = persistAndFinish(
+        result = ConnectionResult.Success(token = signIn.token, userId = signIn.userId),
+        fallbackName = server.serverName.ifBlank { _uiState.value.address.host },
+        username = signIn.username,
+        url = server.url,
+        stableId = server.stableId,
+    )
 
     /**
      * The sheet is up for [mode]: a server edited since the last time (its address, say) fills the form again.
@@ -480,7 +524,6 @@ class ConnectionFlowViewModel(
         url: String,
         stableId: String?,
     ) {
-        val startedFrom = (mode as? ConnectionFlowMode.Reauth)?.server
         val saved = ExternalServerSaver.save(
             repository,
             ExternalServerSaver.SignIn(

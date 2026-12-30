@@ -309,6 +309,7 @@
     <string name="media_servers_address_port_label">पोर्ट</string>
     <string name="media_servers_name_section_title">नाम</string>
     <string name="media_servers_password_signin_button">उपयोगकर्ता नाम और पासवर्ड</string>
+    <string name="media_servers_continue_as_button">%1$s के रूप में जारी रखें</string>
     <string name="media_servers_headers_detail_footer">ये हेडर इस सर्वर को भेजे जाने वाले हर अनुरोध के साथ जोड़े जाते हैं। इन्हें सर्वर पता स्क्रीन से संपादित किया जा सकता है।</string>
     <string name="media_servers_sso_button">SSO से साइन इन करें</string>
     <string name="media_servers_quick_connect_button">Quick Connect का उपयोग करें</string>

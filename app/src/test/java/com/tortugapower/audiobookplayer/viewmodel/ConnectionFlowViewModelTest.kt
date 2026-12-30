@@ -21,6 +21,7 @@ import com.tortugapower.audiobookplayer.network.LibraryResult
 import com.tortugapower.audiobookplayer.network.PendingServer
 import com.tortugapower.audiobookplayer.network.ProbeResult
 import com.tortugapower.audiobookplayer.network.QuickConnectCapable
+import com.tortugapower.audiobookplayer.network.SharedSignInCapable
 import com.tortugapower.audiobookplayer.network.SsoCapable
 import com.tortugapower.audiobookplayer.network.SsoResult
 import com.tortugapower.audiobookplayer.network.WebAuthResult
@@ -80,7 +81,7 @@ class ConnectionFlowViewModelTest {
     }
 
     /** A media server that answers whatever the test loaded into it; records what sign-in was asked. */
-    private class FakeService : ExternalService, QuickConnectCapable, SsoCapable {
+    private class FakeService : ExternalService, QuickConnectCapable, SharedSignInCapable, SsoCapable {
         var probeResult: ProbeResult = ProbeResult.Found(pending())
         var connectResult: ConnectionResult = ConnectionResult.Success(token = "tok", name = "Home", stableId = "srv-1", userId = "u1")
         var probeGate: CompletableDeferred<Unit>? = null
@@ -101,6 +102,15 @@ class ConnectionFlowViewModelTest {
         override suspend fun signInWithSso(url: String, headers: Map<String, String>?, webAuth: WebAuthenticator, ephemeral: Boolean): SsoResult {
             ssoCalls += url to ephemeral
             return ssoResult
+        }
+
+        /** Whose each token is at the probed address, and what was sent there to ask: address, token, headers. */
+        var tokenOwners = mapOf<String, String>()
+        val tokenChecks = mutableListOf<Triple<String, String, Map<String, String>?>>()
+
+        override suspend fun userIdFor(url: String, token: String, headers: Map<String, String>?): String? {
+            tokenChecks += Triple(url, token, headers)
+            return tokenOwners[token]
         }
 
         override suspend fun signInWithQuickConnect(url: String, secret: String, headers: Map<String, String>?): ConnectionResult {
@@ -497,6 +507,165 @@ class ConnectionFlowViewModelTest {
         vm.present(ConnectionFlowMode.Reauth(old.copy(url = "https://new.example.com")))
 
         assertEquals("new.example.com", vm.uiState.value.hostText)
+    }
+
+    // MARK: - A sign-in shared by a server's addresses
+
+    private val outside = "https://jf.example.com"
+    private val atHome = ExternalServerEntity(
+        name = "Home", type = ExternalServiceType.JELLYFIN, url = "http://192.168.1.10:8096", username = "Gianni",
+        token = "home-tok", userId = "u1", stableId = "SRV-1",
+    )
+
+    /** Connects to [outside], another address of the server saved as [atHome] */
+    private fun TestScope.connectOutside(
+        mode: ConnectionFlowMode = ConnectionFlowMode.AddServer,
+        quickConnect: Boolean = false,
+        fill: ConnectionFlowViewModel.() -> Unit = {},
+    ): Pair<ConnectionFlowViewModel, MutableList<ConnectionFlowEvent>> {
+        service.probeResult = ProbeResult.Found(PendingServer(outside, "Home", stableId = "srv-1", capabilities = ServerCapabilities(quickConnectEnabled = quickConnect)))
+        val vm = viewModel(type = ExternalServiceType.JELLYFIN, mode = mode)
+        val events = eventsOf(vm)
+        vm.typeAddress("jf.example.com")
+        vm.fill()
+        vm.connect()
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.error)
+        assertFalse(vm.uiState.value.isLoading)
+        return vm to events
+    }
+
+    private fun ConnectionFlowEvent.step() = (this as? ConnectionFlowEvent.NavigateTo)?.step
+
+    /** A new password sign-in would end the one at home: Jellyfin keeps one per device */
+    @Test fun `one of the account's servers goes on with the sign-in at its other address`() = runTest(dispatcher) {
+        val home = atHome.copy(id = repository.saveServer(atHome))
+        service.tokenOwners = mapOf("home-tok" to "u1")
+        val offered = ExternalServerEntity(name = "Cabin", type = ExternalServiceType.JELLYFIN, url = outside, username = "gianni ", stableId = "srv-1")
+
+        val (_, events) = connectOutside(ConnectionFlowMode.Reauth(offered))
+
+        val saved = repository.allServers.first().single { it.url == outside }
+        assertEquals("nothing else to go through", listOf<ConnectionFlowEvent>(ConnectionFlowEvent.SignedIn(saved)), events)
+        assertEquals(
+            ExternalServerEntity(id = saved.id, name = "Cabin", type = ExternalServiceType.JELLYFIN, url = outside, username = "Gianni", token = "home-tok", userId = "u1", stableId = "srv-1"),
+            saved,
+        )
+        assertEquals("the account's other devices hear of it", listOf(saved), shared)
+        assertEquals(home, repository.getServerById(home.id))
+        assertTrue(service.connectCalls.isEmpty() && revoked.isEmpty())
+    }
+
+    @Test fun `signing in again goes on with another address's sign-in, never the refused one`() = runTest(dispatcher) {
+        val id = repository.saveServer(atHome.copy(name = "Away", url = outside, token = "refused", selectedLibraryId = "lib-7"))
+        repository.saveServer(atHome.copy(url = "http://100.64.0.1:8096", token = "refused"))
+        repository.saveServer(atHome)
+        service.tokenOwners = mapOf("home-tok" to "u1")
+
+        val (_, events) = connectOutside(ConnectionFlowMode.Reauth(repository.getServerById(id)!!))
+
+        assertEquals(listOf("home-tok"), service.tokenChecks.map { it.second })
+        val saved = repository.getServerById(id)!!
+        assertEquals(listOf(outside, "home-tok", "Away", "lib-7"), listOf(saved.url, saved.token, saved.name, saved.selectedLibraryId))
+        assertEquals(listOf<ConnectionFlowEvent>(ConnectionFlowEvent.SignedIn(saved)), events)
+        assertEquals("the other rows are left as they were", 1, repository.allServers.first().count { it.token == "refused" })
+    }
+
+    /** …as does a book's server, known only by its address */
+    @Test fun `a typed address offers each person's sign-in, and the other ways`() = runTest(dispatcher) {
+        repository.saveServer(atHome)
+        repository.saveServer(atHome.copy(url = "http://100.64.0.1:8096"))
+        repository.saveServer(atHome.copy(username = "ana", token = "ana-tok", userId = "u2"))
+        repository.saveServer(atHome.copy(url = "http://192.168.1.20:8096", token = "other-tok", stableId = "srv-2"))
+        service.tokenOwners = mapOf("home-tok" to "u1", "ana-tok" to "u2", "other-tok" to "u1")
+
+        for (mode in listOf(ConnectionFlowMode.AddServer, ConnectionFlowMode.known(ExternalServiceType.JELLYFIN, outside))) {
+            val (vm, events) = connectOutside(mode, quickConnect = true)
+            assertEquals(listOf(ConnectionFlowStep.METHOD), events.map { it.step() })
+            assertEquals(listOf("Gianni", "ana"), vm.uiState.value.sharedSignIns.map { it.username })
+            assertEquals(AlternativeSignIn.QuickConnect, vm.uiState.value.alternativeSignIn)
+            assertTrue(vm.uiState.value.supportsPassword)
+        }
+        assertFalse("another server's token never goes there", service.tokenChecks.any { it.second == "other-tok" })
+
+        val (vm, events) = connectOutside()
+        assertEquals(listOf(ConnectionFlowStep.METHOD), events.map { it.step() })
+        vm.continueWith(vm.uiState.value.sharedSignIns.last())
+        advanceUntilIdle()
+
+        val saved = repository.allServers.first().single { it.url == outside }
+        assertEquals(listOf("Home", "ana", "ana-tok", "u2", "srv-1"), listOf(saved.name, saved.username, saved.token, saved.userId, saved.stableId))
+        assertEquals(ConnectionFlowEvent.SignedIn(saved), events.last())
+        assertTrue(service.connectCalls.isEmpty())
+    }
+
+    @Test fun `another person's sign-in is nothing to a known one`() = runTest(dispatcher) {
+        repository.saveServer(atHome)
+        service.tokenOwners = mapOf("home-tok" to "u1")
+        val anas = ExternalServerEntity(name = "Home", type = ExternalServiceType.JELLYFIN, url = outside, username = "ana")
+
+        val (vm, events) = connectOutside(ConnectionFlowMode.Reauth(anas))
+
+        assertEquals(listOf(ConnectionFlowStep.PASSWORD), events.map { it.step() })
+        assertTrue(vm.uiState.value.sharedSignIns.isEmpty())
+        assertEquals(listOf(atHome.url), repository.allServers.first().map { it.url })
+    }
+
+    /** Rows signed in to before 1.2.0. The server says who it is */
+    @Test fun `a sign-in without its user's id is shared too, and learns it`() = runTest(dispatcher) {
+        repository.saveServer(atHome.copy(userId = null))
+        service.tokenOwners = mapOf("home-tok" to "u1")
+
+        connectOutside(ConnectionFlowMode.Reauth(atHome.copy(id = 0, url = outside, token = null, userId = null)))
+
+        val saved = repository.allServers.first().single { it.url == outside }
+        assertEquals(listOf("home-tok", "u1"), listOf(saved.token, saved.userId))
+    }
+
+    /** It has the original's id, and refuses its tokens or gives them to somebody else */
+    @Test fun `a copied server asks for the password`() = runTest(dispatcher) {
+        repository.saveServer(atHome)
+        repository.saveServer(atHome.copy(username = "ana", token = "ana-tok", userId = null))
+        for (owners in listOf(emptyMap(), mapOf("home-tok" to "u9"))) {
+            service.tokenOwners = owners
+            for (mode in listOf(ConnectionFlowMode.AddServer, ConnectionFlowMode.Reauth(atHome.copy(url = outside, token = null)))) {
+                val (vm, events) = connectOutside(mode)
+                assertEquals(listOf(ConnectionFlowStep.PASSWORD), events.map { it.step() })
+                assertTrue(vm.uiState.value.sharedSignIns.isEmpty())
+            }
+        }
+        assertEquals(2, repository.allServers.first().size)
+    }
+
+    @Test fun `the other address's headers stay there`() = runTest(dispatcher) {
+        repository.saveServer(atHome.copy(customHeaders = mapOf("X-Home-Key" to "s3cret")))
+        service.tokenOwners = mapOf("home-tok" to "u1")
+
+        val (vm, _) = connectOutside {
+            onHeaderAdded()
+            onHeaderChanged(uiState.value.headers.single().id, "X-Outside-Key", "k3y")
+        }
+        vm.continueWith(vm.uiState.value.sharedSignIns.single())
+        advanceUntilIdle()
+
+        assertEquals(listOf(Triple(outside, "home-tok", mapOf("X-Outside-Key" to "k3y"))), service.tokenChecks)
+        assertEquals(mapOf("X-Outside-Key" to "k3y"), repository.allServers.first().single { it.url == outside }.customHeaders)
+    }
+
+    /** Each of its addresses has a session of its own: its refresh token works once, so two rows can't share one */
+    @Test fun `audiobookshelf always signs in`() = runTest(dispatcher) {
+        repository.saveServer(ExternalServerEntity(name = "Home", type = ExternalServiceType.AUDIOBOOKSHELF, url = "http://192.168.1.10:13378", username = "gianni", token = "a1", userId = "u1", refreshToken = "r1"))
+        service.tokenOwners = mapOf("a1" to "u1")
+        val offered = ExternalServerEntity(name = "Home", type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://abs.example.com", username = "gianni")
+        for (mode in listOf(ConnectionFlowMode.AddServer, ConnectionFlowMode.Reauth(offered))) {
+            val vm = viewModel(mode = mode)
+            val events = eventsOf(vm)
+            vm.typeAddress()
+            vm.connect()
+            advanceUntilIdle()
+            assertEquals(listOf(ConnectionFlowStep.PASSWORD), events.map { it.step() })
+        }
+        assertTrue(service.tokenChecks.isEmpty())
     }
 
     // MARK: - Address field behavior
