@@ -13,7 +13,7 @@ internal data class LocalBookMetadata(
         /**
          * The tags iOS reads, in its order (`AudioMetadataService`): a file with no title takes its album. With
          * neither, its name without the extension. The album artist as the last author is Android only (decided
-         * 2026-12-30): iOS says "Unknown Author" there.
+         * 2026-12-30): iOS says "Unknown author" there.
          */
         fun read(file: File): LocalBookMetadata {
             val fallback = file.nameWithoutExtension
