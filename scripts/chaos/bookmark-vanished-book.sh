@@ -49,14 +49,13 @@ db_query() {  # $1 = SQL; reads a copy of the app DB (+WAL) pulled through run-a
   python3 -c 'import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute(sys.argv[2]).fetchone()[0])' "$TMP/db" "$1"
 }
 
-TITLE=$(basename "${FILE%.*}")
 "$ADB" shell am force-stop "$PKG"
 "$ADB" shell pm clear "$PKG" >/dev/null            # same-named files are deduplicated on import
 ADB="$ADB" "$HERE/import-file.sh" "$FILE" "$PKG" | tail -1
 UUID=$(db_query "select uuid from library_items limit 1")
 [ -n "$UUID" ] || { echo "import produced no library row"; exit 1; }
 
-tap_match "$TITLE." 20            # open the book: the player sheet expands and playback starts
+tap_match "% completed" 20        # open the book, the only row: the player sheet expands and playback starts
 sleep 4
 tap_match "Create bookmark" 10    # baseline: a bookmark while the row exists must succeed
 sleep 2

@@ -79,11 +79,10 @@ media_notification() { "$ADB" shell dumpsys notification --noredact 2>/dev/null 
 "$ADB" shell settings put global bookplayer_media_fgs_timeout_ms "$TIMEOUT_MS"
 trap '"$ADB" shell settings delete global bookplayer_media_fgs_timeout_ms >/dev/null 2>&1 || true' EXIT
 
-TITLE=$(basename "${FILE%.*}")
 "$ADB" shell am force-stop "$PKG"
 "$ADB" shell pm clear "$PKG" >/dev/null
 ADB="$ADB" "$HERE/import-file.sh" "$FILE" "$PKG" | tail -1
-tap "$TITLE\." 20                       # open the book: the player opens and playback starts
+tap "% completed" 20                    # open the book, the only row: the player opens and playback starts
 sleep 3
 echo "after play:   session state=$(session_state) foreground=$(is_foreground)"
 
