@@ -68,14 +68,17 @@ class SyncedMediaServers(
         val key = keyOf(server)
         val stored = store.getString(key)?.let(SyncedMediaServer::fromJson)
         val name = stored?.let(ExternalServiceUtils::givenName) ?: server.name
-        val value = SyncedMediaServer.toJson(server.copy(name = name)) ?: return
+        // Jellyfin doesn't always tell its id, and versions before 1.1.3 didn't ask
+        val value = SyncedMediaServer.toJson(server.copy(name = name, stableId = server.stableId ?: stored?.stableId)) ?: return
         // As servers: the text can differ, the API doesn't keep the fields' order
         if (stored != SyncedMediaServer.fromJson(value)) writer.set(key, value)
     }
 
-    /** [server] got its name here, which [put] would leave as it was */
+    /** [server] got its name here. Only that changes: another device can know more of it */
     suspend fun rename(server: ExternalServerEntity) {
-        SyncedMediaServer.toJson(server)?.let { writer.set(keyOf(server), it) }
+        val key = keyOf(server)
+        val stored = store.getString(key)?.takeUnless(SyncedMediaServer::isRemoved) ?: return put(server)
+        SyncedMediaServer.fromMap(SyncedMediaServer.toMap(stored) + ("name" to server.name))?.let { writer.set(key, it) }
     }
 
     /**

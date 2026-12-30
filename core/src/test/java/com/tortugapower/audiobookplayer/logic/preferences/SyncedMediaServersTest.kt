@@ -327,6 +327,22 @@ class SyncedMediaServersTest {
         assertEquals("Attic", api.stored.values.single().value?.get("name"))
     }
 
+    /** Its books carry the id: without it, connecting their server starts at an empty form */
+    @Test fun `what another device knows of a server stays`() = runBlocking {
+        val (phone, tablet) = Device() to Device()
+        phone.signIn(jellyfin)
+        for (device in devices) device.sync()
+        fun entry() = api.stored.values.single().value!!
+
+        val onTablet = tablet.signIn(jellyfin.copy(stableId = null))
+        tablet.sync()
+        assertEquals("82F33A82", entry()["stableId"])
+
+        tablet.synced.rename(onTablet.copy(name = "Attic", customHeaders = null))
+        tablet.sync()
+        assertEquals(listOf("Attic", "82F33A82", listOf("CF-Access-Client-Id", "CF-Access-Client-Secret")), listOf("name", "stableId", "headers").map { entry()[it] })
+    }
+
     /** The usual way to fix a connection: the others hear of both at once */
     @Test fun `removed and added again, the other devices stay signed in, new to the account or back on it`() = runBlocking {
         for (server in listOf(jellyfin, abs)) {
