@@ -451,7 +451,7 @@ object ImportManager : ImportService {
                     if (createdItems.isNotEmpty()) {
                         importCompletion = ImportCompletion(
                             items = createdItems.toList(),
-                            suggestedName = suggestedFolderName ?: nameFromTitle(createdItems.first().title),
+                            suggestedName = containerName(suggestedFolderName ?: createdItems.first().title),
                             basePath = targetFolderPath
                         )
                     }
@@ -508,7 +508,7 @@ object ImportManager : ImportService {
                 if (createdItems.isNotEmpty()) {
                     importCompletion = ImportCompletion(
                         items = createdItems.toList(),
-                        suggestedName = suggestedName ?: nameFromTitle(createdItems.first().title),
+                        suggestedName = containerName(suggestedName ?: createdItems.first().title),
                         basePath = targetFolderPath
                     )
                 }
@@ -520,11 +520,12 @@ object ImportManager : ImportService {
     }
 
     /**
-     * A title as a folder or volume name. Some files carry their own name as the title ("01.mp3"): kept whole, a
-     * volume would take the path of the book it's made from. And a name can't hold a slash ("11/22/63").
+     * An archive's name or a book's title, as a folder or volume name. Either can be the name of the audio file
+     * ("Book.m4b.zip" as a Mac names it, a title tag "01.mp3"): with its extension, a volume would take the path of
+     * the book it's made from. And a name can't hold a slash ("11/22/63").
      */
-    private fun nameFromTitle(title: String): String =
-        (if (ImportArchiveUtils.isAudioFile(title)) ImportArchiveUtils.stripExtension(title) else title).replace('/', '-')
+    private fun containerName(name: String): String =
+        (if (ImportArchiveUtils.isAudioFile(name)) ImportArchiveUtils.stripExtension(name) else name).replace('/', '-')
 
     /**
      * Moves the received folder's top-level entries into the backup folder, as [startImport] copies picked

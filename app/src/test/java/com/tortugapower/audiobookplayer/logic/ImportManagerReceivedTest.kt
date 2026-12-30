@@ -153,6 +153,20 @@ class ImportManagerReceivedTest {
         assertEquals("Transfer Book", completion.suggestedName)
     }
 
+    // As a Mac names the zip of one file.
+    @Test fun `an archive named after its one book is suggested without the book's extension`() = runBlocking {
+        val folder = File(context.cacheDir, "received-${System.nanoTime()}").apply { mkdirs() }
+        java.util.zip.ZipOutputStream(File(folder, "Dr. Golf.m4b.zip").outputStream()).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("Dr. Golf.m4b"))
+            zip.write(1)
+            zip.closeEntry()
+        }
+
+        ImportManager.importReceivedFolder(context, folder, targetFolderPath = null)
+
+        assertEquals("Dr. Golf", ImportManager.importCompletion!!.suggestedName)
+    }
+
     @Test fun `nothing handed over imports nothing`() {
         ImportManager.importReceived(context, null) { null }
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
