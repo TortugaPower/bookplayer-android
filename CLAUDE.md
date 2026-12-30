@@ -393,31 +393,53 @@ browserdrop/               # standalone library (no :core/:app deps), package co
       browsing's Sign In does the same.
     - A server that's away is asked again until the loaded audio runs out (50 s to a few minutes); a refusal is final
       (`StreamRetryPolicy`). The player never reloads a book by itself: Play on a book that failed does, as on iOS.
-  - **The account's devices share where their servers are, never their sign-ins** (`SyncedMediaServers`): one synced
-    preference per server and username, `media_server:<hash>` → `{"type", "name", "url", "username", "stableId",
-    "oldAddresses", "headers"}`, on the preferences store on purpose, since our server never talks to a media server.
-    iOS has to make the same key: the SHA-256 (hex) of `<type>|<stableHostId, lowercase>|<username, trimmed, lowercase>`.
+  - **The account's devices share where their servers are, never their sign-ins** (`SyncedMediaServers`, a contract shared
+    with iOS): one synced preference per server and account, `media_server:<hash>` → `{"type", "name", "url", "username",
+    "stableId", "userId", "headers"}`, on the preferences store on purpose, since our server never talks to a media server.
+    - **A server is known by an id, never by its address** (decided 2026-12-29: one server has several, at home and away or
+      after a move, and a history of them was tried and dropped). Jellyfin tells its own (`stableId`). AudiobookShelf has
+      none for the server, but gives each user a random one in its database (`userId`), the same at every address. The key
+      is the SHA-256 (hex), all lowercase, of `jellyfin|<stableId>|<username, trimmed>` or `audiobookshelf|<userId>`, pinned
+      by a test on each platform.
+    - A sign-in saved without its id (Jellyfin's from before 1.1.3, AudiobookShelf's from before 1.2.0) is `<type>|<canonical
+      address>|<username>`, the same server as one with an id only at the same address. A removal marks that key too.
     - Never a password, a token or a custom header's value, which is often a proxy's password: only its name goes, and
-      the sign-in asks for the value on each device. An address with a password inside isn't shared at all.
+      the sign-in asks for the value on each device. An address with a password inside isn't shared at all, and a removal's
+      mark says nothing about it.
     - Media Servers lists the ones not signed in to here with Sign In, which opens the re-auth flow with an unsaved
       server (id 0).
     - **Removing a server removes it from every device**, sign-in included (Log out is the same): its entry becomes
       `{"removed": true}`, and after each pull a device signs out of the servers whose entry says so (`afterPull`: a pull
-      stores its entries one by one, so nothing acts on them before it's done). A removal also marks the key of each
-      address the server had, for a device that hasn't synced yet. Without a subscription, or with the same server saved
-      here at another address too, only that row goes.
+      stores its entries one by one, so nothing acts on them before it's done). Without a subscription, only that row goes.
+      So it does with the same server saved here at another address too, or on the account at one: a server that moved is
+      signed in to again on one device, and clearing the dead sign-in away on another must not sign the first one out. The
+      new address is offered there next.
     - Nothing else pulled changes a row of `external_servers`: a pulled address would get its token, and one device's
-      home address would cut off another away from home. A server that moved keeps its old address in the entry, so a
-      device still signed in there isn't offered it twice, and a removal reaches it.
-    - Only a sign-in or a rename writes an entry. The servers saved before this existed go up once per install, after a
-      pull too, so an older device that updates doesn't bring back a removed one, and the servers an account leaves on
-      the phone don't go to the next one's.
+      home address would cut off another away from home.
+    - Only a sign-in or a rename writes an entry, and a rename only its name. A sign-in keeps the name the entry has, unless
+      that's only the host it had: AudiobookShelf tells no name, so its host stands in for one. The servers saved before this
+      existed go up once per install, after a pull too, so an older device that updates doesn't bring back a removed one, and
+      the servers an account leaves on the phone don't go to the next one's. One signed in to while signed out of BookPlayer
+      does: that's who signs in to BookPlayer there next, and their latest word on it.
+  - **A book of no saved address is asked for on every AudiobookShelf server signed in to here**
+    (`ExternalServiceUtils.candidates`, a contract shared with iOS, decided 2026-12-29 over keeping a history of addresses):
+    its server moved, or it was added at another of its addresses. Its item id is random (a UUID in the server's database),
+    so only the server that has it answers, and asking any other is harmless. Nothing is stored: the link keeps the address
+    it was added from, which other devices and older versions may still need, and the next play asks again.
+    - Playing and downloading ask with the request that finds the file (`MediaServerStreams.lookUp`): all at once, and the
+      first with files is the book's server. Nobody has it: an expired session is said first, then a server that didn't
+      answer, since either may be the book's, and only then which server to connect (`Lookup.serverMissing`).
+    - A progress push goes to each in turn until one takes it, and is dropped when none does. A cover is only looked for at
+      the book's address: that runs in the sync lane, once per book without one.
+    - A server saved here at two addresses (one user id) is asked at both, so a book added at home plays away from it.
+    - **Never Jellyfin:** it makes item ids from the files' paths, so two servers can share one. Its books carry its
+      server's id.
   - **A streamed book whose server isn't on this phone** asks for it
     (`ExternalServiceUtils.missingServerPrompt`), only when connecting one would play it. A signed cloud URL is no
     reason not to ask: every PRO book has one, and a `stream` book no file behind it. Connect opens the sign-in with
-    what the account knows of that server, or else at the address the book carries as its hostId (every ABS book, and
-    Jellyfin books added where the server hadn't reported its id), then plays the book. A sign-in that ends at another address than it started from keeps the first one
-    (`ExternalServerEntity.oldAddresses`), so the books added there find the server; new books get its current identity.
+    what the account knows of that server (`serverToConnect`: at the book's address, or else its only AudiobookShelf server,
+    which has most likely moved), or else at the address the book carries as its hostId (every ABS book, and
+    Jellyfin books added where the server hadn't reported its id), then plays the book.
   - **Virtual (stream) import never guesses a file extension.** List responses carry no audio-file
     metadata, so `ExternalLibraryViewModel.prepareStreamImport` hydrates the selection through
     `ExternalService.getStreamImportInfo` (Jellyfin `Items?Ids=…&Fields=MediaSources,Path`, ABS

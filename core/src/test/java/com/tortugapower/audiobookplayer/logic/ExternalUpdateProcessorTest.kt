@@ -171,6 +171,45 @@ class ExternalUpdateProcessorTest {
         assertTrue(abs.seen("/api/me/progress/abs-9").isEmpty())
     }
 
+    /** A book whose address no saved server has, and one saved at two addresses (iOS's AudiobookShelfProgressPushServerTests) */
+    @Test fun `a push goes to the server that has the book, and only its own server's failure is tried again`() = runBlocking {
+        val answers = mutableMapOf<String, Int>()
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val name = request.requestUrl!!.pathSegments.first()
+                asked += name
+                return MockResponse().setResponseCode(answers[name] ?: 200)
+            }
+        }
+        for ((name, user) in listOf("friend" to "u-friend", "home" to "u1", "outside" to "u1")) {
+            serverRepository().saveServer(
+                ExternalServerEntity(name = name, type = ExternalServiceType.AUDIOBOOKSHELF, url = server.url("/$name").toString(), token = "t", userId = user)
+            )
+        }
+        suspend fun push(addedAt: String): Pair<Boolean, List<String>> {
+            asked.clear()
+            val task = absTask().let { it.copy(payload = it.payload.replace("abs-guid", addedAt)) }
+            return ExternalUpdateProcessor(context, MediaServerSessions(serverRepository())).process(task) to asked.toList()
+        }
+        val home = ExternalServiceUtils.canonicalServerKey(server.url("/home").toString())
+
+        assertEquals(true to listOf("home"), push(addedAt = home))
+        answers["friend"] = 404
+        assertEquals(true to listOf("friend", "home"), push(addedAt = "http://192.168.1.10:13378"))
+        answers["home"] = 503
+        assertEquals("away from home", true to listOf("home", "outside"), push(addedAt = home))
+        answers["home"] = 404
+        assertEquals("a proxy left behind there", true to listOf("home", "outside"), push(addedAt = home))
+        answers["home"] = 503
+        answers["outside"] = 503
+        assertEquals("sent again later", false to listOf("home", "outside"), push(addedAt = home))
+        answers["outside"] = 404
+        assertEquals("gone from its server: another try would hold back the others", true to listOf("home", "outside"), push(addedAt = home))
+        answers["outside"] = 503
+        assertEquals("none is known to have it", true to listOf("friend", "home", "outside"), push(addedAt = "http://192.168.1.10:13378"))
+    }
+
     // Without lastUpdate ABS stamps the moment the push lands, so every position looked newer than the
     // play that produced it; ABS keeps a client lastUpdate when it updates an existing entry.
     @Test fun `audiobookshelf progress push carries the save's play date as lastUpdate`() = runBlocking {

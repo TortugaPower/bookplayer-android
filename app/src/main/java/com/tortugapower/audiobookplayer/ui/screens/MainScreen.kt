@@ -184,7 +184,7 @@ private fun MissingServerAlert(servers: ExternalServerRepository) {
     // With what the account's other devices know of the server, or else with the address the book carries
     val lookedUp by produceState<ConnectionFlowMode?>(null, missing) {
         val offered = BookPlayerApplication.instance.syncedMediaServers.offered.first()
-        value = ExternalServiceUtils.serverForHost(offered, missing.type, missing.hostId)?.let(ConnectionFlowMode::Reauth)
+        value = ExternalServiceUtils.serverToConnect(offered, missing.type, missing.hostId)?.let(ConnectionFlowMode::Reauth)
             ?: missing.address?.let { ConnectionFlowMode.known(missing.type, it) }
             ?: ConnectionFlowMode.AddServer
     }

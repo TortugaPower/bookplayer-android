@@ -31,12 +31,11 @@ class ExternalServerViewModel(
     val offered: StateFlow<List<ExternalServerEntity>> =
         syncedServers.offered.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val syncs: StateFlow<Boolean> =
-        syncedServers.removesEverywhere.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    private val everywhere: StateFlow<(ExternalServerEntity) -> Boolean> =
+        syncedServers.removesEverywhere.stateIn(viewModelScope, SharingStarted.Eagerly) { false }
 
-    /** Whether removing [server] takes it off the account's other devices too: not while it's saved here at another address */
-    fun removesEverywhere(server: ExternalServerEntity): Boolean =
-        syncs.value && servers.value.none { it.id != server.id && SyncedMediaServers.isSame(it, server) }
+    /** Whether removing [server] takes it off the account's other devices too */
+    fun removesEverywhere(server: ExternalServerEntity): Boolean = everywhere.value(server)
 
     /**
      * The one editable field of a saved connection: its display name. Everything else (address, account,
@@ -46,7 +45,7 @@ class ExternalServerViewModel(
         val trimmed = name.trim()
         if (trimmed.isEmpty() || trimmed == server.name) return
         viewModelScope.launch {
-            repository.updateServer(server.id) { it.copy(name = trimmed) }?.let { syncedServers.put(it) }
+            repository.updateServer(server.id) { it.copy(name = trimmed) }?.let { syncedServers.rename(it) }
         }
     }
 

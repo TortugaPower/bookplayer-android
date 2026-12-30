@@ -105,12 +105,9 @@ object ExternalServiceUtils {
      * The saved server that can serve [resource], by the stable hostId contract. Candidates are
      * limited to the resource's provider type, then matched by the server's self-reported stable
      * id (case-insensitive — Jellyfin reports lowercase hex; ABS has no id), then by canonical
-     * URL key (covers ABS, servers that never reported an id, and URL-fallback hostIds), then by an
-     * address the server had before ([ExternalServerEntity.oldAddresses]). No other
-     * fallback: null means "this device has no matching server configured", which playback turns
-     * into the connect-your-server prompt. The single resolution used by streaming-URL rebuild,
-     * downloads, artwork backfill, and external progress push, so "which server
-     * owns this item" can't drift between them. Takes the [ExternalServerRepository] — never the
+     * URL key (covers ABS, servers that never reported an id, and URL-fallback hostIds). No other
+     * fallback: null means "this device has no server at that address". An ABS book may still be on one
+     * signed in to here ([candidates]). Takes the [ExternalServerRepository] — never the
      * DAO — because stored credentials are encrypted at rest: a DAO-read server carries a
      * ciphertext token, which media servers reject with 401.
      */
@@ -125,8 +122,33 @@ object ExternalServiceUtils {
         val candidates = servers.filter { it.type == type }
         return candidates.find { it.stableId?.equals(hostId, ignoreCase = true) == true }
             ?: candidates.find { canonicalServerKey(it.url) == hostId }
-            ?: candidates.find { hostId in it.oldAddresses.orEmpty() }
     }
+
+    /**
+     * The servers among [servers] to ask for a book with this [hostId], in order: the one saved at its address, with any
+     * other of the same ABS user's, which is that server at another of its addresses (user ids are random).
+     *
+     * With none saved there, every ABS server (iOS `candidates(at:)`): its own moved, or the book was added at another of
+     * its addresses. Item ids are random too, so only the server that has the book knows it. Never Jellyfin's: it makes
+     * them from the files' paths, and two servers can share one.
+     */
+    fun candidates(servers: List<ExternalServerEntity>, type: ExternalServiceType, hostId: String?): List<ExternalServerEntity> {
+        val saved = serverForHost(servers, type, hostId)
+        if (type != ExternalServiceType.AUDIOBOOKSHELF) return listOfNotNull(saved)
+        val all = servers.filter { it.type == type }
+        return if (saved == null) all else listOf(saved) + all.filter { it.id != saved.id && it.userId != null && it.userId == saved.userId }
+    }
+
+    /**
+     * The one of the account's servers not signed in to here to connect for a book with this [hostId]: the one at its
+     * address, or else its only ABS server, which has probably moved since the book was added.
+     */
+    fun serverToConnect(offered: List<ExternalServerEntity>, type: ExternalServiceType, hostId: String?): ExternalServerEntity? =
+        serverForHost(offered, type, hostId) ?: candidates(offered, type, hostId).singleOrNull()
+
+    /** The name somebody gave [server]. ABS tells none: its host stands in for one, and stays behind when it moves. */
+    fun givenName(server: ExternalServerEntity): String? =
+        server.name.takeUnless { it.isBlank() || it.equals(ServerAddress.parse(server.url)?.host, ignoreCase = true) }
 
     /** What the connect-your-server dialog needs. [bookUuid] plays once the server is connected. */
     data class MissingServer(val type: ExternalServiceType, val hostId: String?, val bookUuid: String) {
@@ -141,7 +163,8 @@ object ExternalServiceUtils {
 
     /**
      * The server to prompt "connect your server" for, or null when connecting one wouldn't help: the book has
-     * local audio, isn't one that streams, may have a cloud copy, or its server is configured. The pure decision
+     * local audio, isn't one that streams, may have a cloud copy, or its server is configured, or may be
+     * ([serverMissing] is what asking the ones here said: [MediaServerStreams.Lookup.serverMissing]). The pure decision
      * behind PlaybackManager's connect-your-server dialog, extracted here so it's testable without the playback
      * singleton.
      *
@@ -149,22 +172,18 @@ object ExternalServiceUtils {
      * ever streamed has no file behind it. [connectionLost]: the link failed for lack of a connection, so it may have
      * (a volume keeps its stream link after its files are uploaded).
      */
-    suspend fun missingServerPrompt(
-        servers: ExternalServerRepository,
+    fun missingServerPrompt(
+        serverMissing: Boolean,
         resources: List<ExternalResourceEntity>,
         hasLocalFile: Boolean,
         hasRemoteUrl: Boolean,
         connectionLost: Boolean = false,
     ): MissingServer? {
-        if (hasLocalFile) return null
+        if (hasLocalFile || !serverMissing) return null
         val resource = resources.firstOrNull(MediaServerStreams::streams) ?: return null
         if (hasRemoteUrl && (connectionLost || resource.syncStatus != ExternalResourceEntity.STATUS_STREAM)) return null
-        if (serverForResource(servers, resource) != null) return null
         val type = serviceTypeFor(resource.providerName) ?: return null
-        val missing = MissingServer(type, resource.hostId, resource.libraryItemUuid)
-        // An ABS book knows its server by address only. 1.1.3 to 1.2.x stored "server-settings" for every server
-        // (MIGRATION_10_11 leaves those books as they are): no sign-in would match it.
-        return missing.takeUnless { type == ExternalServiceType.AUDIOBOOKSHELF && it.address == null }
+        return MissingServer(type, resource.hostId, resource.libraryItemUuid)
     }
 
     /**
@@ -181,18 +200,6 @@ object ExternalServiceUtils {
         }
         return "${sanitizeUrl(server.url)}$path"
     }
-
-    /**
-     * The saved server behind [resource] when [url] is on it, so a download of [url] goes out as a request to it.
-     * Null when [url] is anywhere else: a BookPlayer-cloud presigned URL must go out bare, since S3
-     * rejects a request that carries a second auth mechanism.
-     */
-    suspend fun serverServing(
-        servers: ExternalServerRepository,
-        resource: ExternalResourceEntity,
-        url: String,
-    ): ExternalServerEntity? =
-        serverForResource(servers, resource)?.takeIf { url.startsWith(sanitizeUrl(it.url)) }
 
     /**
      * A network interceptor that adds [headers] to each hop of a request only while it stays on [url]'s

@@ -660,11 +660,11 @@ class RoomLibraryRepository(
     override suspend fun externalStreamUrlFor(item: LibraryItemEntity): String? =
         externalStreamUrlsFor(listOf(item))[item.uuid]
 
-    override suspend fun externalStreamUrlsFor(items: List<LibraryItemEntity>, onSessionExpired: ((serverId: Long) -> Unit)?): Map<String, String> {
+    override suspend fun externalStreamUrlsFor(items: List<LibraryItemEntity>, onLookup: ((MediaServerStreams.Lookup) -> Unit)?): Map<String, String> {
         if (items.isEmpty()) return emptyMap()
         return try {
             val lookup = MediaServerStreams.lookUp(items, libraryDao, MediaServerSessions.shared(context))
-            lookup.expiredServerId?.let { onSessionExpired?.invoke(it) }
+            onLookup?.invoke(lookup)
             lookup.urls
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e

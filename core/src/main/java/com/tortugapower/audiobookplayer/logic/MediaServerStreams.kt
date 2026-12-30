@@ -4,6 +4,7 @@ import android.util.Log
 import com.google.gson.stream.MalformedJsonException
 import com.tortugapower.audiobookplayer.database.dao.LibraryDao
 import com.tortugapower.audiobookplayer.database.entities.ExternalResourceEntity
+import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
 import com.tortugapower.audiobookplayer.database.entities.ItemType
 import com.tortugapower.audiobookplayer.database.entities.LibraryItemEntity
@@ -12,8 +13,14 @@ import com.tortugapower.audiobookplayer.network.ExternalServiceFactory
 import com.tortugapower.audiobookplayer.network.SessionExpiredException
 import com.tortugapower.audiobookplayer.network.StreamFile
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Playable media-server URLs, looked up when items are about to play or download.
@@ -42,14 +49,17 @@ object MediaServerStreams {
      * whose session is over, so playback can offer to sign in again instead of reporting a generic failure.
      * [noFile] holds the items whose server answered but has no file for them (the item is gone, or has
      * several files but was imported as one book): asking again won't change that, unlike a failed lookup.
-     * [unreachable] holds the items whose server timed out or couldn't be reached: asking later may work,
-     * unlike a server that answered with an error.
+     * [unreachable] holds the items whose own server timed out or couldn't be reached: asking later may work,
+     * unlike a server that answered with an error, or one that may not even have the item.
+     * [serverMissing] holds the items whose server isn't here: none is saved at their address, and none that was asked
+     * instead ([ExternalServiceUtils.candidates]) has them.
      */
     data class Lookup(
         val urls: Map<String, String>,
         val expiredServerId: Long?,
         val noFile: Set<String>,
         val unreachable: Set<String> = emptySet(),
+        val serverMissing: Set<String> = emptySet(),
     ) {
         val sessionExpired: Boolean get() = expiredServerId != null
     }
@@ -73,56 +83,33 @@ object MediaServerStreams {
         val urls = mutableMapOf<String, String>()
         val noFile = mutableSetOf<String>()
         val unreachable = mutableSetOf<String>()
+        val serverMissing = mutableSetOf<String>()
         var expiredServerId: Long? = null
+        val saved = sessions.servers.allServers.first()
         // Servers that timed out, couldn't be reached or rejected the token: their other items would fail
         // the same way, one wait each (a folder of single books is one lookup per book).
-        val skippedServers = mutableSetOf<Long>()
-        val unreachableServers = mutableSetOf<Long>()
+        val given = ConcurrentHashMap<Long, Answer>()
         for ((owner, allMembers) in membersByOwner.values) {
             // A volume has no file of its own: asked for itself, there's nothing to look up.
             val members = allMembers.filterNot { it.uuid == owner.item.uuid && owner.item.type == ItemType.BOUND }
             if (members.isEmpty()) continue
-            val server = ExternalServiceUtils.serverForResource(sessions.servers, owner.resource) ?: continue
-            if (server.id in skippedServers) {
-                if (server.id in unreachableServers) members.mapTo(unreachable) { it.uuid }
+            val type = ExternalServiceUtils.serviceTypeFor(owner.resource.providerName) ?: continue
+            val hostId = owner.resource.hostId
+            val isItsOwn = ExternalServiceUtils.serverForHost(saved, type, hostId) != null
+            val answer = firstWithFiles(ExternalServiceUtils.candidates(saved, type, hostId), isItsOwn) { server ->
+                given[server.id] ?: ask(server, owner.resource.providerId, sessions, serviceFor(type), timeoutMs)
+                    .also { if (it is Answer.Expired || it is Answer.Unreachable) given[server.id] = it }
+            }
+            // Nobody has it, and its own server isn't here to say so
+            if ((answer == null || answer.isEmpty) && !isItsOwn) {
+                members.mapTo(serverMissing) { it.uuid }
                 continue
             }
-            val service = serviceFor(server.type)
-            val files = try {
-                // A timeout is a lookup that failed, not one the service answered with "one URL per item". It covers
-                // renewing the token too, which goes on for the next one to ask.
-                val answer = withTimeoutOrNull(timeoutMs) {
-                    sessions.send(server.id) { ready ->
-                        Answer(service.getStreamFiles(ready.url, ready.token.orEmpty(), owner.resource.providerId, ready.customHeaders))
-                    }
-                }
-                if (answer == null) {
-                    Log.w("MediaServerStreams", "Timed out looking up the files of ${owner.resource.providerId}")
-                    skippedServers += server.id
-                    unreachableServers += server.id
-                    members.mapTo(unreachable) { it.uuid }
-                    continue
-                }
-                answer.files
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: SessionExpiredException) {
-                expiredServerId = server.id
-                skippedServers += server.id
-                continue
-            } catch (e: MalformedJsonException) {
-                // An IOException, but the server answered: with a page that isn't JSON (a proxy's login page)
-                Log.w("MediaServerStreams", "The server answered the lookup of ${owner.resource.providerId} with something that isn't JSON", e)
-                continue
-            } catch (e: IOException) {
-                Log.w("MediaServerStreams", "Couldn't reach the server for ${owner.resource.providerId}", e)
-                skippedServers += server.id
-                unreachableServers += server.id
-                members.mapTo(unreachable) { it.uuid }
-                continue
-            } catch (e: Exception) {
-                Log.w("MediaServerStreams", "Couldn't look up the files of ${owner.resource.providerId}", e)
-                continue
+            val (server, files) = when (answer) {
+                is Answer.Files -> answer.server to answer.files
+                is Answer.Expired -> { expiredServerId = answer.server.id; continue }
+                Answer.Unreachable -> { if (isItsOwn) members.mapTo(unreachable) { it.uuid }; continue }
+                Answer.Refused, null -> continue
             }
             if (files == null) {
                 // One URL per item (Jellyfin): only an item's own link names it.
@@ -146,7 +133,67 @@ object MediaServerStreams {
                 if (file != null) urls[member.uuid] = base + file.path else noFile += member.uuid
             }
         }
-        return Lookup(urls, expiredServerId, noFile, unreachable)
+        return Lookup(urls, expiredServerId, noFile, unreachable, serverMissing)
+    }
+
+    /** What a server answered about an item */
+    private sealed interface Answer {
+        /** [files] is null when one URL serves the whole item (Jellyfin), empty when the server has none for it */
+        class Files(val server: ExternalServerEntity, val files: List<StreamFile>?) : Answer
+        class Expired(val server: ExternalServerEntity) : Answer
+        data object Unreachable : Answer
+        data object Refused : Answer
+
+        val isEmpty: Boolean get() = this is Files && files?.isEmpty() == true
+    }
+
+    /**
+     * Asks [servers] at once, and the first with files is the item's server: who has it is waited for, not everyone.
+     * With none, gone from its own server ([isItsOwn]) at one address, the item is gone. A guess that couldn't tell may be
+     * the one that has it, so it goes before the ones that don't. Null without servers.
+     */
+    private suspend fun firstWithFiles(
+        servers: List<ExternalServerEntity>,
+        isItsOwn: Boolean,
+        ask: suspend (ExternalServerEntity) -> Answer,
+    ): Answer? {
+        val answers = mutableListOf<Answer>()
+        return servers.map { flow { emit(ask(it)) } }.merge().onEach { answers += it }
+            .firstOrNull { it is Answer.Files && !it.isEmpty }
+            ?: answers.find { isItsOwn && it.isEmpty }
+            ?: answers.find { it is Answer.Expired }
+            ?: answers.find { it is Answer.Unreachable }
+            ?: answers.find { it is Answer.Refused }
+            ?: answers.firstOrNull()
+    }
+
+    private suspend fun ask(
+        server: ExternalServerEntity,
+        itemId: String,
+        sessions: MediaServerSessions,
+        service: ExternalService,
+        timeoutMs: Long,
+    ): Answer = try {
+        // A timeout covers renewing the token too, which goes on for the next one to ask
+        withTimeoutOrNull(timeoutMs) {
+            sessions.send(server.id) { ready ->
+                Answer.Files(server, service.getStreamFiles(ready.url, ready.token.orEmpty(), itemId, ready.customHeaders))
+            }
+        } ?: Answer.Unreachable.also { Log.w("MediaServerStreams", "Timed out looking up the files of $itemId") }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: SessionExpiredException) {
+        Answer.Expired(server)
+    } catch (e: MalformedJsonException) {
+        // An IOException, but the server answered: with a page that isn't JSON (a proxy's login page)
+        Log.w("MediaServerStreams", "The server answered the lookup of $itemId with something that isn't JSON", e)
+        Answer.Refused
+    } catch (e: IOException) {
+        Log.w("MediaServerStreams", "Couldn't reach the server for $itemId", e)
+        Answer.Unreachable
+    } catch (e: Exception) {
+        Log.w("MediaServerStreams", "Couldn't look up the files of $itemId", e)
+        Answer.Refused
     }
 
     /**
@@ -179,8 +226,6 @@ object MediaServerStreams {
         val withResources = libraryDao.getItemByIdWithResources(uuid) ?: return null
         return owner(withResources.item.also { it.externalResources = withResources.externalResources }, libraryDao)
     }
-
-    private class Answer(val files: List<StreamFile>?)
 
     /** A media-server link that streams its item, or streamed it before a download */
     fun streams(resource: ExternalResourceEntity): Boolean =

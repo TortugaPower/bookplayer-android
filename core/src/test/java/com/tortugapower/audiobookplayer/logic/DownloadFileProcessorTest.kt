@@ -313,6 +313,23 @@ class DownloadFileProcessorTest {
         assertEquals("audio-bytes", OfflineDownloadManager.processedFile(context, childPath).readText())
     }
 
+    /** Its server moved: the book is asked for there, and downloads with that sign-in */
+    @Test fun `a book added at an address its server left downloads from where it is now`() = runBlocking {
+        insertStreamedVolume()
+        val dao = AppDatabase.getDatabase(context).libraryDao()
+        dao.insertExternalResource(linkOf("abs-vol").copy(hostId = "http://192.168.1.10:13378"))
+        mediaServer.enqueue(MockResponse().setBody(expandedItem))
+        mediaServer.enqueue(MockResponse().setBody("audio-bytes"))
+
+        assertTrue(processor().process(childDownloadTask("")))
+
+        assertEquals("/api/items/abs-1?expanded=1", mediaServer.takeRequest().path)
+        val get = mediaServer.takeRequest()
+        assertEquals("/api/items/abs-1/file/222", get.path)
+        assertEquals("Bearer abs-tok", get.getHeader("Authorization"))
+        assertEquals("audio-bytes", OfflineDownloadManager.processedFile(context, childPath).readText())
+    }
+
     private val abs = AbsTestServer(accessToken = jwt("first", expiresInMinutes = 60), refreshToken = "r1")
 
     /** The streamed volume's server, with a session whose token expired while the download waited in the queue */

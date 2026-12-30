@@ -26,6 +26,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import java.io.File
 import java.io.FileOutputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
 
@@ -389,7 +390,7 @@ class DownloadFileProcessor(
             // with an error, rejected the token or isn't saved on this device drops it, as the download would.
             if (taskId in lookup.unreachable) return false
             remoteURL = lookup.urls[taskId] ?: return if (lookup.sessionExpired) {
-                failedForGood(taskId, title, "its server rejected the token", expiredServer = serverName(owner))
+                failedForGood(taskId, title, "its server rejected the token", expiredServer = serverName(lookup.expiredServerId))
             } else {
                 failedForGood(taskId, title, "its server answered with an error or isn't saved")
             }
@@ -397,9 +398,9 @@ class DownloadFileProcessor(
 
         // A cloud link is signed again on every attempt, as playback does (BookUrlRefresh): a retry or a resume can come
         // long after the link queued with the task expired, and a book queued without one gets one. A link on the
-        // book's saved media server isn't the cloud's. One the cloud can't sign now stays as queued. Stored as links
+        // saved media server isn't the cloud's. One the cloud can't sign now stays as queued. Stored as links
         // only (LibraryDao.updateLinks), never by writing back the book read above.
-        if (book != null && (owner == null || ExternalServiceUtils.serverServing(sessions.servers, owner.resource, remoteURL) == null)) {
+        if (book != null && (owner == null || sessions.serverFor(remoteURL) == null)) {
             val libraryDao = AppDatabase.getDatabase(context).libraryDao()
             val signed = BookUrlRefresh(
                 fetchCloudFile,
@@ -566,7 +567,7 @@ class DownloadFileProcessor(
             throw e
         } catch (e: SessionExpiredException) {
             // The media server's sign-in is over, not the file (ABS answers 403 for an item this user can't open)
-            return failedForGood(taskId, title, "its server rejected the token", expiredServer = owner?.let { serverName(it) })
+            return failedForGood(taskId, title, "its server rejected the token", expiredServer = serverName(e.serverId))
         } catch (e: Exception) {
             StorageMonitor.reportFailure(context, e) // ENOSPC mid-write: the storage state holds further downloads
             Log.e("DownloadFileProcessor", "💥 Exception during download: ${e.message}", e)
@@ -623,8 +624,8 @@ class DownloadFileProcessor(
      * The saved server's name, for the message to sign in to it again: its address when it has no name (a
      * Jellyfin probe can store a blank one). Null if it can't be read, which leaves the plain message.
      */
-    private suspend fun serverName(owner: MediaServerStreams.Owner): String? = try {
-        ExternalServiceUtils.serverForResource(sessions.servers, owner.resource)
+    private suspend fun serverName(serverId: Long?): String? = try {
+        serverId?.let { sessions.servers.getServerById(it) }
             ?.let { server -> server.name.ifBlank { ServerAddress.parse(server.url)?.host ?: server.url } }
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
@@ -677,7 +678,7 @@ class DownloadFileProcessor(
         offset: Long = 0,
         validator: String? = null,
     ): okhttp3.Response {
-        val server = owner?.let { ExternalServiceUtils.serverServing(sessions.servers, it.resource, url) }
+        val server = owner?.let { sessions.serverFor(url) }
         val request = okhttp3.Request.Builder().url(url).tag(SavedServer::class.java, server?.let { SavedServer(it.id) })
             // The file's own bytes, never a compressed answer: a resume's offset counts them
             .header("Accept-Encoding", "identity")
@@ -1074,38 +1075,41 @@ class ExternalUpdateProcessor(
 
         // Resolve through THE shared resolver (stable-id contract): an inline rowid lookup stopped matching once
         // hostIds became GUIDs/URL keys, silently discarding every progress push.
-        val saved = ExternalServiceUtils.serverForResource(
-            sessions.servers,
-            com.tortugapower.audiobookplayer.database.entities.ExternalResourceEntity(
-                providerName = providerName,
-                providerId = providerId,
-                syncStatus = "",
-                processedFile = false,
-                libraryItemUuid = uuid,
-                hostId = hostIdStr
-            )
-        )
-
-        if (saved == null) {
-            // Server was removed by the user; the task is unfulfillable — discard it.
-            Log.e("ExternalUpdateProcessor", "❌ No server configured or found for provider '$providerName' and hostId '$hostIdStr'. Discarding task.")
+        val type = ExternalServiceUtils.serviceTypeFor(providerName) ?: return true
+        val servers = sessions.servers.allServers.first()
+        val candidates = ExternalServiceUtils.candidates(servers, type, hostIdStr)
+        val isItsOwn = ExternalServiceUtils.serverForHost(servers, type, hostIdStr) != null
+        var isGone = false
+        // The one that has the item takes it: any other AudiobookShelf answers 404 and changes nothing
+        val done = candidates.map { server ->
+            try {
+                val response = sessions.send(server.id) { ready ->
+                    push(ready, providerId, currentTime, percentCompleted, lastPlayDate)
+                        .also { if (it.code() == 401) throw SessionExpiredException(ready.id) }
+                }
+                if (response.isSuccessful) return true
+                isGone = isGone || response.code() == 404
+                handleResponse(providerName, response)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SessionExpiredException) {
+                // Signing in again takes the user: the next flush after it carries the position
+                Log.e("ExternalUpdateProcessor", "🛑 The $providerName session is over — discarding task")
+                true
+            } catch (e: Exception) {
+                Log.e("ExternalUpdateProcessor", "💥 Exception updating progress: ${e.message}", e)
+                false
+            }
+        }
+        if (!isItsOwn) {
+            // Server was removed by the user, or none here is known to have the book: retried until one that may not
+            // even have it answers, the task might never end (iOS too)
+            Log.e("ExternalUpdateProcessor", "❌ No server here took the progress for provider '$providerName' and hostId '$hostIdStr'. Discarding task.")
             return true
         }
-
-        return try {
-            val response = sessions.send(saved.id) { server ->
-                push(server, providerId, currentTime, percentCompleted, lastPlayDate)
-                    .also { if (it.code() == 401) throw SessionExpiredException(server.id) }
-            }
-            handleResponse(providerName, response)
-        } catch (e: SessionExpiredException) {
-            // Signing in again takes the user: the next flush after it carries the position
-            Log.e("ExternalUpdateProcessor", "🛑 The $providerName session is over — discarding task")
-            true
-        } catch (e: Exception) {
-            Log.e("ExternalUpdateProcessor", "💥 Exception updating progress: ${e.message}", e)
-            false
-        }
+        // Gone from its own server at one address, the item is gone, though another may not answer. Else the answer of the
+        // server at the book's address
+        return isGone || done.first()
     }
 
     private suspend fun push(

@@ -57,9 +57,12 @@ class MediaServerStreamsTest {
         var stall = false
         var unreachable = false
         var answerError: Exception? = null
+        /** What a server at this address answers instead, for a test with several */
+        val at = mutableMapOf<String, suspend () -> List<StreamFile>>()
 
         override suspend fun getStreamFiles(url: String, token: String, itemId: String, headers: Map<String, String>?): List<StreamFile>? {
             if (type == ExternalServiceType.JELLYFIN) return null
+            at[url]?.let { lookups += url; return it() }
             lookups += itemId
             if (stall) awaitCancellation()
             if (unreachable) throw java.net.ConnectException("Failed to connect")
@@ -326,6 +329,96 @@ class MediaServerStreamsTest {
         assertTrue(lookup.unreachable.isEmpty())
         // The token is the server's, not the item's: the second book isn't asked for.
         assertEquals(listOf("abs-1"), abs.lookups)
+    }
+
+    // --- a book of no saved address (iOS's MediaServerStreamsTests) ---
+
+    /** `b1` was added at [address], and the servers in [answers], by address, are signed in to here instead of "abs" */
+    private suspend fun lookUpAt(
+        address: String?,
+        vararg answers: Pair<String, suspend () -> List<StreamFile>>,
+        users: Map<String, String> = emptyMap(),
+        timeoutMs: Long = 5_000,
+    ): MediaServerStreams.Lookup {
+        db.clearAllTables()
+        abs.at.clear()
+        abs.lookups.clear()
+        insert(LibraryItemEntity(uuid = "b1", title = "Charlie", relativePath = "Charlie.m4b", type = ItemType.BOOK), "audiobookshelf", "abs-1", address)
+        answers.forEachIndexed { i, (url, answer) ->
+            servers.saveServer(ExternalServerEntity(id = i + 1L, name = url, type = ExternalServiceType.AUDIOBOOKSHELF, url = url, token = "t", userId = users[url] ?: "user of $url"))
+            abs.at[url] = answer
+        }
+        return MediaServerStreams.lookUp(listOf(loaded("b1")), db.libraryDao(), sessions, ::serviceFor, timeoutMs)
+    }
+
+    private val home = "http://192.168.1.10:13378"
+    private val moved = "https://moved.example.com"
+    private val friend = "https://friend.example.com"
+    private val hasIt: suspend () -> List<StreamFile> = { listOf(file("abs-1", "470", "Charlie.m4b")) }
+    private val hasNot: suspend () -> List<StreamFile> = { emptyList() }
+    private val isAway: suspend () -> List<StreamFile> = { throw java.net.ConnectException("Failed to connect") }
+    private val isOver: suspend () -> List<StreamFile> = { throw SessionExpiredException() }
+
+    /** Its server moved, or it was added at another of its addresses. 1.1.3 to 1.2.x stored no address at all */
+    @Test fun `a book of no saved address is asked for on every server`() = runBlocking {
+        for (address in listOf(home, "server-settings", null)) {
+            val lookup = lookUpAt(address, friend to hasNot, moved to hasIt)
+
+            assertEquals(mapOf("b1" to "$moved/api/items/abs-1/file/470"), lookup.urls)
+            assertEquals(setOf(friend, moved), abs.lookups.toSet())
+            assertTrue(lookup.serverMissing.isEmpty())
+        }
+    }
+
+    @Test fun `a book found doesn't wait for the other servers`() = runBlocking {
+        val lookup = withTimeout(4_000) { lookUpAt(home, friend to { awaitCancellation() }, moved to hasIt, timeoutMs = 60_000) }
+
+        assertEquals(setOf("b1"), lookup.urls.keys)
+    }
+
+    /** Which one to say: a server that couldn't tell may be the one that has it */
+    @Test fun `a book found on no server says what to do`() = runBlocking {
+        assertEquals(setOf("b1"), lookUpAt(home).serverMissing)
+        assertEquals(setOf("b1"), lookUpAt(home, friend to hasNot, moved to hasNot).serverMissing)
+        assertEquals("not one to ask again for", emptySet<String>(), lookUpAt(home, friend to hasNot).noFile)
+
+        val away = lookUpAt(home, friend to hasNot, moved to isAway)
+        assertEquals("it may be that one", emptySet<String>(), away.serverMissing)
+        assertEquals("a download can't wait for a server that may not have it", emptySet<String>(), away.unreachable)
+        assertEquals("its own, it waits for", setOf("b1"), lookUpAt(home, home to isAway).unreachable)
+        val over = lookUpAt(home, friend to isAway, moved to isOver)
+        assertEquals(2L to emptySet<String>(), over.expiredServerId to over.serverMissing)
+    }
+
+    /** Saved here at its home address and at the one for outside: the book was added at home, and we're out */
+    @Test fun `the same server is asked at its other address`() = runBlocking {
+        val lookup = lookUpAt(home, home to isAway, moved to hasIt, friend to hasIt, users = mapOf(home to "u1", moved to "u1"))
+
+        assertEquals(mapOf("b1" to "$moved/api/items/abs-1/file/470"), lookup.urls)
+        assertFalse("the book's server is known", friend in abs.lookups)
+    }
+
+    @Test fun `a book its own server no longer has is asked for nowhere else`() = runBlocking {
+        val lookup = lookUpAt(home, home to hasNot, friend to hasIt)
+
+        assertEquals(setOf("b1") to emptySet<String>(), lookup.noFile to lookup.serverMissing)
+        assertEquals(listOf(home), abs.lookups)
+
+        // Its other address says so for the dead one: a download doesn't wait for that one
+        val gone = lookUpAt(home, home to isAway, moved to hasNot, users = mapOf(home to "u1", moved to "u1"))
+        assertEquals(setOf("b1") to emptySet<String>(), gone.noFile to gone.unreachable)
+        // A proxy left behind at the address it moved from can answer 404 to anything
+        val there = lookUpAt(home, home to hasNot, moved to { kotlinx.coroutines.delay(50); hasIt() }, users = mapOf(home to "u1", moved to "u1"))
+        assertEquals(mapOf("b1" to "$moved/api/items/abs-1/file/470"), there.urls)
+    }
+
+    /** Its item ids come from the files' paths: two servers can share one */
+    @Test fun `a Jellyfin book of no saved server is never asked for`() = runBlocking {
+        insert(LibraryItemEntity(uuid = "j1", title = "Jelly", relativePath = "Jelly.m4b", type = ItemType.BOOK), "jellyfin", "jf-9", "another-guid")
+
+        val lookup = lookUp("j1")
+
+        assertEquals(emptyMap<String, String>() to setOf("j1"), lookup.urls to lookup.serverMissing)
     }
 
     /**

@@ -374,7 +374,6 @@ class ConnectionFlowViewModelTest {
         assertEquals("the moved server must update its row, not fork", 1, rows.size)
         assertEquals(id, rows.single().id)
         assertEquals("https://moved.example.com:8443/abs", rows.single().url)
-        assertEquals("the books added there still find it", listOf("https://old.example.com:8443/abs"), rows.single().oldAddresses)
         assertEquals("fresh", rows.single().token)
         assertEquals("lib-7", rows.single().selectedLibraryId)
         assertEquals(listOf("stale"), revoked.map { it.token })
@@ -433,7 +432,7 @@ class ConnectionFlowViewModelTest {
     @Test fun `a server from another device asks for its header values first, and keeps its name`() = runTest(dispatcher) {
         val offered = ExternalServerEntity(
             name = "Cabin", type = ExternalServiceType.AUDIOBOOKSHELF, url = "https://abs.example.com", username = "gianni",
-            customHeaders = mapOf("X-Api-Key" to ""), oldAddresses = listOf("http://192.168.1.10:13378"),
+            customHeaders = mapOf("X-Api-Key" to ""),
         )
         val vm = viewModel(mode = ConnectionFlowMode.Reauth(offered))
 
@@ -461,7 +460,6 @@ class ConnectionFlowViewModelTest {
         val saved = repository.allServers.first().single()
         assertEquals(listOf("Cabin", "gianni", "a1"), listOf(saved.name, saved.username, saved.token))
         assertEquals(mapOf("X-Api-Key" to "k3y"), saved.customHeaders)
-        assertEquals("books added at its old address find it here too", listOf("http://192.168.1.10:13378"), saved.oldAddresses)
         assertEquals("the account's other devices hear of it", listOf(saved), shared)
     }
 
