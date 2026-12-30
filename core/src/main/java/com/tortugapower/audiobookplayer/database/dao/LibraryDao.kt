@@ -8,15 +8,28 @@ import com.tortugapower.audiobookplayer.database.entities.ItemType
 import com.tortugapower.audiobookplayer.database.entities.BookCompletionEntity
 import kotlinx.coroutines.flow.Flow
 
+/**
+ * What a folder or volume holds, at any depth. The path is compared as text and never with LIKE, where `_` and `%` in a
+ * name stand for other characters: "My_Books" also held what was in "My Books", and deleting it deleted both. LIKE
+ * ignores the case of A-Z as well, and files don't.
+ */
+private const val IN_PATH = "substr(relativePath, 1, length(:path) + 1) = :path || '/'"
+
+/** What a folder or volume holds itself, without its subfolders' contents. */
+private const val DIRECTLY_IN_PATH = "$IN_PATH AND instr(substr(relativePath, length(:path) + 2), '/') = 0"
+
+/** An item with that file name, wherever it is. Compared as text too: "01_intro.mp3" isn't "01-intro.mp3". */
+private const val HAS_FILE_NAME = "(relativePath = :fileName OR substr(relativePath, -length(:fileName) - 1) = '/' || :fileName)"
+
 @Dao
 interface LibraryDao {
     @Query("SELECT * FROM library_items WHERE relativePath NOT LIKE '%/%' ORDER BY orderRank ASC")
     fun getRootItems(): Flow<List<LibraryItemEntity>>
 
-    @Query("SELECT * FROM library_items WHERE relativePath LIKE :path || '/%' AND relativePath NOT LIKE :path || '/%/%' ORDER BY orderRank ASC")
+    @Query("SELECT * FROM library_items WHERE $DIRECTLY_IN_PATH ORDER BY orderRank ASC")
     fun getItemsInPath(path: String): Flow<List<LibraryItemEntity>>
 
-    @Query("SELECT * FROM library_items WHERE relativePath LIKE :path || '/%' AND relativePath NOT LIKE :path || '/%/%' ORDER BY orderRank ASC")
+    @Query("SELECT * FROM library_items WHERE $DIRECTLY_IN_PATH ORDER BY orderRank ASC")
     suspend fun getItemsInPathSync(path: String): List<LibraryItemEntity>
 
     /**
@@ -27,7 +40,7 @@ interface LibraryDao {
         """SELECT COUNT(*) AS count, COALESCE(SUM(duration), 0) AS duration, COALESCE(SUM(currentTime), 0) AS currentTime,
         COALESCE(SUM(CASE WHEN isFinished THEN 1.0 ELSE percentCompleted END), 0) AS progressSum,
         COALESCE(SUM(isFinished), 0) AS finishedCount
-        FROM library_items WHERE relativePath LIKE :path || '/%' AND relativePath NOT LIKE :path || '/%/%'"""
+        FROM library_items WHERE $DIRECTLY_IN_PATH"""
     )
     suspend fun getFolderChildrenSummary(path: String): FolderChildrenSummary
 
@@ -54,16 +67,16 @@ interface LibraryDao {
     @Query("SELECT * FROM library_items WHERE relativePath = :path LIMIT 1")
     suspend fun getItemByPath(path: String): LibraryItemEntity?
 
-    @Query("SELECT EXISTS(SELECT 1 FROM library_items WHERE type = 'BOOK' AND (relativePath = :fileName OR relativePath LIKE '%/' || :fileName))")
+    @Query("SELECT EXISTS(SELECT 1 FROM library_items WHERE type = 'BOOK' AND $HAS_FILE_NAME)")
     suspend fun existsWithFileName(fileName: String): Boolean
 
-    @Query("SELECT * FROM library_items WHERE type = 'BOOK' AND (relativePath = :fileName OR relativePath LIKE '%/' || :fileName) LIMIT 1")
+    @Query("SELECT * FROM library_items WHERE type = 'BOOK' AND $HAS_FILE_NAME LIMIT 1")
     suspend fun getItemByFileName(fileName: String): LibraryItemEntity?
 
     @Query("SELECT * FROM library_items WHERE type = 'FOLDER' AND relativePath NOT LIKE '%/%'")
     fun getRootFolders(): Flow<List<LibraryItemEntity>>
 
-    @Query("SELECT * FROM library_items WHERE type = 'FOLDER' AND relativePath LIKE :path || '/%' AND relativePath NOT LIKE :path || '/%/%'")
+    @Query("SELECT * FROM library_items WHERE type = 'FOLDER' AND $DIRECTLY_IN_PATH")
     fun getFoldersInPath(path: String): Flow<List<LibraryItemEntity>>
 
     @Query("SELECT * FROM library_items WHERE type = 'BOOK' AND title LIKE '%' || :query || '%' ORDER BY title ASC")
@@ -113,7 +126,7 @@ interface LibraryDao {
     @Query("SELECT MAX(orderRank) FROM library_items WHERE relativePath NOT LIKE '%/%'")
     suspend fun getMaxRootOrderRank(): Int?
 
-    @Query("SELECT MAX(orderRank) FROM library_items WHERE relativePath LIKE :path || '/%' AND relativePath NOT LIKE :path || '/%/%'")
+    @Query("SELECT MAX(orderRank) FROM library_items WHERE $DIRECTLY_IN_PATH")
     suspend fun getMaxPathOrderRank(path: String): Int?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -150,7 +163,7 @@ interface LibraryDao {
     @Delete
     suspend fun deleteItems(items: List<LibraryItemEntity>)
 
-    @Query("SELECT * FROM library_items WHERE relativePath LIKE :path || '/%'")
+    @Query("SELECT * FROM library_items WHERE $IN_PATH")
     suspend fun getDescendantsOfPath(path: String): List<LibraryItemEntity>
 
     @Query("SELECT * FROM chapters WHERE bookUuid = :bookUuid ORDER BY `index` ASC")
@@ -335,7 +348,7 @@ interface LibraryDao {
     fun getRootItemsWithResources(): Flow<List<com.tortugapower.audiobookplayer.database.entities.LibraryItemWithExternalResources>>
 
     @Transaction
-    @Query("SELECT * FROM library_items WHERE relativePath LIKE :path || '/%' AND relativePath NOT LIKE :path || '/%/%' ORDER BY orderRank ASC")
+    @Query("SELECT * FROM library_items WHERE $DIRECTLY_IN_PATH ORDER BY orderRank ASC")
     fun getItemsInPathWithResources(path: String): Flow<List<com.tortugapower.audiobookplayer.database.entities.LibraryItemWithExternalResources>>
 
     @Transaction
@@ -356,7 +369,7 @@ interface LibraryDao {
     suspend fun getItemByPathWithResources(path: String): com.tortugapower.audiobookplayer.database.entities.LibraryItemWithExternalResources?
 
     @Transaction
-    @Query("SELECT * FROM library_items WHERE relativePath LIKE :path || '/%' AND relativePath NOT LIKE :path || '/%/%' ORDER BY orderRank ASC")
+    @Query("SELECT * FROM library_items WHERE $DIRECTLY_IN_PATH ORDER BY orderRank ASC")
     suspend fun getItemsInPathSyncWithResources(path: String): List<com.tortugapower.audiobookplayer.database.entities.LibraryItemWithExternalResources>
 
     /**

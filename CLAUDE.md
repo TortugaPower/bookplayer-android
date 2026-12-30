@@ -204,6 +204,8 @@ browserdrop/               # standalone library (no :core/:app deps), package co
   saves a book that isn't playing only as it pauses, ends or is sought. `isNewerPlay` is the one rule for whether another
   device's play is newer: by date, never by how far it got.
 - New repository / `logic` behavior should come with a unit test.
+- **A path or file name in a query is compared as text, never with `LIKE`** (`IN_PATH`, `HAS_FILE_NAME` in `LibraryDao`):
+  `_` and `%` in a name are wildcards there, and deleting "My_Books" deleted the files of "My Books".
 - **A volume (BOUND) keeps its own position, progress and finished flag**, saved on its row, as on iOS; playing it
   leaves its files as they were. A roll-up (`LibraryContentsSync.recomputeFolder`) takes only its length from them, and
   the file count when it has no author. Rolled up like a folder, a new phone put it back to 0, and the next play sent
