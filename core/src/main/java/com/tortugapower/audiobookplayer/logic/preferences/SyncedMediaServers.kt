@@ -87,13 +87,14 @@ class SyncedMediaServers(
         // Read again: the row on screen can be older than the session's last renewal
         servers.getServerById(server.id)?.let { drop(it) }
         val stored = store.observeAll().first()
+        val account = accountRepository.getAccount()
+        if (isElsewhere(server, stored, account)) return@withContext
         val other = servers.allServers.first().firstOrNull { isSame(it, server) }
         if (other != null) {
             // Signed out, it stays out of the next account's list
-            if (accountRepository.getAccount() != null) put(other)
+            if (account != null) put(other)
             return@withContext
         }
-        if (isElsewhere(server, stored, accountRepository.getAccount())) return@withContext
         // By its address too: a device can have it from a sign-in saved without its id, and the account not know of that one
         val keys = live(stored).filterValues { isSame(it, server) }.keys + keyOf(server) + addressKeyOf(server)
         val everywhere = removesEverywhere.first()(server)

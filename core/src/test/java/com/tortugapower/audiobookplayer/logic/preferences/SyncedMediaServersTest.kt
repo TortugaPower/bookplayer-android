@@ -274,6 +274,28 @@ class SyncedMediaServersTest {
         }
     }
 
+    /** Home and outside here, and it moved again: the other device is signed in where it is now */
+    @Test fun `clearing away both addresses a server left keeps it on the other devices`() = runBlocking {
+        val (home, away, moved) = listOf("http://192.168.1.10:13378", "https://books.example.com", "https://new.example.com")
+        for (server in listOf(jellyfin, abs)) {
+            api.stored.clear()
+            val (phone, tablet) = Device() to Device()
+            for (url in listOf(home, away)) phone.signIn(server.copy(url = url))
+            phone.sync()
+            tablet.signIn(server.copy(url = moved))
+            for (device in listOf(tablet, phone)) device.sync()
+
+            for (url in listOf(home, away)) {
+                assertTrue(!phone.removesEverywhere(url))
+                phone.remove(url)
+                for (device in listOf(phone, tablet)) device.sync()
+                assertEquals(listOf<Any?>(moved), api.stored.values.map { it.value?.get("url") })
+            }
+            assertEquals(listOf(moved), tablet.saved())
+            assertEquals(listOf(moved), phone.offered().map { it.url })
+        }
+    }
+
     /** AudiobookShelf tells no name, so its host is one: not for the server at another address, where a given one stays */
     @Test fun `a server keeps the name it was given, wherever it is`() = runBlocking {
         val (phone, tablet) = Device() to Device()
