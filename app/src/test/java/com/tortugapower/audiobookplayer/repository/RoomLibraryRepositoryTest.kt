@@ -420,7 +420,7 @@ class RoomLibraryRepositoryTest {
         override suspend fun deleteItem(item: LibraryItemEntity) = TODO()
         override suspend fun deleteItems(items: List<LibraryItemEntity>) = TODO()
         override suspend fun getDescendantsOfPath(path: String): List<LibraryItemEntity> =
-            items.values.filter { it.relativePath?.startsWith("$path/") == true } // mirrors the LIKE :path || '/%' query
+            items.values.filter { it.relativePath?.startsWith("$path/") == true } // mirrors the DAO's IN_PATH
         override fun getChaptersForBook(bookUuid: String): Flow<List<ChapterEntity>> = TODO()
         override suspend fun insertChapters(chapters: List<ChapterEntity>) = TODO()
         override suspend fun deleteChaptersForBook(bookUuid: String) = TODO()

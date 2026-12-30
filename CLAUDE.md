@@ -206,6 +206,10 @@ browserdrop/               # standalone library (no :core/:app deps), package co
 - New repository / `logic` behavior should come with a unit test.
 - **A path or file name in a query is compared as text, never with `LIKE`** (`IN_PATH`, `HAS_FILE_NAME` in `LibraryDao`):
   `_` and `%` in a name are wildcards there, and deleting "My_Books" deleted the files of "My Books".
+- **A folder's or volume's name has one rule, `ContainerName`**, for every dialog that makes one. The name is also its
+  directory's: no slash, 255 bytes, and free among the items at that path (volumes and books too: two volumes at one
+  path share their books, and deleting one deleted both). Any other character goes, as on iOS. The field keeps what is
+  typed; `ContainerName.of` makes the name from it.
 - **A volume (BOUND) keeps its own position, progress and finished flag**, saved on its row, as on iOS; playing it
   leaves its files as they were. A roll-up (`LibraryContentsSync.recomputeFolder`) takes only its length from them, and
   the file count when it has no author. Rolled up like a folder, a new phone put it back to 0, and the next play sent

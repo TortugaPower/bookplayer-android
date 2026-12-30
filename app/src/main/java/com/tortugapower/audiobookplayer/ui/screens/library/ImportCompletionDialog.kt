@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import com.tortugapower.audiobookplayer.R
 import com.tortugapower.audiobookplayer.database.entities.ItemType
 import com.tortugapower.audiobookplayer.database.entities.LibraryItemEntity
+import com.tortugapower.audiobookplayer.logic.ContainerName
 import com.tortugapower.audiobookplayer.logic.ImportCompletion
 import com.tortugapower.audiobookplayer.viewmodel.LibraryViewModel
 
@@ -66,6 +67,8 @@ fun ImportCompletionDialog(
     val importedUuids = remember(completion) { completion.items.map { it.uuid }.toSet() }
     val foldersAtBase by libraryViewModel.getFoldersForPath(completion.basePath).collectAsState()
     val destinationFolders = foldersAtBase.filter { it.uuid !in importedUuids }
+    // What a new folder or volume would be next to, the imported items included
+    val itemsAtBase by libraryViewModel.getItemsForPath(completion.basePath).collectAsState()
 
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var showExistingFolderSheet by remember { mutableStateOf(false) }
@@ -76,7 +79,7 @@ fun ImportCompletionDialog(
             title = stringResource(R.string.library_create_folder_title),
             label = stringResource(R.string.library_folder_name_label),
             initialValue = completion.suggestedName,
-            existingNames = newFolderTakenNames(completion, destinationFolders),
+            siblings = itemsAtBase,
             onConfirm = { name ->
                 libraryViewModel.createFolderAndMoveItems(context, name, completion.items, completion.basePath)
                 onDismiss()
@@ -91,7 +94,7 @@ fun ImportCompletionDialog(
             title = stringResource(R.string.library_combine_to_volume_title),
             label = stringResource(R.string.library_combine_to_volume_title),
             initialValue = completion.suggestedName,
-            existingNames = destinationFolders.map { it.title },
+            siblings = itemsAtBase,
             onConfirm = { name ->
                 libraryViewModel.combineToVolume(context, completion.items, name)
                 onDismiss()
@@ -195,14 +198,6 @@ fun ImportCompletionDialog(
     )
 }
 
-/**
- * Names a new folder at the insertion level can't take: the other folders there, and what was just imported.
- * A downloaded volume sits at its own name's path (the suggested name), and a folder at that path would
- * have the volume moved into itself.
- */
-internal fun newFolderTakenNames(completion: ImportCompletion, destinationFolders: List<LibraryItemEntity>): List<String> =
-    destinationFolders.map { it.title } + completion.items.mapNotNull { it.relativePath?.substringAfterLast('/') }
-
 @Composable
 private fun CompletionOption(text: String, enabled: Boolean = true, onClick: () -> Unit) {
     TextButton(
@@ -219,14 +214,14 @@ private fun NameInputDialog(
     title: String,
     label: String,
     initialValue: String,
-    existingNames: List<String>,
+    siblings: List<LibraryItemEntity>,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var name by remember { mutableStateOf(initialValue) }
-    val trimmed = name.trim()
-    val duplicate = existingNames.any { it.equals(trimmed, ignoreCase = true) }
-    val valid = trimmed.isNotEmpty() && !trimmed.contains('/') && !duplicate
+    var typed by remember { mutableStateOf(initialValue) }
+    val name = ContainerName.of(typed)
+    val duplicate = !ContainerName.isFree(name, siblings)
+    val valid = ContainerName.isName(name) && !duplicate
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -234,11 +229,11 @@ private fun NameInputDialog(
         text = {
             Column {
                 OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
+                    value = typed,
+                    onValueChange = { typed = it },
                     label = { Text(label) },
                     singleLine = true,
-                    isError = name.isNotEmpty() && !valid
+                    isError = duplicate
                 )
                 if (duplicate) {
                     Text(
@@ -250,7 +245,7 @@ private fun NameInputDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(trimmed) }, enabled = valid) {
+            TextButton(onClick = { onConfirm(name) }, enabled = valid) {
                 Text(stringResource(R.string.common_create))
             }
         },
