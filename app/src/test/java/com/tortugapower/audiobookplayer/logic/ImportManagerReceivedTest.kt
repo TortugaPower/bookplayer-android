@@ -1,6 +1,7 @@
 package com.tortugapower.audiobookplayer.logic
 
 import android.content.Context
+import android.media.MediaMetadataRetriever
 import androidx.test.core.app.ApplicationProvider
 import com.tortugapower.audiobookplayer.database.AppDatabase
 import com.tortugapower.audiobookplayer.database.entities.ItemType
@@ -15,6 +16,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.shadows.ShadowMediaMetadataRetriever
 import java.io.File
 
 /**
@@ -63,6 +65,33 @@ class ImportManagerReceivedTest {
         assertNull(completion.basePath)
         assertFalse(folder.exists())
         assertFalse(ImportManager.isImporting)
+    }
+
+    @Test fun `an imported book takes its title, author and duration from the file's tags`() = runBlocking {
+        val stored = File(context.filesDir, "Processed/file 7.m4b").absolutePath
+        ShadowMediaMetadataRetriever.addMetadata(stored, MediaMetadataRetriever.METADATA_KEY_TITLE, "Dr. Jekyll and Mr. Hyde")
+        ShadowMediaMetadataRetriever.addMetadata(stored, MediaMetadataRetriever.METADATA_KEY_ARTIST, "R. L. Stevenson")
+        ShadowMediaMetadataRetriever.addMetadata(stored, MediaMetadataRetriever.METADATA_KEY_DURATION, "93000")
+
+        ImportManager.importReceivedFolder(context, receivedFolder("file 7.m4b" to "a"), targetFolderPath = null)
+
+        val book = runBlocking(Dispatchers.IO) { dao.getItemByPath("file 7.m4b") }!!
+        assertEquals("Dr. Jekyll and Mr. Hyde", book.title)
+        assertEquals("R. L. Stevenson", book.author)
+        assertEquals(93.0, book.duration, 0.0)
+        assertEquals("file 7.m4b", book.originalFileName)
+        // The whole title: what follows its last dot isn't an extension.
+        assertEquals("Dr. Jekyll and Mr. Hyde", ImportManager.importCompletion!!.suggestedName)
+    }
+
+    // A volume named like the file would take the path of the book it's made from.
+    @Test fun `a title that is the file's own name is suggested without its extension`() = runBlocking {
+        val stored = File(context.filesDir, "Processed/01.mp3").absolutePath
+        ShadowMediaMetadataRetriever.addMetadata(stored, MediaMetadataRetriever.METADATA_KEY_TITLE, "01.mp3")
+
+        ImportManager.importReceivedFolder(context, receivedFolder("01.mp3" to "a"), targetFolderPath = null)
+
+        assertEquals("01", ImportManager.importCompletion!!.suggestedName)
     }
 
     @Test fun `received files land in the folder being browsed`() = runBlocking {
@@ -122,6 +151,20 @@ class ImportManagerReceivedTest {
         val completion = ImportManager.importCompletion!!
         assertEquals(listOf("01.mp3", "02.mp3"), completion.items.mapNotNull { it.relativePath }.sorted())
         assertEquals("Transfer Book", completion.suggestedName)
+    }
+
+    // As a Mac names the zip of one file.
+    @Test fun `an archive named after its one book is suggested without the book's extension`() = runBlocking {
+        val folder = File(context.cacheDir, "received-${System.nanoTime()}").apply { mkdirs() }
+        java.util.zip.ZipOutputStream(File(folder, "Dr. Golf.m4b.zip").outputStream()).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("Dr. Golf.m4b"))
+            zip.write(1)
+            zip.closeEntry()
+        }
+
+        ImportManager.importReceivedFolder(context, folder, targetFolderPath = null)
+
+        assertEquals("Dr. Golf", ImportManager.importCompletion!!.suggestedName)
     }
 
     @Test fun `nothing handed over imports nothing`() {

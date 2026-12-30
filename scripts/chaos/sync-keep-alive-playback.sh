@@ -20,7 +20,6 @@ FILE=${1:-core/src/test/resources/chapterfixtures/m4b_WELLFORMED.m4b}
 PKG=${2:-com.tortugapower.audiobookplayer}
 ADB=${ADB:-adb}
 HERE=$(cd "$(dirname "$0")" && pwd)
-TITLE=$(basename "${FILE%.*}")
 
 tap() {
   local tries=${2:-10} c
@@ -42,7 +41,7 @@ rig_rows() { "$ADB" shell "run-as $PKG sqlite3 databases/bookplayer.db \"SELECT 
 "$ADB" shell am force-stop "$PKG"
 "$ADB" shell pm clear "$PKG" >/dev/null
 ADB="$ADB" "$HERE/import-file.sh" "$FILE" "$PKG" | tail -1
-tap "$TITLE\." 20                       # open the book: the player opens and playback starts
+tap "% completed" 20                    # open the book, the only row: the player opens and playback starts
 sleep 3
 "$ADB" shell input keyevent KEYCODE_HOME
 sleep 3
