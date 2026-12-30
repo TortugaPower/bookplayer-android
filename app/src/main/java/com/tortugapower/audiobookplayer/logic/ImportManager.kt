@@ -451,7 +451,7 @@ object ImportManager : ImportService {
                     if (createdItems.isNotEmpty()) {
                         importCompletion = ImportCompletion(
                             items = createdItems.toList(),
-                            suggestedName = containerName(suggestedFolderName ?: createdItems.first().title),
+                            suggestedName = ContainerName.suggested(suggestedFolderName ?: createdItems.first().title),
                             basePath = targetFolderPath
                         )
                     }
@@ -508,7 +508,7 @@ object ImportManager : ImportService {
                 if (createdItems.isNotEmpty()) {
                     importCompletion = ImportCompletion(
                         items = createdItems.toList(),
-                        suggestedName = containerName(suggestedName ?: createdItems.first().title),
+                        suggestedName = ContainerName.suggested(suggestedName ?: createdItems.first().title),
                         basePath = targetFolderPath
                     )
                 }
@@ -518,14 +518,6 @@ object ImportManager : ImportService {
             importsRunning--
         }
     }
-
-    /**
-     * An archive's name or a book's title, as a folder or volume name. Either can be the name of the audio file
-     * ("Book.m4b.zip" as a Mac names it, a title tag "01.mp3"): with its extension, a volume would take the path of
-     * the book it's made from. And a name can't hold a slash ("11/22/63").
-     */
-    private fun containerName(name: String): String =
-        (if (ImportArchiveUtils.isAudioFile(name)) ImportArchiveUtils.stripExtension(name) else name).replace('/', '-')
 
     /**
      * Moves the received folder's top-level entries into the backup folder, as [startImport] copies picked

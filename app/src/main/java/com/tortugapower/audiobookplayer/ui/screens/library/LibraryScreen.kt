@@ -72,6 +72,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import com.tortugapower.audiobookplayer.logic.ContainerName
 import com.tortugapower.audiobookplayer.logic.LibraryLayout
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import com.tortugapower.audiobookplayer.logic.hasQueuedUploadTask
@@ -195,11 +196,11 @@ fun LibraryScreen(
 
     if (showCombineToVolumeDialog) {
         val selectedItems = remember(selectedItemUuids) { items.filter { it.uuid in selectedItemUuids } }
-        var volumeName by remember { mutableStateOf(selectedItems.firstOrNull()?.title ?: "") }
+        var volumeName by remember { mutableStateOf(ContainerName.suggested(selectedItems.firstOrNull()?.title ?: "")) }
         val focusRequester = remember { FocusRequester() }
-        val expectedRelativePath = if (currentPath == null) volumeName else "$currentPath/$volumeName"
-        val isNameDuplicate = items.any { it.relativePath?.equals(expectedRelativePath, ignoreCase = true) == true }
-        val isNameValid = volumeName.isNotEmpty() && volumeName.all { it.isLetterOrDigit() || it == ' ' || it == '_' || it == '-' } && !isNameDuplicate
+        val name = ContainerName.of(volumeName)
+        val isNameDuplicate = !ContainerName.isFree(name, items)
+        val isNameValid = ContainerName.isName(name) && !isNameDuplicate
 
         LaunchedEffect(Unit) {
             focusRequester.requestFocus()
@@ -246,9 +247,9 @@ fun LibraryScreen(
                         placeholder = { Text(stringResource(R.string.library_combine_to_volume_title)) }
                     )
 
-                    if (volumeName.isNotEmpty() && (isNameDuplicate || !isNameValid)) {
+                    if (isNameDuplicate) {
                         Text(
-                            text = if (isNameDuplicate) stringResource(R.string.library_combine_to_volume_error) else stringResource(R.string.library_folder_name_error),
+                            text = stringResource(R.string.library_combine_to_volume_error),
                             color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.labelSmall,
                             modifier = Modifier.padding(top = 4.dp, start = 4.dp)
@@ -275,7 +276,7 @@ fun LibraryScreen(
                     Button(
                         onClick = {
                             val selectedItems = items.filter { it.uuid in selectedItemUuids }
-                            libraryViewModel.combineToVolume(context, selectedItems, volumeName)
+                            libraryViewModel.combineToVolume(context, selectedItems, name)
                             showCombineToVolumeDialog = false
                             isSelectMode = false
                             selectedItemUuids = emptySet()
@@ -405,9 +406,9 @@ fun LibraryScreen(
 
     if (showCreateFolderDialog) {
         var folderName by remember { mutableStateOf("") }
-        val expectedRelativePath = if (currentPath == null) folderName else "$currentPath/$folderName"
-        val isNameDuplicate = items.any { it.relativePath?.equals(expectedRelativePath, ignoreCase = true) == true }
-        val isNameValid = folderName.isNotEmpty() && folderName.all { it.isLetterOrDigit() || it == '_' || it == '-' } && !isNameDuplicate
+        val name = ContainerName.of(folderName)
+        val isNameDuplicate = !ContainerName.isFree(name, items)
+        val isNameValid = ContainerName.isName(name) && !isNameDuplicate
 
         val abandonCreateFolder = {
             showCreateFolderDialog = false
@@ -422,15 +423,9 @@ fun LibraryScreen(
                     onValueChange = { folderName = it },
                     label = { Text(stringResource(R.string.library_folder_name_label)) },
                     singleLine = true,
-                    isError = folderName.isNotEmpty() && (!isNameValid || isNameDuplicate),
+                    isError = isNameDuplicate,
                     supportingText = {
-                        if (folderName.isNotEmpty()) {
-                            if (isNameDuplicate) {
-                                Text(stringResource(R.string.library_folder_name_exists_error))
-                            } else if (!isNameValid) {
-                                Text(stringResource(R.string.library_folder_name_error))
-                            }
-                        }
+                        if (isNameDuplicate) Text(stringResource(R.string.library_folder_name_exists_error))
                     },
                     colors = OutlinedTextFieldDefaults.colors(
                         unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
@@ -450,11 +445,11 @@ fun LibraryScreen(
                         // server-side move to the library root.
                         val selectedItems = items.filter { it.uuid in selectedItemUuids }
                         if (selectedItems.isNotEmpty()) {
-                            libraryViewModel.createFolderAndMoveItems(context, folderName, selectedItems, currentPath)
+                            libraryViewModel.createFolderAndMoveItems(context, name, selectedItems, currentPath)
                             isSelectMode = false
                             selectedItemUuids = emptySet()
                         } else {
-                            libraryViewModel.createFolder(folderName)
+                            libraryViewModel.createFolder(name)
                         }
                         showCreateFolderDialog = false
                     },
