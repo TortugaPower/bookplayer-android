@@ -31,6 +31,10 @@ class ExternalServerViewModel(
     val offered: StateFlow<List<ExternalServerEntity>> =
         syncedServers.offered.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    /** A server's address, when it takes that to tell it from another one on the list */
+    val addressOf: StateFlow<(ExternalServerEntity) -> String?> =
+        syncedServers.addressOf.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000)) { null }
+
     private val everywhere: StateFlow<(ExternalServerEntity) -> Boolean> =
         syncedServers.removesEverywhere.stateIn(viewModelScope, SharingStarted.Eagerly) { false }
 

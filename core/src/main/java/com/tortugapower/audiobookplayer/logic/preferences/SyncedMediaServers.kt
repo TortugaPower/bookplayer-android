@@ -2,7 +2,6 @@ package com.tortugapower.audiobookplayer.logic.preferences
 
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
-import com.tortugapower.audiobookplayer.database.entities.AccountEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
 import com.tortugapower.audiobookplayer.logic.ExternalServiceUtils
@@ -21,7 +20,7 @@ import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 
 /**
- * The account's media servers, the same list on each of its devices: one synced preference per server
+ * The account's media servers, the same list on each of its devices: one synced preference per address and username
  * ([PreferenceFamily.MediaServer]), with what a sign-in form needs, so another device only asks for the password.
  *
  * It says where the servers are, and never carries a sign-in: those are the rows of `external_servers`, each device's
@@ -39,23 +38,25 @@ class SyncedMediaServers(
 
     /** The account's servers this device isn't signed in to, as unsaved rows (id 0) for the sign-in */
     val offered: Flow<List<ExternalServerEntity>> = combine(servers.allServers, store.observeAll()) { saved, stored ->
-        // The same one can be there twice, once from a sign-in saved without its id: the one with it goes first
-        val seen = saved.toMutableList()
-        live(stored).values.sortedBy { identityOf(it) == null }
-            .filter { server -> seen.none { isSame(it, server) }.also { seen += server } }
-            .sortedBy { it.name.lowercase() }
+        val here = saved.map(::keyOf).toSet()
+        stored.filterKeys(PreferenceFamily.MediaServer::owns).values.mapNotNull(SyncedMediaServer::fromJson)
+            .filter { keyOf(it) !in here }
+            .sortedWith(compareBy({ it.name.lowercase() }, { it.url }))
     }.distinctUntilChanged()
+
+    /** A server's address, when another one on the list reads the same: a Jellyfin server at two of them has one name */
+    val addressOf: Flow<(ExternalServerEntity) -> String?> = combine(servers.allServers, offered) { saved, offered ->
+        { server -> server.url.takeIf { (saved + offered).count { reads(it) == reads(server) } > 1 } }
+    }
 
     /**
      * Whether [remove] takes a server off the account's other devices: it does with a subscription, as the rest of the
-     * sync, unless it's also saved here at another address, or the account has it at one ([isElsewhere]).
+     * sync, unless it's here twice. A server set up again at its address knows its users by new ids, so signing in to it
+     * again leaves the sign-in to the old one beside it.
      */
     val removesEverywhere: Flow<(ExternalServerEntity) -> Boolean> =
-        combine(accountRepository.getAccountFlow(), servers.allServers, store.observeAll()) { account, saved, stored ->
-            { server ->
-                TaskAccessPolicy.canAccessSyncService(account?.tier) && saved.count { isSame(it, server) } < 2 &&
-                    !isElsewhere(server, stored, account)
-            }
+        combine(accountRepository.getAccountFlow(), servers.allServers) { account, saved ->
+            { server -> TaskAccessPolicy.canAccessSyncService(account?.tier) && saved.count { keyOf(it) == keyOf(server) } < 2 }
         }
 
     /**
@@ -72,11 +73,9 @@ class SyncedMediaServers(
         if (stored != SyncedMediaServer.fromJson(value)) writer.set(key, value)
     }
 
-    /** [server] got its name here. Only that changes: the account can have it at another address */
+    /** [server] got its name here, which [put] would leave as it was */
     suspend fun rename(server: ExternalServerEntity) {
-        val key = keyOf(server)
-        val stored = store.getString(key)?.takeUnless(SyncedMediaServer::isRemoved) ?: return put(server)
-        SyncedMediaServer.fromMap(SyncedMediaServer.toMap(stored) + ("name" to server.name))?.let { writer.set(key, it) }
+        SyncedMediaServer.toJson(server)?.let { writer.set(keyOf(server), it) }
     }
 
     /**
@@ -86,23 +85,11 @@ class SyncedMediaServers(
     suspend fun remove(server: ExternalServerEntity) = withContext(NonCancellable) {
         // Read again: the row on screen can be older than the session's last renewal
         servers.getServerById(server.id)?.let { drop(it) }
-        val stored = store.observeAll().first()
-        val account = accountRepository.getAccount()
-        if (isElsewhere(server, stored, account)) return@withContext
-        val other = servers.allServers.first().firstOrNull { isSame(it, server) }
-        if (other != null) {
-            // Signed out, it stays out of the next account's list
-            if (account != null) put(other)
-            return@withContext
-        }
-        // By its address too: a device can have it from a sign-in saved without its id, and the account not know of that one
-        val keys = live(stored).filterValues { isSame(it, server) }.keys + keyOf(server) + addressKeyOf(server)
-        val everywhere = removesEverywhere.first()(server)
-        keys.forEach { key ->
-            when {
-                !everywhere -> store.remove(key)
-                stored[key]?.let(SyncedMediaServer::isRemoved) != true -> writer.set(key, SyncedMediaServer.REMOVED)
-            }
+        val key = keyOf(server)
+        if (servers.allServers.first().any { keyOf(it) == key }) return@withContext
+        when {
+            !removesEverywhere.first()(server) -> store.remove(key)
+            store.getString(key)?.let(SyncedMediaServer::isRemoved) != true -> writer.set(key, SyncedMediaServer.REMOVED)
         }
     }
 
@@ -113,12 +100,9 @@ class SyncedMediaServers(
      */
     suspend fun afterPull() {
         val stored = store.observeAll().first()
-        val known = live(stored).values
         val (removed, kept) = servers.allServers.first().partition { saved ->
-            // Not one added again: by now the account can have its id, and this row only its address. Nor one that isn't
-            // shared, added again or not, since the account can't tell
-            stored[keyOf(saved)]?.let(SyncedMediaServer::isRemoved) == true && known.none { isSame(it, saved) } &&
-                SyncedMediaServer.toJson(saved) != null
+            // Not one that isn't shared: the account can't tell whether it was added again
+            stored[keyOf(saved)]?.let(SyncedMediaServer::isRemoved) == true && SyncedMediaServer.toJson(saved) != null
         }
         removed.forEach { drop(it) }
         if (store.getString(SAVED_BEFORE_KEY) == null) {
@@ -130,64 +114,36 @@ class SyncedMediaServers(
     /** Sign-out: the list was the account's. The servers signed in to here stay, as on iOS. */
     suspend fun clearLocal() = store.removeWithPrefix(PreferenceFamily.MediaServer.prefix)
 
-    /**
-     * The account has [server] at another address, from another device: it moved, and clearing away the sign-in that no
-     * longer works here must leave the others theirs. It's offered here at that address next. Signed out of BookPlayer,
-     * the entry is this phone's own.
-     */
-    private fun isElsewhere(server: ExternalServerEntity, stored: Map<String, String>, account: AccountEntity?): Boolean =
-        account != null && stored[keyOf(server)]?.let(SyncedMediaServer::fromJson)?.let { canonicalKey(it) != canonicalKey(server) } ?: false
-
     private suspend fun drop(server: ExternalServerEntity) {
         servers.deleteServer(server)
         endSession(server)
     }
 
-    private fun live(stored: Map<String, String>): Map<String, ExternalServerEntity> =
-        stored.filterKeys(PreferenceFamily.MediaServer::owns)
-            .mapNotNull { (key, json) -> SyncedMediaServer.fromJson(json)?.let { key to it } }.toMap()
-
     companion object {
         private const val SAVED_BEFORE_KEY = "media_servers_saved_before_put"
 
-        /** The same server and account on every device, iOS's too, as a hash: a key can't hold what it's made of */
-        fun keyOf(server: ExternalServerEntity): String = identityOf(server)?.let { keyOf(server.type, it) } ?: addressKeyOf(server)
-
-        /** How a sign-in saved without its id is known */
-        private fun addressKeyOf(server: ExternalServerEntity) = keyOf(server.type, "${canonicalKey(server)}|${account(server)}")
-
-        private fun keyOf(type: ExternalServiceType, identity: String): String {
-            val hash = MessageDigest.getInstance("SHA-256").digest("${type.name}|$identity".lowercase().toByteArray())
+        /** An address and who signs in there, the same on every device, iOS's too. As a hash: a key can't hold what it's made of */
+        fun keyOf(server: ExternalServerEntity): String {
+            val address = ExternalServiceUtils.canonicalServerKey(server.url)
+            val identity = "${server.type.name}|$address|${account(server)}".lowercase()
+            val hash = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray())
             return PreferenceFamily.MediaServer.prefix + hash.joinToString("") { "%02x".format(it) }
         }
 
         /**
-         * What tells the account on that server from any other, wherever the server is reached from: Jellyfin's id of the
-         * server and the username, or AudiobookShelf's id of the user, a random one in the server's database. Null for a
-         * sign-in saved before the app kept it (Jellyfin's 1.1.3, AudiobookShelf's 1.2.0).
+         * Trimmed: keyboards add a space after a name, and AudiobookShelf's sign-in works with it. In one case: Jellyfin's
+         * Quick Connect tells its own spelling.
          */
-        private fun identityOf(server: ExternalServerEntity): String? = when (server.type) {
-            ExternalServiceType.JELLYFIN -> server.stableId?.let { "$it|${account(server)}" }
-            ExternalServiceType.AUDIOBOOKSHELF -> server.userId
-        }
+        private fun account(server: ExternalServerEntity): String = server.username.orEmpty().trim().lowercase()
 
-        private fun isSame(a: ExternalServerEntity, b: ExternalServerEntity): Boolean {
-            if (a.type != b.type) return false
-            val (idA, idB) = identityOf(a) to identityOf(b)
-            return if (idA != null && idB != null) idA.equals(idB, ignoreCase = true) else addressKeyOf(a) == addressKeyOf(b)
-        }
-
-        /** Trimmed: keyboards add a space after a name, and AudiobookShelf's sign-in works with it */
-        private fun account(server: ExternalServerEntity): String = server.username.orEmpty().trim()
-
-        private fun canonicalKey(server: ExternalServerEntity): String = ExternalServiceUtils.canonicalServerKey(server.url)
+        private fun reads(server: ExternalServerEntity) = Triple(server.type, server.name.ifBlank { server.url }, account(server))
     }
 }
 
 /**
- * A server as the account's devices share it: `{"type", "name", "url", "username", "stableId", "userId", "headers"}`,
- * or `{"removed": true}`. Field by field, so that nothing secret comes along with an [ExternalServerEntity]: no token, and
- * of the custom headers, often a proxy's passwords, only the names.
+ * A server as the account's devices share it: `{"type", "name", "url", "username", "stableId", "headers"}`, or
+ * `{"removed": true}`. Field by field, so that nothing secret comes along with an [ExternalServerEntity]: no token, and of
+ * the custom headers, often a proxy's passwords, only the names.
  */
 internal object SyncedMediaServer {
     private val gson = Gson()
@@ -205,7 +161,6 @@ internal object SyncedMediaServer {
                 "url" to url,
                 "username" to server.username,
                 "stableId" to server.stableId,
-                "userId" to server.userId?.takeIf { server.type == ExternalServiceType.AUDIOBOOKSHELF },
                 // The names that would be sent: one that wouldn't can be a whole header typed as its name
                 "headers" to ExternalServiceUtils.sanitizeCustomHeaders(server.customHeaders)?.keys?.sorted()?.takeIf { it.isNotEmpty() },
             )
@@ -223,7 +178,6 @@ internal object SyncedMediaServer {
             url = (fields["url"] as? String)?.let(ServerAddress::parse)?.url ?: return null,
             username = fields["username"] as? String,
             stableId = fields["stableId"] as? String,
-            userId = fields["userId"] as? String,
             customHeaders = strings(fields["headers"])?.associateWith { "" },
         )
     }

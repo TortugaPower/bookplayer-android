@@ -400,30 +400,31 @@ browserdrop/               # standalone library (no :core/:app deps), package co
     - A server that's away is asked again until the loaded audio runs out (50 s to a few minutes); a refusal is final
       (`StreamRetryPolicy`). The player never reloads a book by itself: Play on a book that failed does, as on iOS.
   - **The account's devices share where their servers are, never their sign-ins** (`SyncedMediaServers`, a contract shared
-    with iOS): one synced preference per server and account, `media_server:<hash>` → `{"type", "name", "url", "username",
-    "stableId", "userId", "headers"}`, on the preferences store on purpose, since our server never talks to a media server.
-    - **A server is known by an id, never by its address** (decided 2026-12-29: one server has several, at home and away or
-      after a move, and a history of them was tried and dropped). Jellyfin tells its own (`stableId`). AudiobookShelf has
-      none for the server, but gives each user a random one in its database (`userId`), the same at every address. The key
-      is the SHA-256 (hex), all lowercase, of `jellyfin|<stableId>|<username, trimmed>` or `audiobookshelf|<userId>`, pinned
-      by a test on each platform.
-    - A sign-in saved without its id (Jellyfin's from before 1.1.3, AudiobookShelf's from before 1.2.0) is `<type>|<canonical
-      address>|<username>`, the same server as one with an id only at the same address. A removal marks that key too.
+    with iOS): one synced preference per address and username, `media_server:<hash>` → `{"type", "name", "url", "username",
+    "stableId", "headers"}`, on the preferences store on purpose, since our server never talks to a media server.
+    - **Each address is a server of its own on the list** (decided 2026-12-30), also when two lead to the same one: at home
+      and outside, or before and after a move. Adding one lists it on every device, removing it takes it off every device,
+      and neither says anything of the other address, so no order of the two leaves a device behind. Keying the entries by
+      the server's or the user's id was tried and dropped: adding the new address then undid the removal of the old one. The
+      key is the SHA-256 (hex), all lowercase, of `<type>|<canonical address>|<username, trimmed>`, pinned by a test on each
+      platform.
+    - `stableId` is Jellyfin's id of the server, which its books carry (`serverToConnect`). It's no part of the key.
     - Never a password, a token or a custom header's value, which is often a proxy's password: only its name goes, and
       the sign-in asks for the value on each device. An address with a password inside isn't shared at all, and a removal's
       mark says nothing about it.
     - Media Servers lists the ones not signed in to here with Sign In, which opens the re-auth flow with an unsaved
-      server (id 0).
+      server (id 0). A row shows its address only when another one reads the same, as a Jellyfin server's two addresses
+      do, and so does the question before a removal.
     - **Removing a server removes it from every device**, sign-in included (Log out is the same): its entry becomes
       `{"removed": true}`, and after each pull a device signs out of the servers whose entry says so (`afterPull`: a pull
       stores its entries one by one, so nothing acts on them before it's done). Without a subscription, only that row goes.
-      So it does with the same server saved here at another address too, or on the account at one: a server that moved is
-      signed in to again on one device, and clearing the dead sign-in away on another must not sign the first one out. The
-      new address is offered there next.
-    - Nothing else pulled changes a row of `external_servers`: a pulled address would get its token, and one device's
-      home address would cut off another away from home.
-    - Only a sign-in or a rename writes an entry, and a rename only its name. A sign-in keeps the name the entry has, unless
-      that's only the host it had: AudiobookShelf tells no name, so its host stands in for one. The servers saved before this
+      So it does when the address is here twice: a server set up again knows its users by new ids, so signing in again leaves
+      the old sign-in beside the new one.
+    - Only a removal takes an address off the list. A sign-in that moves a row to another address (typed over the old one
+      after its session expired) adds that one, and the old one stays listed with Sign In: another device may still use it.
+    - Nothing else pulled changes a row of `external_servers`: a pulled address would get its token.
+    - Only a sign-in or a rename writes an entry. A sign-in keeps the name the entry has, unless that's only its host:
+      AudiobookShelf tells no name, so its host stands in for one. The servers saved before this
       existed go up once per install, after a pull too, so an older device that updates doesn't bring back a removed one, and
       the servers an account leaves on the phone don't go to the next one's. One signed in to while signed out of BookPlayer
       does: that's who signs in to BookPlayer there next, and their latest word on it.

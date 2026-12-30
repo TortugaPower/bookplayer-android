@@ -211,176 +211,125 @@ class SyncedMediaServersTest {
         assertEquals(listOf("Books"), updatedLater.offered().map { it.name })
     }
 
+    private val home = "http://192.168.1.10:13378"
+    private val new = "https://books.example.com"
 
-
-
-    /** It moved, or one address only works at home. AudiobookShelf has no id for the server, but it has one for the user */
-    @Test fun `a server is one at any address`() = runBlocking {
-        val (home, away) = "http://192.168.1.10:13378" to "https://books.example.com"
-        for (server in listOf(jellyfin, abs)) {
-            api.stored.clear()
-            val (phone, tablet, new) = listOf(Device(), Device(), Device())
-            phone.signIn(server.copy(url = home))
-            for (device in listOf(phone, tablet)) device.sync()
-            tablet.signIn(server.copy(url = away))
-            for (device in listOf(tablet, phone, new)) device.sync()
-            assertEquals(listOf(0, 0, 1), listOf(phone, tablet, new).map { it.offered().size })
-            assertEquals("the last one it was signed in to at", away, new.offered().single().url)
-            assertEquals(1, api.stored.size)
-
-            // Added there by hand too, then the one that no longer answers is cleared away
-            phone.signIn(server.copy(url = away, token = "away-token"))
-            assertTrue(!phone.removesEverywhere(home))
-            phone.remove(home)
-            for (device in listOf(phone, tablet, new)) device.sync()
-            assertEquals(listOf(listOf(away), listOf(away)), listOf(phone, tablet).map { it.saved() })
-            assertEquals(listOf(server.token), phone.ended)
-
-            val updatedLater = Device().also { it.servers.saveServer(server.copy(url = home)) }
-            assertTrue(phone.removesEverywhere(away))
-            phone.remove(away)
-            for (device in listOf(phone, tablet, new, updatedLater, phone)) device.sync()
-            for (device in listOf(phone, tablet, new, updatedLater)) assertTrue(device.saved().isEmpty() && device.offered().isEmpty())
-        }
-    }
-
-    /** Signed in to again on one device, it's cleared away on the other, which hears of the new address that way */
-    @Test fun `clearing away the address a server left keeps it on the other devices`() = runBlocking {
-        val (home, moved) = "http://192.168.1.10:13378" to "https://books.example.com"
+    /** Both kinds of server, on two devices signed in to one at home */
+    private suspend fun forBothAtHome(steps: suspend (Device, Device, suspend (Device, String) -> Unit) -> Unit) {
         for (server in listOf(jellyfin, abs)) {
             api.stored.clear()
             val (phone, tablet) = Device() to Device()
             phone.signIn(server.copy(url = home))
             for (device in listOf(phone, tablet)) device.sync()
             tablet.signIn(server.copy(url = home))
-            phone.remove(home)
-            phone.signIn(server.copy(url = moved))
+            tablet.sync()
+            steps(phone, tablet) { device, url -> device.signIn(server.copy(url = url)) }
+        }
+    }
+
+    /** Where a device ends up: signed in, or offered to sign in */
+    private suspend fun assertServers(device: Device, signedIn: List<String>, offered: List<String>) =
+        assertEquals(signedIn to offered, device.saved() to device.offered().map { it.url })
+
+    /** At home and outside: each address is there for every device, and works or not wherever that one is */
+    @Test fun `a second address is listed beside the first`() = runBlocking {
+        forBothAtHome { phone, tablet, signIn ->
+            signIn(phone, new)
+            for (device in listOf(phone, tablet)) device.sync()
+            assertServers(phone, signedIn = listOf(home, new), offered = emptyList())
+            assertServers(tablet, signedIn = listOf(home), offered = listOf(new))
+
+            // One of them goes, the other stays
+            assertTrue(phone.removesEverywhere(new))
+            phone.remove(new)
+            for (device in listOf(phone, tablet)) device.sync()
+            assertServers(phone, signedIn = listOf(home), offered = emptyList())
+            assertServers(tablet, signedIn = listOf(home), offered = emptyList())
+        }
+    }
+
+    /** The server moved. The other device follows, whichever came first and whether it was opened in between */
+    @Test fun `removing an address and adding another reaches the other device`() = runBlocking {
+        for (removedFirst in listOf(true, false)) for (openedInBetween in listOf(true, false)) forBothAtHome { phone, tablet, signIn ->
+            suspend fun remove() {
+                assertTrue(phone.removesEverywhere(home))
+                phone.remove(home)
+            }
+            if (removedFirst) remove() else signIn(phone, new)
+            if (openedInBetween) for (device in listOf(phone, tablet)) device.sync()
+            if (removedFirst) signIn(phone, new) else remove()
             for (device in listOf(phone, tablet)) device.sync()
 
-            assertEquals(listOf(home), tablet.saved())
-            assertTrue(!tablet.removesEverywhere(home))
+            assertServers(phone, signedIn = listOf(new), offered = emptyList())
+            assertServers(tablet, signedIn = emptyList(), offered = listOf(new))
+        }
+    }
+
+    /** The dead address, cleared away on the device that didn't move with the server */
+    @Test fun `removing an address leaves the other devices theirs`() = runBlocking {
+        forBothAtHome { phone, tablet, signIn ->
+            signIn(phone, new)
+            for (device in listOf(phone, tablet)) device.sync()
             tablet.remove(home)
-            assertEquals("at once", listOf(moved), tablet.offered().map { it.url })
             for (device in listOf(tablet, phone)) device.sync()
-            assertEquals(listOf(moved) to emptyList<String>(), phone.saved() to tablet.saved())
-            val offered = tablet.offered().single()
-            assertEquals(moved, offered.url)
-
-            // From there it does go from both
-            assertTrue(tablet.synced.removesEverywhere.first()(offered))
-            tablet.synced.remove(offered)
-            for (device in listOf(tablet, phone)) device.sync()
-            for (device in listOf(phone, tablet)) assertTrue(device.saved().isEmpty() && device.offered().isEmpty())
+            assertServers(phone, signedIn = listOf(new), offered = emptyList())
+            assertServers(tablet, signedIn = emptyList(), offered = listOf(new))
         }
     }
 
-    /** Home and outside here, and it moved again: the other device is signed in where it is now */
-    @Test fun `clearing away both addresses a server left keeps it on the other devices`() = runBlocking {
-        val (home, away, moved) = listOf("http://192.168.1.10:13378", "https://books.example.com", "https://new.example.com")
-        for (server in listOf(jellyfin, abs)) {
-            api.stored.clear()
-            val (phone, tablet) = Device() to Device()
-            for (url in listOf(home, away)) phone.signIn(server.copy(url = url))
-            phone.sync()
-            tablet.signIn(server.copy(url = moved))
-            for (device in listOf(tablet, phone)) device.sync()
-
-            for (url in listOf(home, away)) {
-                assertTrue(!phone.removesEverywhere(url))
-                phone.remove(url)
-                for (device in listOf(phone, tablet)) device.sync()
-                assertEquals(listOf<Any?>(moved), api.stored.values.map { it.value?.get("url") })
-            }
-            assertEquals(listOf(moved), tablet.saved())
-            assertEquals(listOf(moved), phone.offered().map { it.url })
-        }
-    }
-
-    /** AudiobookShelf tells no name, so its host is one: not for the server at another address, where a given one stays */
-    @Test fun `a server keeps the name it was given, wherever it is`() = runBlocking {
+    /** Set up again at its address, a server has new ids for its users: the old sign-in stays beside the new one */
+    @Test fun `removing the sign-in to a server set up again keeps the new one`() = runBlocking {
         val (phone, tablet) = Device() to Device()
-        val home = phone.signIn(abs.copy(name = "192.168.1.10"))
-        for (device in devices) device.sync()
-        tablet.signIn(abs.copy(name = "books.example.com", url = "https://books.example.com"))
-        for (device in listOf(tablet, phone)) device.sync()
-        fun entry() = api.stored.values.single().value!!.let { it["name"] to it["url"] }
-        assertEquals("books.example.com" to "https://books.example.com", entry())
-
-        phone.synced.rename(home.copy(name = "Attic"))
-        for (device in devices) device.sync()
-        assertEquals("only its name", "Attic" to "https://books.example.com", entry())
-        tablet.signIn(abs.copy(name = "books.example.com", url = "https://books.example.com"))
-        tablet.sync()
-        assertEquals("Attic" to "https://books.example.com", entry())
-    }
-
-    /** Two servers can have been at one address, and each has a "gianni" */
-    @Test fun `another server at the same address is another server`() = runBlocking {
-        val (phone, tablet) = Device() to Device()
-        phone.signIn(abs.copy(userId = "u-1"))
+        val old = phone.signIn(abs.copy(userId = "u-1"))
+        phone.signIn(abs.copy(userId = "u-2"))
         for (device in devices) device.sync()
         tablet.signIn(abs.copy(userId = "u-2"))
-        for (device in listOf(tablet, phone)) device.sync()
-        assertEquals(listOf<String?>("u-2"), phone.offered().map { it.userId })
 
+        assertTrue(!phone.synced.removesEverywhere.first()(old))
+        phone.synced.remove(old)
+        for (device in devices) device.sync()
+        assertEquals(List(2) { listOf(abs.url) }, devices.map { it.saved() })
+
+        assertTrue(phone.removesEverywhere(abs.url))
         phone.remove(abs.url)
         for (device in devices) device.sync()
-        assertEquals(listOf(abs.url), tablet.saved())
+        for (device in devices) assertServers(device, signedIn = emptyList(), offered = emptyList())
     }
 
-    /** Its app hasn't been updated yet, so the account never heard of that sign-in */
-    @Test fun `a removal reaches a sign-in without its id once its device updates`() = runBlocking {
-        for ((server, withoutId) in listOf(jellyfin to jellyfin.copy(stableId = null), abs to abs.copy(userId = null))) {
-            api.stored.clear()
-            val (phone, updatedLater) = Device() to Device()
-            phone.signIn(server)
-            phone.sync()
-            phone.remove(server.url)
-            phone.sync()
-
-            updatedLater.servers.saveServer(withoutId)
-            for (device in listOf(updatedLater, phone)) device.sync()
-            for (device in listOf(phone, updatedLater)) assertTrue(device.saved().isEmpty() && device.offered().isEmpty())
-        }
-    }
-
-    /** Jellyfin's from before 1.1.3 have no id and never expire: such a device knows the server by its address alone */
-    @Test fun `a sign-in without the server's id is the same server at the same address`() = runBlocking {
-        for (removedOnOld in listOf(true, false)) {
-            api.stored.clear()
-            val (old, tablet, new) = listOf(Device(), Device(), Device())
-            old.servers.saveServer(jellyfin.copy(stableId = null))
-            old.sync()
-            tablet.servers.saveServer(jellyfin)
-            for (device in listOf(tablet, old, new)) device.sync()
-            assertTrue(old.offered().isEmpty() && tablet.offered().isEmpty())
-            assertEquals("with the id, so its books find it", listOf<String?>("82F33A82"), new.offered().map { it.stableId })
-
-            val remover = if (removedOnOld) old else tablet
-            remover.synced.remove(remover.servers.allServers.first().single())
-            for (device in listOf(remover, old, tablet, new)) device.sync()
-            for (device in listOf(old, tablet, new)) assertTrue(device.saved().isEmpty() && device.offered().isEmpty())
-        }
-    }
-
-    @Test fun `removed and added again, a device without the server's id stays signed in`() = runBlocking {
+    /** One server at two addresses has one name, and one user: only then is the address shown */
+    @Test fun `the address is shown when two read the same`() = runBlocking {
         val (phone, tablet) = Device() to Device()
-        for (device in devices) device.servers.saveServer(jellyfin.copy(stableId = null))
-        for (device in devices) device.sync()
+        val (atHome, outside) = jellyfin.copy(url = home) to jellyfin.copy(url = new)
+        suspend fun addresses(device: Device) = device.synced.addressOf.first().let { listOf(it(atHome), it(outside)) }
+        phone.signIn(atHome)
+        phone.signIn(abs.copy(name = "Home", username = "Gianni"))
+        assertNull(phone.synced.addressOf.first()(atHome))
 
-        phone.synced.remove(phone.servers.allServers.first().single())
-        val again = phone.signIn(jellyfin)
-        for (device in devices) device.sync()
-        assertEquals(List(2) { listOf(jellyfin.url) }, devices.map { it.saved() })
+        // As Quick Connect spells it
+        tablet.signIn(outside.copy(username = "gianni"))
+        for (device in listOf(tablet, phone, tablet)) device.sync()
+        for (device in devices) assertEquals(listOf(home, new), addresses(device))
 
-        phone.synced.remove(again)
-        for (device in devices) device.sync()
-        for (device in devices) assertTrue(device.saved().isEmpty() && device.offered().isEmpty())
+        phone.synced.remove(phone.offered().single())
+        assertNull(phone.synced.addressOf.first()(atHome))
     }
 
-    /** The usual way to fix a connection. The marks it left on the account are still there when the others pull it all */
+    @Test fun `a server keeps the name it was given`() = runBlocking {
+        val (phone, tablet) = Device() to Device()
+        val onPhone = phone.signIn(abs)
+        for (device in devices) device.sync()
+        phone.synced.rename(onPhone.copy(name = "Attic"))
+        for (device in devices) device.sync()
+        assertEquals(listOf("Attic"), tablet.offered().map { it.name })
+
+        tablet.signIn(abs)
+        tablet.sync()
+        assertEquals("Attic", api.stored.values.single().value?.get("name"))
+    }
+
+    /** The usual way to fix a connection: the others hear of both at once */
     @Test fun `removed and added again, the other devices stay signed in, new to the account or back on it`() = runBlocking {
-        for (server in listOf(jellyfin, jellyfin.copy(username = "ana"), jellyfin.copy(username = "bruno"), jellyfin.copy(username = "c"), abs)) {
+        for (server in listOf(jellyfin, abs)) {
             api.stored.clear()
             val (phone, updated, back) = listOf(Device(), Device(), Device())
             val first = phone.signIn(server)
@@ -399,11 +348,6 @@ class SyncedMediaServersTest {
         }
     }
 
-
-
-
-
-
     /** Typed with the space a keyboard adds, AudiobookShelf's sign-in works, and versions before kept it */
     @Test fun `a space after the username doesn't make another server`() = runBlocking {
         val (phone, tablet) = Device() to Device()
@@ -420,7 +364,7 @@ class SyncedMediaServersTest {
 
     @Test fun `another account on the same server is another server`() = runBlocking {
         val (phone, tablet) = Device() to Device()
-        val anas = phone.signIn(abs.copy(username = "ana", userId = "u-ana"))
+        val anas = phone.signIn(abs.copy(username = "ana"))
         phone.sync()
         tablet.sync()
         tablet.signIn(abs.copy(username = "Bruno", userId = "u-bruno"))
@@ -490,6 +434,12 @@ class SyncedMediaServersTest {
         phone.servers.saveServer(abs)
         phone.sync()
         assertEquals(1, api.stored.size)
+        // Nor over what the account knows of them
+        val updatedLater = Device()
+        updatedLater.servers.saveServer(abs.copy(name = "Other", customHeaders = mapOf("X-Old" to "1")))
+        updatedLater.sync()
+        assertTrue(updatedLater.queued().isEmpty())
+        assertEquals(listOf("Books" to null), api.stored.values.map { it.value?.get("name") to it.value?.get("headers") })
 
         // Another person signs in on this phone, where the servers of the first stay
         phone.signOut()
@@ -561,20 +511,13 @@ class SyncedMediaServersTest {
     }
 
     // Pinned: iOS has to make the same ones, or each platform lists the other's servers twice
-    @Test fun `the key is the hash of the server's identity`() {
-        assertEquals("media_server:682e2ba23d115c894a5ad0ae8f5b07152a2cadb1921f28f4e4d673cf4e99a0fb", SyncedMediaServers.keyOf(jellyfin))
-        assertEquals(SyncedMediaServers.keyOf(jellyfin), SyncedMediaServers.keyOf(jellyfin.copy(url = "http://10.0.0.2", stableId = "82f33a82")))
-        val onAbs = abs.copy(userId = "108A9D33-10a4-47ee-bf33-6a9153913ab5")
-        assertEquals("media_server:862f0018e495b02324c23b8ee3bb60af8ec9e9401d6d626c16d2d4731081dc5b", SyncedMediaServers.keyOf(onAbs))
-        assertEquals(SyncedMediaServers.keyOf(onAbs), SyncedMediaServers.keyOf(onAbs.copy(url = "https://books.example.com", username = "g")))
-
-        // Saved without its id: by its address and username
-        val withoutId = abs.copy(userId = null)
-        assertEquals("media_server:91b71192ebb720661a9316ad40fb4c2ed7de12391191adc6b632e30f9fde6f4d", SyncedMediaServers.keyOf(withoutId))
-        val same = withoutId.copy(id = 3, url = "HTTP://192.168.1.10:13378/", username = "Gianni ", name = "Other")
-        assertEquals(SyncedMediaServers.keyOf(withoutId), SyncedMediaServers.keyOf(same))
-        assertNotEquals(SyncedMediaServers.keyOf(withoutId), SyncedMediaServers.keyOf(withoutId.copy(username = "ana")))
-        assertNotEquals(SyncedMediaServers.keyOf(withoutId), SyncedMediaServers.keyOf(withoutId.copy(type = ExternalServiceType.JELLYFIN)))
+    @Test fun `the key is the hash of the address and username`() {
+        assertEquals("media_server:91b71192ebb720661a9316ad40fb4c2ed7de12391191adc6b632e30f9fde6f4d", SyncedMediaServers.keyOf(abs))
+        assertEquals("media_server:215347edabb7d297c5180a13b39ff2c98f9396d565fc592a65d837c0beda29f5", SyncedMediaServers.keyOf(jellyfin))
+        val same = abs.copy(id = 3, url = "HTTP://192.168.1.10:13378/", username = "Gianni ", name = "Other", userId = "another")
+        assertEquals(SyncedMediaServers.keyOf(abs), SyncedMediaServers.keyOf(same))
+        assertNotEquals(SyncedMediaServers.keyOf(abs), SyncedMediaServers.keyOf(abs.copy(username = "ana")))
+        assertNotEquals(SyncedMediaServers.keyOf(abs), SyncedMediaServers.keyOf(abs.copy(type = ExternalServiceType.JELLYFIN)))
     }
 
     @Test fun `a pulled value nobody can sign in with is refused`() {

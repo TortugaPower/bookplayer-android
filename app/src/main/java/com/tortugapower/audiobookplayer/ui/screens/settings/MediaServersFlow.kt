@@ -146,6 +146,7 @@ fun MediaServersFlow(
                     var showDetails by remember { mutableStateOf(false) }
                     var removing by remember { mutableStateOf(false) }
                     val servers by externalServerViewModel.servers.collectAsState()
+                    val addressOf by externalServerViewModel.addressOf.collectAsState()
                     val liveServer = servers.find { it.id == serverId }
                     // Signing out is deletion (iOS), here or on another device: the connection this library
                     // describes no longer exists, so the library leaves with it.
@@ -181,6 +182,7 @@ fun MediaServersFlow(
                     if (removing && liveServer != null) {
                         RemoveServerDialog(
                             server = liveServer,
+                            address = addressOf(liveServer),
                             everywhere = externalServerViewModel.removesEverywhere(liveServer),
                             onRemove = {
                                 externalServerViewModel.removeServer(liveServer)
