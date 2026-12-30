@@ -30,7 +30,7 @@ class LoadFailureTest : BookLoadRig() {
     @Test fun aBookThatCannotPlaySaysSoOnlyToWhoWaitsForIt() {
         refused += "refused"
         signedOut += "signed-out"
-        start(lastPlayed = null, streamed = listOf("not-streamed", "refused", "signed-out")) {
+        start(lastPlayed = null, streamed = listOf("not-streamed", "refused", "signed-out", "dropped")) {
             app.addDownloaded("ending", at = 1.0, seconds = 4)
             app.addDownloaded("first-time", at = 100.0, seconds = 40_000)
             addEmptyVolume("empty")
@@ -100,6 +100,31 @@ class LoadFailureTest : BookLoadRig() {
         player.clearPlaybackError()
         assertLoadedPaused("two books that come to nothing, over a paused one", "local")
         letAnswer("refused")
+
+        // The book before fails while the other one is looked for, which then comes to nothing: it says so once it's back,
+        // and played again it's asked for again
+        app.play("dropped")
+        app.waitUntil("it plays") { loadedToPlay("dropped") }
+        refused += "dropped"
+        fileDelay = 1_500
+        app.service.real.run { stop(); prepare() } // its stream breaks off
+        hold("empty")
+        app.play("empty")
+        app.waitUntil("its stream fails") { app.service.real.playerError != null }
+        app.idle(300)
+        assertNull("not while another one is looked for", player.playbackError.value)
+        fileDelay = 0
+        letAnswer("empty")
+        waitUntilSaid()
+        app.idle(500)
+        assertEquals("dropped", player.currentItem.value?.uuid)
+        assertFalse(player.isPlaying.value || toldToPlay())
+        refused -= "dropped"
+        player.clearPlaybackError()
+        val asked = timesAsked("dropped")
+        player.togglePlayPause()
+        app.waitUntil("it plays") { loadedToPlay("dropped") }
+        assertEquals("its server is asked again", asked + 1, timesAsked("dropped"))
 
         // Another device's last book, which this phone can't play: nobody asked for it here
         listenTo(playing = false)
