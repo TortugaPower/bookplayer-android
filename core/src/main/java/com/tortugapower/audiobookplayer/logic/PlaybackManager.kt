@@ -99,25 +99,58 @@ object PlaybackManager {
         _missingExternalServer.value = null
     }
 
-    /** One load of a book, with everything known about it: the next one replaces it whole, so nothing is left to clear. */
-    private class Load(
-        /** Whether the player screen opens once it plays */
-        var showPlayer: Boolean = false,
+    /**
+     * How far a book is on its way to being heard, as iOS's `ItemLoad`. A new fact about that goes in here, never into a flag
+     * beside it: with the stage it's about, it's gone too.
+     */
+    private sealed interface Stage {
+        /** Nothing in the player */
+        data object Empty : Stage
+
         /**
-         * Whether the book isn't finished once it plays: it starts over, or another device's newer play of it isn't.
-         * Not before: one that can't play, or is paused first, stays finished.
+         * Its server is asked and its model is built. The player still holds the book [before], and its events are that
+         * one's. Left for another book, or come to nothing, it leaves the player to that one.
          */
-        var unfinishes: Boolean = false,
-        /** Whether it's autoplay's, going on to the next book */
-        val isAutoplay: Boolean = false,
-    ) {
-        var job: Job? = null
+        class Finding(
+            val before: Load,
+            var beforeIs: Before,
+            /** Whether the player screen opens once it plays */
+            var showPlayer: Boolean,
+        ) : Stage {
+            var job: Job? = null
+        }
 
-        /** Whether the book before was playing when this load silenced it: it plays on if this one comes to nothing */
-        var interrupted = false
+        /** In the player, and not heard since it was put there or last asked to play */
+        data class Unheard(
+            /** Whether the player has opened it: until then its position isn't the book's */
+            val isReady: Boolean,
+            /** Whether smart rewind took it back for a play: paused and played again before it's heard, it doesn't go back once more */
+            val wentBack: Boolean,
+            /**
+             * Whether the book isn't finished once it's heard: it starts over, or another device's newer play of it isn't.
+             * One that can't play, or is paused first, stays finished.
+             */
+            val unfinishes: Boolean,
+        ) : Stage
 
-        /** Whether the player failed on it: the next play loads it again. The player forgets, once a headset has it prepare. */
-        var failed = false
+        data object Heard : Stage
+
+        /** The player failed on it: the next play loads it again. The player itself forgets, once a headset has it prepare. */
+        data object Failed : Stage
+    }
+
+    /** What the book in the player was doing as another one was asked for ([Stage.Finding]): if that one comes to nothing, it goes on */
+    private enum class Before { PAUSED, PLAYING, SILENCED }
+
+    /** One load of a book, with everything known about it: the next one replaces it whole, so nothing is left to clear. */
+    private class Load(stage: Stage) {
+        var stage: Stage = stage
+            set(value) {
+                field = value
+                showWhetherItOpens()
+            }
+
+        val unheard: Stage.Unheard? get() = stage as? Stage.Unheard
 
         /** What the cloud answered when it was asked for the book's link: its place and play date come with it ([newerPlay]) */
         @Volatile
@@ -132,18 +165,21 @@ object PlaybackManager {
         var expiredServerId: Long? = null
     }
 
-    /**
-     * The load whose server is being asked and whose model is being built, null once its book is in the player or it came
-     * to nothing. Meanwhile the player still holds the book before ([currentPlayable]), and its events are that book's.
-     */
-    private var loading: Load? = null
+    /** The load of the book the app shows */
+    @Volatile
+    private var load = Load(Stage.Empty)
+        set(value) {
+            field = value
+            showWhetherItOpens()
+        }
+
+    private val finding: Stage.Finding? get() = load.stage as? Stage.Finding
+
+    /** The load the player's files are from ([currentPlayable]): the one before, while the book shown is looked for */
+    private val held: Load get() = finding?.before ?: load
 
     /** Whether the player holds a book the user has left, silent: a seek or a skip isn't for that one */
-    internal val isLoadingBook: Boolean get() = loading != null
-
-    /** The load the player's files are from */
-    @Volatile
-    private var held = Load()
+    internal val isLoadingBook: Boolean get() = finding != null
 
     /** The cloud's listing of one book, null when it couldn't be asked or didn't answer in time */
     private class CloudAnswer(val listing: ContentsResponse?)
@@ -152,20 +188,27 @@ object PlaybackManager {
     private var check: Job? = null
 
     /** A new load, which ends the one before: the user left it for this book, and its answer reaches nobody. */
-    private fun startLoad(load: Load, play: Boolean, body: suspend CoroutineScope.() -> Unit) {
-        load.interrupted = loading?.interrupted ?: (isPlaying.value && _currentPlayable.value != null)
-        loading?.job?.cancel()
+    private fun startLoad(intent: PlayIntent, showPlayer: Boolean = false, find: suspend (Load) -> Unit) {
+        val left = finding
+        val stage = Stage.Finding(
+            before = held,
+            beforeIs = left?.beforeIs
+                ?: if (isPlaying.value && _currentPlayable.value != null) Before.PLAYING else Before.PAUSED,
+            showPlayer = showPlayer,
+        )
+        left?.job?.cancel()
         check?.cancel()
-        loading = load
-        setWaitingPlay(play)
-        load.job = scope.launch(Dispatchers.Main) {
+        val next = Load(stage)
+        load = next
+        setPlayIntent(intent)
+        stage.job = scope.launch(Dispatchers.Main) {
             try {
-                body()
+                find(next)
             } finally {
                 // It threw (a full disk, which the app survives): over all the same, and the next play loads the book again
-                if (loading === load) {
-                    loading = null
-                    setWaitingPlay(false)
+                if (finding === stage) {
+                    load = stage.before
+                    setPlayIntent(PlayIntent.NONE)
                 }
             }
         }
@@ -210,7 +253,7 @@ object PlaybackManager {
     val hasPreviousItem: StateFlow<Boolean> = _hasPreviousItem.asStateFlow()
 
     // ACTUAL playback (Media3 onIsPlayingChanged = READY + playWhenReady + not suppressed). Drives the
-    // internal side-effects (progress tracker, smart-rewind, statistics, pause time) — deliberately NOT the
+    // internal side-effects (progress tracker, saves, statistics) — deliberately NOT the
     // public button state, which must reflect intent (below), not whether audio is literally advancing.
     private val _isPlaying = MutableStateFlow(false)
 
@@ -218,21 +261,21 @@ object PlaybackManager {
     val playbackState: StateFlow<Int> = _playbackState.asStateFlow()
 
     /**
-     * Somebody asked to play and the player isn't told yet: the book is still loading, and it holds the one before, or
-     * the server is asked where the book goes on from ([playHeldBook]). Once it's told, Media3's own playWhenReady is the
-     * truth. A pause from anywhere forgets it.
+     * Who asked to play while the player isn't told yet: the book is still looked for ([Stage.Finding]), or the server is
+     * asked where it goes on from ([playHeldBook]). Once it's told, Media3's own playWhenReady is the truth. A pause from
+     * anywhere forgets it.
      * [com.tortugapower.audiobookplayer.service.BookTimelinePlayer] shows it to the session's controllers.
      */
-    private val _waitingPlay = MutableStateFlow(false)
-    val waitingPlay: StateFlow<Boolean> = _waitingPlay.asStateFlow()
+    private val _playIntent = MutableStateFlow(PlayIntent.NONE)
+    val playIntent: StateFlow<PlayIntent> = _playIntent.asStateFlow()
 
-    private fun setWaitingPlay(waiting: Boolean) {
-        _waitingPlay.value = waiting
+    private fun setPlayIntent(intent: PlayIntent) {
+        _playIntent.value = intent
         recomputeIsPlaying()
     }
 
     // The user's INTENT to play (mirrors iOS PlayerManager.isPlaying), so the play/pause button shows
-    // "playing" from the moment play is tapped, through the load ([waitingPlay]) and through buffering, and only
+    // "playing" from the moment play is tapped, through the load ([playIntent]) and through buffering, and only
     // reads "paused" when truly paused/idle/ended. Media3's raw isPlaying is false during buffering, which wrongly
     // flipped the button back to "play" mid-stream. [isPlayingIntent] is the pure rule; [recomputeIsPlaying]
     // re-applies it when an input changes. A MutableStateFlow (not combine+stateIn) so the object stays free of an
@@ -241,7 +284,7 @@ object PlaybackManager {
     val isPlaying: StateFlow<Boolean> = _isPlayingIntent.asStateFlow()
 
     private fun recomputeIsPlaying() {
-        _isPlayingIntent.value = isPlayingIntent(_waitingPlay.value, player?.playWhenReady == true, _playbackState.value)
+        _isPlayingIntent.value = isPlayingIntent(_playIntent.value.waits, player?.playWhenReady == true, _playbackState.value)
     }
 
     private val _showPlayerScreen = MutableStateFlow(false)
@@ -353,7 +396,6 @@ object PlaybackManager {
     private val _videoSize = MutableStateFlow(VideoSize.UNKNOWN)
     val videoSize: StateFlow<VideoSize> = _videoSize.asStateFlow()
 
-    private var lastPauseTime: Long = 0
     private var smartRewindEnabled = true
     private var smartRewindLimit = 30
     // Both default TRUE, matching iOS (autoplayEnabled / autoplayRestartEnabled in
@@ -371,6 +413,11 @@ object PlaybackManager {
     private const val SPEED_PERSIST_DEBOUNCE_MS = 300L
     private val _isTransitioning = MutableStateFlow(false)
     val isTransitioning: StateFlow<Boolean> = _isTransitioning.asStateFlow()
+
+    /** The book shown isn't open in the player: its position is where it starts, and the player's isn't the book's */
+    private fun showWhetherItOpens() {
+        _isTransitioning.value = isLoadingBook || load.unheard?.isReady == false
+    }
     private var progressTrackerJob: kotlinx.coroutines.Job? = null
     // Wall-clock timestamp of the last DB progress persist. A field (not a per-loop accumulator) so the
     // ~10s persist cadence survives tracker restarts (the subscriptionCount observer restarts the loop).
@@ -475,22 +522,29 @@ object PlaybackManager {
                         if (_isPlaying.value == playing) return
                         _isPlaying.value = playing
                         if (!playing) {
-                            lastPauseTime = System.currentTimeMillis()
                             updateProgress(appContext, paused = true)
                         } else {
-                            if (smartRewindEnabled) {
-                                applySmartRewind()
-                            }
+                            val unfinishes = held.unheard?.unfinishes == true
+                            held.stage = Stage.Heard
                             // Persist once on the genuine play-start transition so lastPlayDate/recents
                             // reflect the book immediately (not up to ~10s later). Done HERE, not in
                             // startProgressTracker — that also restarts when a UI collector reappears
                             // (subscriptionCount observer), and we must not reset the ~10s persist clock or
                             // write to the DB on every PlayerScreen resume.
                             lastProgressPersistMs = System.currentTimeMillis()
-                            updateProgress(appContext)
+                            updateProgress(appContext, unfinishes = unfinishes)
                             startProgressTracker(appContext)
                         }
                         StatisticsManager.setPlaybackState(appContext, _currentItem.value, playing)
+                    }
+
+                    override fun onPlaybackSuppressionReasonChanged(reason: Int) {
+                        // Another app gives the sound back, and the player goes on by itself: the one play that isn't asked
+                        // for here, where the others go back before they start. A play that takes the sound back is told here too,
+                        // and went back already.
+                        if (reason == Player.PLAYBACK_SUPPRESSION_REASON_NONE && mediaController.playWhenReady &&
+                            held.unheard?.wentBack != true
+                        ) goBack()
                     }
 
                     // Who asked is recorded where they ask (askedToPlay, pause): a pause of a paused player isn't told here
@@ -550,7 +604,7 @@ object PlaybackManager {
                                 // End-of-chapter armed on the last chapter: stop here, don't roll into
                                 // the next book (iOS's .bookEnd + autoplay=false safeguard).
                                 SleepTimerManager.onBookEnded()
-                            } else if (autoplayLibrary && loading == null) { // else the user already picked the next
+                            } else if (autoplayLibrary && !isLoadingBook) { // else the user already picked the next
                                 // Auto-play next item. When restart-finished is OFF, skip finished
                                 // siblings (iOS parity: PlaybackService's isUnfinished makes autoplay
                                 // land on the next UNFINISHED book) — a finished neighbor would resume
@@ -572,17 +626,15 @@ object PlaybackManager {
                                     }
                                 }
                             }
-                        } else if (state == Player.STATE_READY && loading == null) {
-                            // Not the book before, still playing (a skip, a rebuffer) while the current one loads
-                            _isTransitioning.value = false
+                        } else if (state == Player.STATE_READY) {
+                            held.unheard?.let { held.stage = it.copy(isReady = true) }
                         }
                     }
 
                     override fun onPlayerError(error: PlaybackException) {
-                        held.failed = true
+                        held.stage = Stage.Failed
                         // The book before, while the current one loads: that one says so itself if it fails too
-                        if (loading != null) return
-                        _isTransitioning.value = false // it won't be ready: the position is where the user moves it now
+                        if (isLoadingBook) return
                         // Whether playback was asked for, from any surface (the app, the notification, the
                         // lock screen, a headset, Auto, Wear). Read before the pause below.
                         val playRequested = player?.playWhenReady == true
@@ -600,10 +652,7 @@ object PlaybackManager {
                 })
 
                 // Restore last played item after controller is ready, unless a book is already being opened
-                if (loading == null) {
-                    val load = Load()
-                    startLoad(load, play = _waitingPlay.value) { restoreLastPlayedItem(appContext, load) }
-                }
+                if (!isLoadingBook) startLoad(_playIntent.value) { restoreLastPlayedItem(appContext, it) }
 
                 // Apply current speed and volume when player is ready
                 mediaController.setPlaybackSpeed(_playbackSpeed.value)
@@ -991,12 +1040,18 @@ object PlaybackManager {
         forceFinished: Boolean = false,
         sought: Boolean = false,
         paused: Boolean = false,
+        unfinishes: Boolean = false,
     ): Job? {
         if (!_isPlaying.value && !paused && !forceFinished && !sought) return null
         val playable = _currentPlayable.value ?: return null
         val item = _currentItem.value?.takeIf { it.uuid == playable.uuid }
         // The current book is in the player but not ready: all there is to read is where it starts
-        if (item != null && _isTransitioning.value) return null
+        if (item != null && _isTransitioning.value) {
+            // A place the listener picks: smart rewind doesn't count from before. Its own seek dates nothing: the book wasn't
+            // heard, and another device's play can still be the newest.
+            if (sought && held.unheard?.wentBack != true) item.lastPlayDate = System.currentTimeMillis()
+            return null
+        }
         val p = player ?: return null
         
         // Safety: Only update if the player is actually on an item in this context
@@ -1019,9 +1074,7 @@ object PlaybackManager {
         item?.lastPlayDate = playedAt
 
         // Never un-finishes the book, as iOS's playback saves don't: Mark as unfinished, the library's Jump to start,
-        // a restart from 0 and another device's newer play do, the last two once it plays
-        val unfinishes = held.unfinishes && _isPlaying.value
-        if (unfinishes) held.unfinishes = false
+        // a restart from 0 and another device's newer play do, the last two once it plays ([unfinishes])
         return scope.launch(Dispatchers.IO) {
             if (unfinishes) getRepository(context).updateItemProgress(playable.uuid, currentPos, isFinished = false)
             else getRepository(context).savePlaybackProgress(playable.uuid, currentPos, reachedEnd, playedAt)
@@ -1034,27 +1087,46 @@ object PlaybackManager {
         player?.volume = volume.coerceIn(0.0f, 1.0f)
     }
 
-    private fun applySmartRewind() {
-        if (lastPauseTime == 0L) return
-        val pauseDuration = (System.currentTimeMillis() - lastPauseTime) / 1000 // in seconds
-        if (pauseDuration < 2) return // No rewind for very short pauses
-
-        val p = player ?: return
-        val wholeBookMs = currentWholeBookMs(p)
+    /**
+     * Where the book in the player goes on from when it was [lastPlayed] at [wholeBookMs]: smart rewind takes it back a
+     * little, by how long ago that was, as on iOS. Asked before the play: after it, the start is heard twice, and a stream
+     * buffers again.
+     */
+    private fun rewound(wholeBookMs: Long, lastPlayed: Long?): Long {
+        if (!smartRewindEnabled || lastPlayed == null) return wholeBookMs
         val chapterStartMs = _currentPlayable.value?.chapterAt(wholeBookMs)?.let { (it.start * 1000).toLong() } ?: 0L
-        val rewindMs = smartRewindMs(pauseDuration, smartRewindLimit, wholeBookMs - chapterStartMs)
-        // The same distance in the controller's own coordinates: it stays inside the chapter, so inside its item
-        if (rewindMs > 0) p.seekTo(p.currentPosition - rewindMs)
-        lastPauseTime = 0
+        val pauseSecs = (System.currentTimeMillis() - lastPlayed) / 1000
+        return wholeBookMs - smartRewindMs(pauseSecs, smartRewindLimit, wholeBookMs - chapterStartMs)
+    }
+
+    /** Takes the book in the player back from [atMs], or from where it is ([rewound]): as a seek by the user, which saves it */
+    private fun goBack(atMs: Long? = null, lastPlayed: Long? = _currentItem.value?.lastPlayDate) {
+        val here = currentWholeBookMs()
+        val to = rewound(atMs ?: here, lastPlayed)
+        if (to != here) seekWholeBook(to)
+    }
+
+    /** Plays the book in the player from [atMs], or from where it is, a little back: only once until it's heard */
+    private fun goBackAndPlay(
+        atMs: Long? = null,
+        lastPlayed: Long? = _currentItem.value?.lastPlayDate,
+        unfinishes: Boolean = held.unheard?.unfinishes == true,
+    ) {
+        val unheard = held.unheard
+        // Before the seek, whose own listener reads it
+        held.stage = Stage.Unheard(isReady = unheard?.isReady != false, wentBack = true, unfinishes = unfinishes)
+        if (atMs != null || unheard?.wentBack != true) goBack(atMs, lastPlayed)
+        player?.play()
     }
 
     /**
-     * How far smart rewind goes back after a pause of [pauseSecs]: never past the start of the chapter
-     * playing (iOS `handleSmartRewind`: `min(rewindTimeMin, timeInChapter, timePassed)`). Back in the
+     * How far smart rewind goes back after a pause of [pauseSecs]: not at all after a very short one, and never past
+     * the start of the chapter playing (iOS `handleSmartRewind`: `min(rewindTimeMin, timeInChapter, timePassed)`). Back in the
      * previous chapter, an end-of-chapter sleep timer would fire again right after a resume.
      * Pure — pinned by SmartRewindTest.
      */
     internal fun smartRewindMs(pauseSecs: Long, limitSecs: Int, timeInChapterMs: Long): Long {
+        if (pauseSecs < 2) return 0L
         val rewindSecs = (pauseSecs / 10 + 2).coerceAtMost(limitSecs.toLong())
         return (rewindSecs * 1000L).coerceAtMost(timeInChapterMs.coerceAtLeast(0L))
     }
@@ -1094,11 +1166,11 @@ object PlaybackManager {
     ) {
         if (autoplay && blockedByStorage()) return
         if (item.uuid == _currentItem.value?.uuid) {
-            val ongoing = loading
+            val ongoing = finding
             // Already loading: that goes on, now to play
             if (ongoing != null && autoplay) {
                 ongoing.showPlayer = showPlayer
-                askedToPlay(byUser = !isAutoplayTransition)
+                askedToPlay(if (isAutoplayTransition) PlayIntent.AUTOPLAY else PlayIntent.USER)
                 return
             }
             // Already playing: just show the player
@@ -1111,19 +1183,19 @@ object PlaybackManager {
         val startsOver =
             shouldRestartFromZero(item.isFinished, fromBeginning, isAutoplayTransition, autoplayRestartFinished, isSyncRestore)
         val shown = if (startsOver) startedOver(item) else item
-        _isTransitioning.value = true
-        // Resolving the book re-seeds the same position once the timeline is known.
-        showAsCurrent(context, shown, positionMs = (shown.currentTime * 1000).toLong())
-
+        val intent = when {
+            !autoplay -> PlayIntent.NONE
+            isAutoplayTransition -> PlayIntent.AUTOPLAY
+            else -> PlayIntent.USER
+        }
         // A play that comes later than a silent load isn't a tap on its book: the player screen stays closed
-        val load = Load(showPlayer = autoplay && showPlayer, unfinishes = startsOver, isAutoplay = isAutoplayTransition)
-        startLoad(load, play = autoplay) {
+        startLoad(intent, showPlayer = autoplay && showPlayer) { load ->
             // Its own row: a caller's can be older, or without the media server it streams from (the widget's, the watch's)
             val book = getRepository(context).getItemById(item.uuid) ?: item
             val processedDir = File(context.filesDir, "Processed")
             if (remoteStreamingBlocked(context, book, processedDir)) {
-                val alerts = _waitingPlay.value
-                giveUpLoad(context, load)
+                val alerts = _playIntent.value.waits
+                giveUpLoad(context)
                 // Same wording as iOS's BPPlayerError.fileMissing — deliberately does NOT suggest
                 // signing in (we don't know whether this user even has a subscription to restore).
                 if (alerts) _playbackError.value =
@@ -1131,7 +1203,7 @@ object PlaybackManager {
                 return@startLoad
             }
             silenceHeldBook()
-            val found = resolveBook(context, book, load)
+            val found = resolveBook(context, book, load, startsOver)
             if (found != null) {
                 connectedPlayer() // a book opened from a widget or a link can be ready before it, as the app starts
                 putInPlayer(load, atNewestPlay(load, found))
@@ -1142,10 +1214,12 @@ object PlaybackManager {
             // action reads as a random error (found in the stable-hostId E2E: a fresh sign-in on a second device
             // auto-loaded a media-server book and alerted before the user touched anything). A real tap on the same
             // book loads it again and surfaces the right dialog then.
-            val alerts = _waitingPlay.value
-            giveUpLoad(context, load)
+            val alerts = _playIntent.value.waits
+            giveUpLoad(context)
             if (alerts) sayItCannotPlay(context, book, load.expiredServerId)
         }
+        // Resolving the book re-seeds the same position once the timeline is known.
+        showAsCurrent(context, shown, positionMs = (shown.currentTime * 1000).toLong())
         if (autoplay && !isAutoplayTransition) restartAutoSleepTimer()
     }
 
@@ -1179,6 +1253,7 @@ object PlaybackManager {
      * paused again: headphones unplugged from now on are told apart from the last time (forgetPlay).
      */
     private fun silenceHeldBook() {
+        finding?.let { if (it.beforeIs == Before.PLAYING) it.beforeIs = Before.SILENCED }
         player?.pause()
     }
 
@@ -1192,40 +1267,40 @@ object PlaybackManager {
         val playable: PlayableItem,
         val files: List<MediaItem>,
         val speed: Float,
-        /** When another device last played it, if it goes on from there: smart rewind counts from then */
-        val playedElsewhereAt: Long? = null,
-    ) {
-        /** The saved whole-book time in the player's coordinates (file + offset). For a single BOOK it's the offset. */
-        val start: BoundTimeline.PlayerPosition
-            get() {
-                val positionMs = (item.currentTime * 1000).toLong()
-                return if (playable.isBoundBook) playable.timeline.toLocal(positionMs) else BoundTimeline.PlayerPosition(0, positionMs)
-            }
-    }
+        /** [Stage.Unheard.unfinishes] */
+        val unfinishes: Boolean,
+    )
+
+    /** A whole-book time in the player's coordinates (file + offset). For a single BOOK it's the offset. */
+    private fun PlayableItem.filePosition(wholeBookMs: Long): BoundTimeline.PlayerPosition =
+        if (isBoundBook) timeline.toLocal(wholeBookMs) else BoundTimeline.PlayerPosition(0, wholeBookMs)
 
     /** Gathers the backing items, back-fills any missing artwork, then builds the playback model. Null: nothing to play. */
-    private suspend fun resolveBook(context: Context, book: LibraryItemEntity, load: Load): ResolvedBook? {
+    private suspend fun resolveBook(context: Context, book: LibraryItemEntity, load: Load, startsOver: Boolean = false): ResolvedBook? {
         val isBound = book.type == com.tortugapower.audiobookplayer.database.entities.ItemType.BOUND
         val processedDir = File(context.filesDir, "Processed")
         val (playable, refreshed) = buildPlayableModel(context, book, isBound, processedDir, load)
         val files = withContext(Dispatchers.IO) { buildMediaItems(playable, processedDir) }.ifEmpty { return null }
-        val item = if (load.unfinishes) startedOver(refreshed) else refreshed
-        return ResolvedBook(item, playable, files, speedFor(context, item))
+        val item = if (startsOver) startedOver(refreshed) else refreshed
+        return ResolvedBook(item, playable, files, speedFor(context, item), unfinishes = startsOver)
     }
 
     /** [found], from where another device last played it if that was after this one. Asked only for somebody who waits for it. */
     private suspend fun atNewestPlay(load: Load, found: ResolvedBook): ResolvedBook {
-        val newer = if (_waitingPlay.value) newerPlay(found.item, load.cloudAnswer) else null
+        val newer = if (_playIntent.value.waits) newerPlay(found.item, load.cloudAnswer) else null
         if (newer == null) return found
         val item = found.item.copy(
             currentTime = newer.currentTime, percentCompleted = LibraryContentsSync.normalizedRemotePercent(newer),
             isFinished = newer.isFinished, lastPlayDate = newer.playedAtMs,
         ).also { it.externalResources = found.item.externalResources }
         val fromStart = shouldRestartFromZero(
-            FinishedPolicy.isAtEnd(newer.currentTime, item.duration), false, load.isAutoplay, autoplayRestartFinished
+            FinishedPolicy.isAtEnd(newer.currentTime, item.duration), false,
+            isAutoplayTransition = _playIntent.value == PlayIntent.AUTOPLAY, autoplayRestartFinished = autoplayRestartFinished,
         )
-        load.unfinishes = fromStart || !newer.isFinished
-        return ResolvedBook(if (fromStart) startedOver(item) else item, found.playable, found.files, found.speed, newer.playedAtMs)
+        return ResolvedBook(
+            if (fromStart) startedOver(item) else item, found.playable, found.files, found.speed,
+            unfinishes = fromStart || !newer.isFinished,
+        )
     }
 
     /**
@@ -1256,27 +1331,25 @@ object PlaybackManager {
      */
     private fun putInPlayer(load: Load, found: ResolvedBook) {
         val p = player ?: return
-        val before = _currentPlayable.value
-        val play = _waitingPlay.value
-        loading = null
-        held = load
-        if (before?.uuid != found.playable.uuid) lastPauseTime = 0 // the book before's pause: this one doesn't rewind for it
-        found.playedElsewhereAt?.let { lastPauseTime = it }
-        _isTransitioning.value = true
+        val play = _playIntent.value.waits
+        val showPlayer = finding?.showPlayer == true
+        load.stage = Stage.Unheard(isReady = false, wentBack = play, unfinishes = found.unfinishes)
         _currentItem.value = found.item
         _currentPlayable.value = found.playable
         // BOUND books expose a whole-book timeline to the session; single books pass through.
         _currentTimeline.value = if (found.playable.isBoundBook) found.playable.timeline else null
+        val savedMs = (found.item.currentTime * 1000).toLong()
+        val positionMs = if (play) rewound(savedMs, found.item.lastPlayDate) else savedMs
         // Whole-book, for the UI: the player isn't ready on it yet
-        _positionMs.value = (found.item.currentTime * 1000).toLong()
+        _positionMs.value = positionMs
         _playbackSpeed.value = found.speed
 
-        val start = found.start
+        val start = found.playable.filePosition(positionMs)
         p.setMediaItems(found.files, start.mediaItemIndex, start.positionMs)
         p.prepare()
         if (play) {
             p.play()
-            if (load.showPlayer) _showPlayerScreen.value = true
+            if (showPlayer) _showPlayerScreen.value = true
         } else {
             // A silent load never plays, as iOS's load(autoplay: false): Media3 keeps playWhenReady from
             // before, on after a book played to its end, so the new book would start by itself.
@@ -1286,13 +1359,17 @@ object PlaybackManager {
         applyVolume(_volumeBoost.value, _playbackVolume.value)
     }
 
-    /** [load] came to nothing. The player still holds the book before: it stays, as on iOS, and plays on if it was. */
-    private suspend fun giveUpLoad(context: Context, load: Load) {
+    /** The book looked for came to nothing. The player still holds the one before: it stays, as on iOS, and plays on if it was. */
+    private suspend fun giveUpLoad(context: Context) {
         _currentPlayable.value?.let { getRepository(context).getItemById(it.uuid) }
             ?.let { showAsCurrent(context, it, positionMs = currentWholeBookMs()) }
-        loading = null
-        _isTransitioning.value = false
-        if (_waitingPlay.value && load.interrupted) player?.play() else setWaitingPlay(false)
+        val left = finding ?: return
+        load = left.before
+        when {
+            !_playIntent.value.waits || left.beforeIs == Before.PAUSED -> setPlayIntent(PlayIntent.NONE)
+            left.beforeIs == Before.SILENCED -> goBackAndPlay()
+            else -> player?.play() // it's playing still, or about to: this one was refused before it was silenced
+        }
     }
 
     /** Makes [item] the book the app shows, at the whole-book [positionMs], and the one it opens with next time */
@@ -1422,7 +1499,7 @@ object PlaybackManager {
     }
 
     /** Nobody wants the play that waits any more: paused, or the player's own pause (headphones unplugged, sound lost) */
-    internal fun forgetPlay() = setWaitingPlay(false)
+    internal fun forgetPlay() = setPlayIntent(PlayIntent.NONE)
 
     /**
      * Every play and pause that reaches the session's player ([com.tortugapower.audiobookplayer.service.BookTimelinePlayer]).
@@ -1435,11 +1512,11 @@ object PlaybackManager {
         }
         if (!fromApp) {
             // Told already, and another app took the sound for a moment: the player asks for it back
-            if (isPlaying.value && !_waitingPlay.value) return true
+            if (isPlaying.value && !_playIntent.value.waits) return true
             askedToPlay() // it tells the player itself, once it's known where from
             return false
         }
-        if (loading == null) setWaitingPlay(false) // the player is told; else it's an earlier play, arriving as another book was asked for
+        if (!isLoadingBook) setPlayIntent(PlayIntent.NONE) // the player is told; else it's an earlier play, arriving as another book was asked for
         return true
     }
 
@@ -1447,52 +1524,51 @@ object PlaybackManager {
      * Somebody asks to play what the app shows. A book still loading plays once it's there. One the player hasn't got (it
      * was refused) or failed on is loaded again, as on iOS: its link can be dead, or its server back or signed in to since.
      */
-    private fun askedToPlay(byUser: Boolean = true) {
+    private fun askedToPlay(by: PlayIntent = PlayIntent.USER) {
         if (isPlaying.value) return
         // As the app starts, before its controller is connected, the last book is still to load
-        if (loading != null || player == null) {
-            setWaitingPlay(true)
+        if (isLoadingBook || player == null) {
+            setPlayIntent(by)
         } else {
             // An empty player told to play would do it with the next book put in it, a sync's too
             val shown = _currentItem.value ?: return
-            if (shown.uuid != _currentPlayable.value?.uuid || held.failed) {
+            if (shown.uuid != _currentPlayable.value?.uuid || load.stage == Stage.Failed) {
                 appContext?.let { playItemByPath(it, shown.uuid, showPlayer = _showPlayerScreen.value) }
                 return
             }
-            playHeldBook(shown)
+            playHeldBook(shown, by)
         }
-        if (byUser) restartAutoSleepTimer()
+        if (by == PlayIntent.USER) restartAutoSleepTimer()
     }
 
     /** Plays [book], which the player holds, from where another device last played it if that was after this one ([newerPlay]) */
-    private fun playHeldBook(book: LibraryItemEntity) {
+    private fun playHeldBook(book: LibraryItemEntity, by: PlayIntent) {
         val p = player ?: return
         // Read before the wait, which shows the player as buffering
         val ended = p.playbackState == Player.STATE_ENDED
         val lastPlayed = book.lastPlayDate
         if (p.playbackState == Player.STATE_IDLE) p.prepare()
-        setWaitingPlay(true)
+        setPlayIntent(by)
         check?.cancel()
         check = scope.launch {
             val newer = newerPlay(book)
-            if (!_waitingPlay.value) return@launch // paused meanwhile: the next play asks again
-            if (newer != null) {
-                moveHeldBook(book, newer.currentTime, newer.isFinished)
-                lastPauseTime = newer.playedAtMs // smart rewind counts from when that device stopped
-            } else if (ended && book.lastPlayDate == lastPlayed) { // not sought meanwhile
-                moveHeldBook(book, book.duration, finished = true)
+            if (!_playIntent.value.waits) return@launch // paused meanwhile: the next play asks again
+            when {
+                newer != null -> playFrom(book, newer.currentTime, newer.isFinished, newer.playedAtMs)
+                // Not sought meanwhile
+                ended && book.lastPlayDate == lastPlayed -> playFrom(book, book.duration, finished = true, lastPlayed)
+                else -> goBackAndPlay()
             }
-            p.play()
         }
     }
 
-    /** Has [book] go on from [at], as a seek by the user, which saves it. Left at its end, it starts over, as on iOS. */
-    private fun moveHeldBook(book: LibraryItemEntity, at: Double, finished: Boolean) {
+    /** Plays [book], which the player holds, from [at], where it was [lastPlayed]. Left at its end, it starts over, as on iOS. */
+    private fun playFrom(book: LibraryItemEntity, at: Double, finished: Boolean, lastPlayed: Long?) {
         val fromStart = FinishedPolicy.isAtEnd(at, book.duration)
-        held.unfinishes = fromStart || !finished
-        book.isFinished = !held.unfinishes
+        val unfinishes = fromStart || !finished
+        book.isFinished = !unfinishes
         SleepTimerManager.rearmEndOfChapter()
-        seekWholeBook(if (fromStart) 0 else (at * 1000).toLong())
+        goBackAndPlay(if (fromStart) 0 else (at * 1000).toLong(), lastPlayed, unfinishes)
     }
 
     /** iOS restarts the last sleep timer when the user plays, a book just picked included; never for an autoplay */
@@ -1510,7 +1586,7 @@ object PlaybackManager {
         // restores on launch and its stale presigned URL resumes just fine for days.
         val found = item?.takeUnless { remoteStreamingBlocked(appContext, it, File(appContext.filesDir, "Processed")) }
             ?.let { resolveBook(appContext, it, load) }
-        if (found == null) return giveUpLoad(appContext, load)
+        if (found == null) return giveUpLoad(appContext)
         val placed = atNewestPlay(load, found)
         putInPlayer(load, placed)
         showAsCurrent(appContext, placed.item, _positionMs.value)
@@ -1523,9 +1599,9 @@ object PlaybackManager {
      */
     fun stopAndUnloadCurrentItem(context: Context) {
         updateProgress(context)
-        loading?.job?.cancel()
+        finding?.job?.cancel()
         check?.cancel()
-        loading = null
+        load = Load(Stage.Empty)
         pause() // stop() keeps playWhenReady, and the next book's play would then change nothing to be told of
         player?.stop()
         player?.clearMediaItems()
@@ -1566,7 +1642,7 @@ object PlaybackManager {
 
     /** Suspends until the load under way, if any, is over: its book in the player, or another tapped. On the main thread. */
     suspend fun awaitLoad() {
-        loading?.job?.join()
+        finding?.job?.join()
     }
 
     private suspend fun connectedPlayer(): Player {
@@ -2024,6 +2100,20 @@ object PlaybackManager {
         player = null
         controllerFuture = null
     }
+}
+
+/** Who wants the book the app shows to play while the player can't be told yet, as iOS's `PlayIntent` */
+enum class PlayIntent {
+    NONE,
+
+    /** From any surface: the app, the notification, headphones, the car, the widget, the watch */
+    USER,
+
+    /** Going on to the next book by itself */
+    AUTOPLAY;
+
+    /** Whether a play waits */
+    val waits: Boolean get() = this != NONE
 }
 
 /**

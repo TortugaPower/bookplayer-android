@@ -25,6 +25,7 @@ import org.robolectric.Shadows.shadowOf
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -39,6 +40,9 @@ abstract class BookLoadRig {
 
     private val server = MockWebServer()
     private val held = ConcurrentHashMap<String, CountDownLatch>()
+
+    /** How long the server takes to start sending a book's file, in ms: a bad connection */
+    @Volatile protected var fileDelay = 0L
     private val asked = ConcurrentHashMap<String, AtomicInteger>()
 
     /** Books whose file the server refuses, and ones whose session on it is over */
@@ -65,6 +69,7 @@ abstract class BookLoadRig {
                 if (path.endsWith("/file/1")) {
                     return if (book in refused) MockResponse().setResponseCode(403)
                     else MockResponse().setBody(Buffer().write(PlaybackTestApp.streamedSound))
+                        .setHeadersDelay(fileDelay, TimeUnit.MILLISECONDS)
                 }
                 request.requestUrl!!.queryParameter("uuid")?.let { uuid ->
                     asked.getOrPut("cloud:$uuid") { AtomicInteger() }.incrementAndGet()
@@ -136,13 +141,10 @@ abstract class BookLoadRig {
         return places
     }
 
-    /**
-     * [places] are [at], and then 30 s back from where the sound had got to: Robolectric's goes on in steps of 131.1 s, and
-     * a busy machine can hear one before the rewind.
-     */
-    protected fun assertRewound(at: Long, places: List<Long>) {
-        assertEquals("$places", listOf(at, 30_000L), listOf(places.first(), (at - places.last()).mod(131_100L)))
-        assertEquals("$places", 2, places.size)
+    /** Off, a book that ends stays: Robolectric's sound can bring a short one there in seconds */
+    protected fun autoplay(on: Boolean) {
+        runBlocking { PlaybackSettingsManager.setAutoplayLibrary(app.context, on) }
+        app.idle(200)
     }
 
     protected fun smartRewind(on: Boolean) {

@@ -22,7 +22,7 @@ import org.robolectric.annotation.Config
 class LoadPlayTest : BookLoadRig() {
 
     @Test fun aPlayWhileABookLoadsIsForThatBook() {
-        start(lastPlayed = null, streamed = listOf("tapped-twice", "paused-and-played", "synced", "synced-headset", "skipped", "finished")) {
+        start(lastPlayed = null, streamed = listOf("tapped-twice", "paused-and-played", "synced", "synced-headset", "synced-tapped", "skipped", "finished")) {
             runBlocking { app.database.libraryDao().run { updateItem(getItemById("finished")!!.copy(currentTime = 990.0, isFinished = true)) } }
         }
 
@@ -52,8 +52,10 @@ class LoadPlayTest : BookLoadRig() {
         assertEquals(1, timesAsked("paused-and-played"))
         player.setShowPlayer(false)
 
-        // Another device's last book is loading, silently, when the listener presses play
-        for ((uuid, play) in listOf<Pair<String, () -> Unit>>("synced" to { player.togglePlayPause() }, "synced-headset" to { press() })) {
+        // Another device's last book is loading, silently, when the listener presses play, or taps it in the search
+        for ((uuid, play) in listOf<Pair<String, () -> Unit>>(
+            "synced" to { player.togglePlayPause() }, "synced-headset" to { press() }, "synced-tapped" to { app.play("synced-tapped") },
+        )) {
             listenTo(playing = false)
             val before = row("local")
             hold(uuid)
@@ -63,7 +65,7 @@ class LoadPlayTest : BookLoadRig() {
             play()
             answer(uuid)
             assertTrue("$uuid plays", loadedToPlay(uuid))
-            assertFalse("the player screen stays closed: nobody tapped the book", player.showPlayerScreen.value)
+            assertEquals("the player screen opens only for a tap: $uuid", uuid == "synced-tapped", player.showPlayerScreen.value)
             assertEquals("the book before is as it was", before, row("local"))
         }
 

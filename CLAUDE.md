@@ -189,11 +189,14 @@ browserdrop/               # standalone library (no :core/:app deps), package co
   `COMMAND_GET_TIMELINE` from it, since media3 can leave it on a playlist that isn't the session's
   (ANDROID-BOOKPLAYER-Q, `docs/crash-repro.md`). `PlaybackManager.player` answers one item at index 0: read chapters and
   files from `currentPlayable`, and seek by whole-book position. Other controllers (Android Auto) keep the playlist.
-- **While a book loads, the player still holds the one before.** `PlaybackManager.currentItem` is the book shown,
-  `currentPlayable` the one in the player, and `waitingPlay` says somebody asked to play and the player isn't told yet:
-  it's read when the load ends, and a pause from anywhere forgets it. Every play and pause of the session goes through
-  `PlaybackManager.onSessionPlayWhenReady` (`BookTimelinePlayer`), and the app's own through `play`/`pause`: never call
-  them on `player` directly. Tests: `Load*Test`, `LaunchLoadTest` (`BookLoadRig`), each class in a sandbox of its own.
+- **`PlaybackManager`'s load and play state is two values**, as iOS's `ItemLoad` and `PlayIntent`: the `Stage` of the load of the
+  book shown, and `playIntent`, who asked to play while the player isn't told yet. A new fact goes into one of them, never
+  into a flag beside them. Media3 keeps the rest (buffering, ready, playWhenReady).
+- **While a book is looked for (`Stage.Finding`), the player still holds the one before.** `currentItem` is the book shown,
+  `currentPlayable` the one in the player. `playIntent` is read when the load ends, and a pause from anywhere forgets it.
+  Every play and pause of the session goes through `PlaybackManager.onSessionPlayWhenReady` (`BookTimelinePlayer`), and the
+  app's own through `play`/`pause`: never call them on `player` directly. Tests: `Load*Test`, `LaunchLoadTest`
+  (`BookLoadRig`), each class in a sandbox of its own.
 - **A play first asks the server where the book was last played** (`PlaybackManager.newerPlay`, iOS's play-time check): every
   play the user asks for, from any surface, and autoplay into the next book. It waits 2 s at most, moves only to a strictly
   newer play, and writes nothing: the play that follows saves the place. A load nobody waits for doesn't ask.
