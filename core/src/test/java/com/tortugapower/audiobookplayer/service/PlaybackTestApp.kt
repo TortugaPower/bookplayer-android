@@ -21,16 +21,21 @@ import com.tortugapower.audiobookplayer.database.entities.ExternalResourceEntity
 import com.tortugapower.audiobookplayer.database.entities.ItemType
 import com.tortugapower.audiobookplayer.database.entities.LibraryItemEntity
 import com.tortugapower.audiobookplayer.logic.ExternalServiceUtils
+import com.tortugapower.audiobookplayer.logic.MediaServerSessions
+import com.tortugapower.audiobookplayer.logic.MediaServerStreams
 import com.tortugapower.audiobookplayer.logic.PlaybackManager
 import com.tortugapower.audiobookplayer.logic.PlaybackSettingsManager
 import com.tortugapower.audiobookplayer.logic.StorageMonitor
 import com.tortugapower.audiobookplayer.network.NetworkConstants
 import com.tortugapower.audiobookplayer.repository.LibraryRepository
 import com.tortugapower.audiobookplayer.repository.RoomLibraryRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertTrue
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowSystemClock
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -67,6 +72,16 @@ class PlaybackTestApp {
         val room = RoomLibraryRepository(context, database.libraryDao())
         object : LibraryRepository by room {
             override suspend fun isCloudSyncActive() = syncs
+
+            // The app gives a media server 5 real seconds. A test that holds its answer back can take longer on a slow machine.
+            override suspend fun externalStreamUrlsFor(
+                items: List<LibraryItemEntity>, onLookup: ((MediaServerStreams.Lookup) -> Unit)?,
+            ) = withContext(Dispatchers.IO) {
+                MediaServerStreams.lookUp(items, database.libraryDao(), MediaServerSessions.shared(context), timeoutMs = 120_000)
+                    .also { onLookup?.invoke(it) }.urls
+            }
+            override suspend fun externalStreamUrlFor(item: LibraryItemEntity) = externalStreamUrlsFor(listOf(item), null)[item.uuid]
+
             override suspend fun replaceChaptersForBook(bookUuid: String, chapters: List<ChapterEntity>) {
                 if (diskIsFull) throw SQLiteFullException()
                 room.replaceChaptersForBook(bookUuid, chapters)
@@ -135,7 +150,7 @@ class PlaybackTestApp {
     fun loaded() = PlaybackManager.player?.currentMediaItem?.mediaId
     fun isPlaying(uuid: String) = loaded() == uuid && PlaybackManager.player?.playbackState == Player.STATE_READY
 
-    /** The app's main thread and its clock, with the time its other threads need. Sound plays hundreds of times faster. */
+    /** The app's main thread and its clock, which the sound plays by ([SteadyAudioTrack]), with the time its other threads need */
     fun idle(ms: Long, until: () -> Boolean = { false }): Boolean {
         val end = System.currentTimeMillis() + ms
         while (System.currentTimeMillis() < end) {
@@ -150,6 +165,12 @@ class PlaybackTestApp {
     fun pass(ms: Long) = repeat((ms / 10).toInt()) {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
         Thread.sleep(5)
+    }
+
+    /** [ms] for the player and the other threads alone: what they tell the app waits until its main thread goes on */
+    fun passBehindTheApp(ms: Long) = repeat((ms / 10).toInt()) {
+        ShadowSystemClock.advanceBy(Duration.ofMillis(10))
+        Thread.sleep(10)
     }
 
     fun waitUntil(what: String, condition: () -> Boolean) =

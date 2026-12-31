@@ -31,8 +31,6 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * The real player ([PlaybackTestApp]) with a media server that answers about a book when the test says so. "local" is
  * downloaded, every book in [start]'s list is on the server, at 700 s.
- *
- * A test asks whether the player was told to play, not whether it sounds: Robolectric's sound can stop for good.
  */
 abstract class BookLoadRig {
     protected val app = PlaybackTestApp()
@@ -67,6 +65,7 @@ abstract class BookLoadRig {
                 val book = path.substringAfter("/api/items/", "").substringBefore('/')
                     .ifEmpty { request.requestUrl!!.queryParameter("relativePath").orEmpty().substringBefore('/') }
                 if (path.endsWith("/file/1")) {
+                    held["$book/file"]?.await()
                     return if (book in refused) MockResponse().setResponseCode(403)
                     else MockResponse().setBody(Buffer().write(PlaybackTestApp.streamedSound))
                         .setHeadersDelay(fileDelay, TimeUnit.MILLISECONDS)
@@ -141,7 +140,7 @@ abstract class BookLoadRig {
         return places
     }
 
-    /** Off, a book that ends stays: Robolectric's sound can bring a short one there in seconds */
+    /** Off, a book that ends stays */
     protected fun autoplay(on: Boolean) {
         runBlocking { PlaybackSettingsManager.setAutoplayLibrary(app.context, on) }
         app.idle(200)
@@ -178,6 +177,7 @@ abstract class BookLoadRig {
         assertFalse("the book before is silent", toldToPlay())
     }
 
+    /** Has the server hold its answer about a book, or about its file ("uuid/file"), until [letAnswer] */
     protected fun hold(uuid: String) {
         held[uuid] = CountDownLatch(1)
     }
@@ -190,9 +190,7 @@ abstract class BookLoadRig {
         app.idle(1_500)
     }
 
-    /** Waits for the book to be heard. On a new sound track: Robolectric's can stop for good after a jump. */
     protected fun waitUntilHeard() {
-        app.service.real.run { stop(); prepare() }
         app.waitUntil("it's heard") { app.service.real.isPlaying }
         app.idle(100)
     }

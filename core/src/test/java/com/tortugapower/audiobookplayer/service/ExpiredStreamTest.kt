@@ -78,7 +78,7 @@ class ExpiredStreamTest {
 
         // Added before Home moved, so at another address. While its session is over, it's the sign-in that's missing…
         assertEquals(listOf("1 added-before-it-moved"), alertsAfterPlaying("added-before-it-moved"))
-        // …and signed in again, it plays from there. Seen as it starts: the sound runs ahead, and it may be over in a moment
+        // …and signed in again, it plays from there
         signedIn = true
         app.play("added-before-it-moved")
         app.waitUntil("it plays") { app.isPlaying("added-before-it-moved") }
