@@ -66,7 +66,7 @@ internal enum class PlayerListPlacement {
         /** The window height under which it's short (the Material compact-height bucket, the player's own cutoff) */
         const val SHORT_WINDOW_DP = 480f
 
-        /** Under this width, the player above the fold stacks: the artwork beside the controls would crush them */
+        /** Under this width, the player always stacks: the artwork beside the controls would crush them */
         const val SIDE_BY_SIDE_MIN_WIDTH_DP = 600f
 
         /** [foldIsVertical] is null when the window has no fold; [windowHeightDp] is the whole window's */

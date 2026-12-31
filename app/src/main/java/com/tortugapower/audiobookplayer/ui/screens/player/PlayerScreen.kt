@@ -97,6 +97,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
@@ -531,10 +532,10 @@ fun PlayerScreen(
                 // and re-attached the shared controller's video surface (black-frame flash, plus
                 // a dispose-order race that could leave the fresh surface cleared). A single slot
                 // keeps the view, its surface, and the captured blur alive across toggles.
-                // The player's pieces, stacked (the phone's player) or side by side (above the lists on a
+                // The player's pieces, stacked or side by side (a phone in landscape, or above the lists on a
                 // half-open foldable, iOS's L pose); each is placed once in either layout.
-                // On a foldable the artwork still changes place: fullscreen leaves the split, and a posture change
-                // swaps beside / side by side. As movable content it carries its PlayerView along instead.
+                // The artwork still changes place: rotating a phone swaps the layouts, and so does a foldable's
+                // posture; fullscreen leaves them. As movable content it carries its PlayerView along instead.
                 val artworkContent: @Composable (availableHeight: Dp?) -> Unit = { availableHeight ->
                     PlayerArtwork(
                         player = player,
@@ -755,14 +756,16 @@ fun PlayerScreen(
                         lists = { PlayerListPanel(viewModel = viewModel, absolutePosition = position) }
                     )
                 } else {
-                    playerPane(
-                        configuration.screenHeightDp.dp,
+                    // Not the configuration's width: up to Android 14 it leaves the bars out, so a small phone falls short
+                    val window = LocalWindowInfo.current.containerSize
+                    val sideBySide = with(density) {
                         PlayerListPlacement.playerSideBySide(
                             fold.placement,
-                            playerWidthDp = configuration.screenWidthDp.toFloat(),
-                            windowHeightDp = configuration.screenHeightDp.toFloat()
+                            playerWidthDp = window.width.toDp().value,
+                            windowHeightDp = window.height.toDp().value
                         )
-                    )
+                    }
+                    playerPane(configuration.screenHeightDp.dp, sideBySide)
                 }
             }
         }
