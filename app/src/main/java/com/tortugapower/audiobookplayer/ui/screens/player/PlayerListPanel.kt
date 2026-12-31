@@ -69,6 +69,12 @@ internal enum class PlayerListPlacement {
         /** Under this width, the player always stacks: the artwork beside the controls would crush them */
         const val SIDE_BY_SIDE_MIN_WIDTH_DP = 600f
 
+        /**
+         * The window height under which the player alone goes side by side: stacked, not even its smallest artwork fits
+         * with the controls. A phone at Android's smallest display size is ~485 dp in landscape; tablets start at 600.
+         */
+        const val SIDE_BY_SIDE_MAX_HEIGHT_DP = 560f
+
         /** [foldIsVertical] is null when the window has no fold; [windowHeightDp] is the whole window's */
         fun of(foldIsVertical: Boolean?, halfOpened: Boolean, windowHeightDp: Float): PlayerListPlacement = when {
             foldIsVertical == null -> NONE
@@ -84,7 +90,7 @@ internal enum class PlayerListPlacement {
          * without the artwork. [windowHeightDp] is the whole window's.
          */
         fun playerSideBySide(placement: PlayerListPlacement, playerWidthDp: Float, windowHeightDp: Float): Boolean =
-            (placement == BELOW || windowHeightDp < SHORT_WINDOW_DP) && playerWidthDp >= SIDE_BY_SIDE_MIN_WIDTH_DP
+            (placement == BELOW || windowHeightDp < SIDE_BY_SIDE_MAX_HEIGHT_DP) && playerWidthDp >= SIDE_BY_SIDE_MIN_WIDTH_DP
     }
 }
 

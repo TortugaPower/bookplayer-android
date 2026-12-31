@@ -54,6 +54,7 @@ class PlayerListPlacementTest {
     fun `alone, the player goes side by side on a phone in landscape`() {
         assertTrue(PlayerListPlacement.playerSideBySide(PlayerListPlacement.NONE, playerWidthDp = 914f, windowHeightDp = 411f))
         assertTrue(PlayerListPlacement.playerSideBySide(PlayerListPlacement.NONE, playerWidthDp = 640f, windowHeightDp = 360f)) // small phone
+        assertTrue(PlayerListPlacement.playerSideBySide(PlayerListPlacement.NONE, playerWidthDp = 1076f, windowHeightDp = 484f)) // smallest display size
         assertTrue(PlayerListPlacement.playerSideBySide(PlayerListPlacement.NONE, playerWidthDp = 1005f, windowHeightDp = 411f)) // Z Flip
     }
 
@@ -61,6 +62,7 @@ class PlayerListPlacementTest {
     fun `alone, the player stacks in portrait, on a tablet and in a short, narrow split screen`() {
         assertFalse(PlayerListPlacement.playerSideBySide(PlayerListPlacement.NONE, playerWidthDp = 411f, windowHeightDp = 914f))
         assertFalse(PlayerListPlacement.playerSideBySide(PlayerListPlacement.NONE, playerWidthDp = 1280f, windowHeightDp = 800f))
+        assertFalse(PlayerListPlacement.playerSideBySide(PlayerListPlacement.NONE, playerWidthDp = 960f, windowHeightDp = 600f)) // small tablet
         assertFalse(PlayerListPlacement.playerSideBySide(PlayerListPlacement.NONE, playerWidthDp = 411f, windowHeightDp = 440f))
     }
 }
