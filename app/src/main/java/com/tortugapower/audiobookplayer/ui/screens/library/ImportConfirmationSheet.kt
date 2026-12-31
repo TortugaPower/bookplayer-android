@@ -220,8 +220,7 @@ private fun ImportConfirmationListItem(row: ImportConfirmationRow, onRemove: () 
             Text(
                 text = row.title,
                 color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 16.sp,
-                maxLines = 1
+                fontSize = 16.sp
             )
             if (row.subtitle != null) {
                 Text(
