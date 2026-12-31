@@ -226,7 +226,7 @@ class MediaServerSessionsTest {
         assertEquals("known from then on", 3, web.requestCount)
     }
 
-    /** A copy of the server on another machine has its id, and its users', but not its later sign-ins */
+    /** A copy of the server on another machine has its id, and its users', but not its later sign-ins. Or it's another device */
     @Test fun `a refused Jellyfin token whose replacement is refused too is a session that's over`() = runBlocking {
         val copy = saveJellyfin("copy", "old")
         saveJellyfin("home", "new")
@@ -234,7 +234,7 @@ class MediaServerSessionsTest {
         assertNotNull(expired(copy))
 
         assertEquals(2, web.requestCount)
-        assertEquals("the one that works there keeps its own", "new", tokens()["home"])
+        assertEquals("each keeps its own: it may be good elsewhere", mapOf("copy" to "old", "home" to "new"), tokens())
     }
 
     @Test fun `a refused Jellyfin token with no other to try is a session that's over`() = runBlocking {

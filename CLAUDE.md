@@ -380,8 +380,9 @@ browserdrop/               # standalone library (no :core/:app deps), package co
     - When the person is known (a saved row to sign in to again, one of the account's servers), theirs is saved right away,
       without a password, and nobody else's is offered. At a typed address the method screen offers `Continue as …` first.
     - A password sign-in is never written into the other rows: it was tried, and breaks a copied server's. A row takes
-      another's token only once its own was refused with a 401, the first time it's used (`MediaServerSessions`), and goes
-      on without asking. If that one is refused too, the session is over. Never after a 403: that's not about the token.
+      another's token only once its own was refused with a 401 and the other one worked (`MediaServerSessions`), and goes on
+      without asking. If that one is refused too, the session is over and the row keeps its own: away from home the 401 can
+      be another device's. Never after a 403: that's not about the token.
     - Removing an address ends the session only when no other saved server has its token (`SyncedMediaServers.drop`).
     - A missing `stableId` (a row signed in to before 1.1.3) is filled in as the library opens.
     - AudiobookShelf keeps a session per row: its refresh token works once.

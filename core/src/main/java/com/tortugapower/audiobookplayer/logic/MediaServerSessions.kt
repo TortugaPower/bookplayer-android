@@ -56,9 +56,30 @@ class MediaServerSessions(val servers: ExternalServerRepository) {
         return try {
             request(server)
         } catch (e: SessionExpiredException) {
-            // Another address's token is no answer to a 403, and would take the place of a good one
-            if (server.type == ExternalServiceType.JELLYFIN && !e.tokenRefused) throw SessionExpiredException(serverId)
+            if (server.type == ExternalServiceType.JELLYFIN) return sendWithAnotherToken(server, e, request)
             request(ready(serverId, refused = server.token))
+        }
+    }
+
+    /**
+     * Sends a Jellyfin request [refused] with a 401 once more, with the token of another of the server's addresses: signing
+     * in again there ended this one's (Jellyfin keeps one per user and device). It's saved in this row only once it works. A
+     * copy of the server on another machine has its id and refuses it, and away from home the 401 can be another device's,
+     * with this row's own token still good. A 403 says nothing of the token.
+     */
+    private suspend fun <T> sendWithAnotherToken(
+        server: ExternalServerEntity,
+        refused: SessionExpiredException,
+        request: suspend (ExternalServerEntity) -> T,
+    ): T {
+        if (!refused.tokenRefused) throw SessionExpiredException(server.id)
+        val now = servers.getServerById(server.id) ?: throw IOException("The media server isn't saved any more")
+        // Another request found it, or it was signed in to again, meanwhile
+        if (now.token != server.token) return request(now)
+        val other = ExternalServiceUtils.otherAddresses(servers.allServers.first(), server).find { it.token != server.token }
+            ?: throw SessionExpiredException(server.id)
+        return request(server.copy(token = other.token)).also {
+            servers.updateServer(server.id) { saved -> if (saved.token == server.token) saved.copy(token = other.token) else saved }
         }
     }
 
@@ -103,7 +124,8 @@ class MediaServerSessions(val servers: ExternalServerRepository) {
         val server = servers.getServerById(serverId) ?: throw IOException("The media server isn't saved any more")
         val timeLeft = claim(server.token, "exp")?.let { it - System.currentTimeMillis() } ?: Long.MAX_VALUE
         val works = server.token != refused && timeLeft > 0
-        if (works && (server.refreshToken == null || timeLeft >= REFRESH_MARGIN_MS)) return server
+        if (server.refreshToken == null) return if (works) server else throw SessionExpiredException(serverId)
+        if (works && timeLeft >= REFRESH_MARGIN_MS) return server
         return try {
             refreshed(server)
         } catch (e: IOException) {
@@ -135,7 +157,7 @@ class MediaServerSessions(val servers: ExternalServerRepository) {
         val server = servers.getServerById(asked.id) ?: throw IOException("The media server isn't saved any more")
         // Renewed, or signed in to again, after the caller read it
         if (server.token != asked.token) return server
-        val spent = server.refreshToken ?: return withOtherAddressToken(server) ?: throw SessionExpiredException(server.id)
+        val spent = server.refreshToken ?: throw SessionExpiredException(server.id)
         val pair = AudiobookshelfService().refreshSession(server)
         val saved = servers.updateServer(server.id) { now ->
             when {
@@ -147,17 +169,6 @@ class MediaServerSessions(val servers: ExternalServerRepository) {
         } ?: throw IOException("The media server isn't saved any more")
         if (saved.refreshToken == null) throw SessionExpiredException(server.id)
         return saved
-    }
-
-    /**
-     * [server], whose token was refused, with the one of another of its addresses: signing in again there ended this one's
-     * (Jellyfin keeps one per user and device). Only this row gets it, and the request says whether it works: a copy of the
-     * server on another machine has the same id, and refuses it. Null when there's no other to try.
-     */
-    private suspend fun withOtherAddressToken(server: ExternalServerEntity): ExternalServerEntity? {
-        if (server.type != ExternalServiceType.JELLYFIN) return null
-        val other = ExternalServiceUtils.otherAddresses(servers.allServers.first(), server).find { it.token != server.token } ?: return null
-        return servers.updateServer(server.id) { now -> if (now.token == server.token) now.copy(token = other.token) else now }
     }
 
     companion object {
