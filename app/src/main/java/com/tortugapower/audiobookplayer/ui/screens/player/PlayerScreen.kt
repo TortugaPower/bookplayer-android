@@ -94,6 +94,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.paneTitle
@@ -148,6 +149,7 @@ fun PlayerScreen(
     val isTransitioning by viewModel.isTransitioning.collectAsStateWithLifecycle()
     val showPlayerScreen by PlaybackManager.showPlayerScreen.collectAsStateWithLifecycle()
     val playPauseFocusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
 
     // Use the item's saved time as the initial value when the item changes
     var position by remember(currentItem?.uuid) {
@@ -182,6 +184,8 @@ fun PlayerScreen(
 
     LaunchedEffect(showPlayerScreen, screenHeightPx) {
         if (showPlayerScreen) {
+            // Search's keyboard would stay up, over the player's controls
+            focusManager.clearFocus()
             offsetY.animateTo(0f, tween(400))
             try {
                 playPauseFocusRequester.requestFocus()
