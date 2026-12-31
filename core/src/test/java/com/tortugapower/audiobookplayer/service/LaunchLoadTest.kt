@@ -48,8 +48,9 @@ class LaunchLoadTest : BookLoadRig() {
         assertEquals("from the newest play of any device: the server was asked", 1, timesAsked("cloud:last"))
         assertEquals("last", player.currentItem.value?.uuid)
         assertFalse("without opening the player", player.showPlayerScreen.value)
-        assertTrue("from that device's place: ${player.currentWholeBookMs()}", player.currentWholeBookMs() >= 790_000)
-        // Where it lands isn't checked: the player isn't open to a seek yet, and the skip is lost
-        assertTrue("the skip came once it was loaded", skipped)
+        // The skip comes before the player has opened the book
+        assertTrue("skipped", skipped)
+        val at = player.currentWholeBookMs()
+        assertTrue("from that device's place, 30 s on: $at", at in 827_000..835_000)
     }
 }

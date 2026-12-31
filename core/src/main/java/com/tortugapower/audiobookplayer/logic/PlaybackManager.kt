@@ -1783,7 +1783,9 @@ object PlaybackManager {
             }
             // CHAPTER windows: the session seeks the whole-book position itself. A window index would count from the
             // window this controller last received, and the session's may have moved since (ChapterQueueWindow).
-            pendingWholeBookSeek.isPendingFor(playable) || controllerChapterIndex(p) != null ->
+            // So does the first book after a start until it's open (the widget's skip): the controller drops a seek then.
+            pendingWholeBookSeek.isPendingFor(playable) || controllerChapterIndex(p) != null ||
+                !p.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) ->
                 seekWholeBookInSession(p, playable, wholeBookMs.coerceIn(0L, timeline.totalDurationMs))
             // WHOLE_BOOK window (BOUND book context) or single-book passthrough: the window is whole-book.
             else -> {
