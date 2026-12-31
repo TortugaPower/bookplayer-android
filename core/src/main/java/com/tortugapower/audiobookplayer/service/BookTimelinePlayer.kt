@@ -247,7 +247,7 @@ class BookTimelinePlayer(
     /**
      * Seek the wrapped player to a whole-book position, whatever windows the session presents. The app's own
      * controller seeks this way in chapter context (MediaPlaybackService's SEEK_WHOLE_BOOK), so its seeks never
-     * depend on which window it last received.
+     * depend on which window it last received, and before the book is open, when it can't seek itself.
      */
     fun seekWholeBook(wholeBookMs: Long) {
         val timeline = playableFlow.value?.timeline

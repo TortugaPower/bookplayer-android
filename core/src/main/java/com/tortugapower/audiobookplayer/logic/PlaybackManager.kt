@@ -1764,9 +1764,9 @@ object PlaybackManager {
      * space the session currently exposes:
      *  - BOUND + book context: the session is a single whole-book window, so seek the whole-book ms
      *    directly (BookTimelinePlayer maps it back to the right sub-book).
-     *  - BOUND + chapter context: the session passes the per-file playlist through, so map to
-     *    (sub-book index, per-item offset) here.
+     *  - chapter context: the session shows chapters, and seeks the whole-book position itself.
      *  - single BOOK: position is already whole-book.
+     *  - not open yet: the session seeks ([dropsSeeksUntilOpen]).
      * The service's media-button handler seeks the real ExoPlayer directly via
      * [seekRelativeAcrossChapters] instead (it bypasses the session).
      */
@@ -1783,9 +1783,7 @@ object PlaybackManager {
             }
             // CHAPTER windows: the session seeks the whole-book position itself. A window index would count from the
             // window this controller last received, and the session's may have moved since (ChapterQueueWindow).
-            // So does the first book after a start until it's open (the widget's skip): the controller drops a seek then.
-            pendingWholeBookSeek.isPendingFor(playable) || controllerChapterIndex(p) != null ||
-                !p.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) ->
+            pendingWholeBookSeek.isPendingFor(playable) || controllerChapterIndex(p) != null || dropsSeeksUntilOpen(p) ->
                 seekWholeBookInSession(p, playable, wholeBookMs.coerceIn(0L, timeline.totalDurationMs))
             // WHOLE_BOOK window (BOUND book context) or single-book passthrough: the window is whole-book.
             else -> {
@@ -1794,6 +1792,14 @@ object PlaybackManager {
             }
         }
     }
+
+    /**
+     * Whether the controller would drop a seek without a word: in the first book after a start, until the player has
+     * opened it (the widget's skip comes then). Once it's open, a book that still can't be sought in (a raw .aac) must
+     * not be: ExoPlayer would take it back to its start.
+     */
+    private fun dropsSeeksUntilOpen(p: Player): Boolean =
+        held.unheard?.isReady == false && !p.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
 
     /**
      * Have the session seek [targetMs] whole-book ([MediaPlaybackService.APP_ACTION_SEEK_WHOLE_BOOK]), reading

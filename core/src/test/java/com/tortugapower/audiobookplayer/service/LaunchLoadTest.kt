@@ -50,7 +50,7 @@ class LaunchLoadTest : BookLoadRig() {
         assertFalse("without opening the player", player.showPlayerScreen.value)
         // The skip comes before the player has opened the book
         assertTrue("skipped", skipped)
-        val at = player.currentWholeBookMs()
+        val at = app.service.real.currentPosition
         assertTrue("from that device's place, 30 s on: $at", at in 827_000..835_000)
     }
 }
