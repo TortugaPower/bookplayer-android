@@ -10,6 +10,7 @@ import com.tortugapower.audiobookplayer.network.ExternalService
 import com.tortugapower.audiobookplayer.network.PendingServer
 import com.tortugapower.audiobookplayer.network.ProbeResult
 import com.tortugapower.audiobookplayer.network.QuickConnectCapable
+import com.tortugapower.audiobookplayer.network.SessionExpiredException
 import com.tortugapower.audiobookplayer.network.SharedSignInCapable
 import com.tortugapower.audiobookplayer.logic.JellyfinQuickConnect
 import java.io.IOException
@@ -26,7 +27,8 @@ class JellyfinService : ExternalService, QuickConnectCapable, SharedSignInCapabl
     private fun getApi(url: String, headers: Map<String, String>? = null): JellyfinApi {
         val sanitizedUrl = ExternalServiceUtils.sanitizeUrl(url)
 
-        val okHttpClientBuilder = OkHttpClient.Builder()
+        // One connection pool, as AudiobookshelfService's: a server's addresses are asked on every progress push (serverIdAt)
+        val okHttpClientBuilder = baseHttpClient.newBuilder()
         ExternalServiceUtils.sanitizeCustomHeaders(headers)?.forEach { (key, value) ->
             okHttpClientBuilder.addInterceptor(Interceptor { chain ->
                 val original = chain.request()
@@ -127,6 +129,16 @@ class JellyfinService : ExternalService, QuickConnectCapable, SharedSignInCapabl
         }
     }
 
+    override suspend fun serverIdAt(url: String, headers: Map<String, String>?): String? {
+        return try {
+            getApi(url, headers).getPublicSystemInfo().body()?.id
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     // MARK: - Quick Connect
 
     override fun quickConnect(url: String, headers: Map<String, String>?): JellyfinQuickConnect =
@@ -176,7 +188,7 @@ class JellyfinService : ExternalService, QuickConnectCapable, SharedSignInCapabl
     override suspend fun getLibraries(url: String, token: String, headers: Map<String, String>?): List<com.tortugapower.audiobookplayer.network.ExternalLibraryInfo> {
         val api = getApi(url, headers)
         val response = api.getUserViews(getAuthHeader(token))
-        if (response.code() == 401 || response.code() == 403) throw com.tortugapower.audiobookplayer.network.SessionExpiredException()
+        if (response.code() == 401 || response.code() == 403) throw SessionExpiredException(tokenRefused = response.code() == 401)
         if (!response.isSuccessful || response.body() == null) {
             val errorMsg = "Jellyfin API error fetching views: ${response.code()} ${response.message()}"
             android.util.Log.e("JellyfinService", errorMsg)
@@ -204,7 +216,7 @@ class JellyfinService : ExternalService, QuickConnectCapable, SharedSignInCapabl
         // The ids travel in the query string — chunk so a whole-folder import can't overflow the URL.
         ids.chunked(HYDRATION_CHUNK).forEach { chunk ->
             val response = api.getItemsByIds(authHeader, chunk.joinToString(","))
-            if (response.code() == 401 || response.code() == 403) throw com.tortugapower.audiobookplayer.network.SessionExpiredException()
+            if (response.code() == 401 || response.code() == 403) throw SessionExpiredException(tokenRefused = response.code() == 401)
             if (!response.isSuccessful || response.body() == null) {
                 throw Exception("Jellyfin API error fetching items: ${response.code()} ${response.message()}")
             }
@@ -252,7 +264,7 @@ class JellyfinService : ExternalService, QuickConnectCapable, SharedSignInCapabl
                 }
                 com.tortugapower.audiobookplayer.network.LibraryResult(items, body.totalRecordCount)
             } else if (response.code() == 401 || response.code() == 403) {
-                throw com.tortugapower.audiobookplayer.network.SessionExpiredException()
+                throw SessionExpiredException(tokenRefused = response.code() == 401)
             } else {
                 val errorMsg = "Jellyfin API error: ${response.code()} ${response.message()}"
                 android.util.Log.e("JellyfinService", errorMsg)
@@ -283,6 +295,8 @@ class JellyfinService : ExternalService, QuickConnectCapable, SharedSignInCapabl
     }
 
     companion object {
+        private val baseHttpClient by lazy { OkHttpClient() }
+
         private const val HYDRATION_CHUNK = 100
 
         private fun getDeviceId(): String {

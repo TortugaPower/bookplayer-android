@@ -91,8 +91,10 @@ data class ExternalLibraryInfo(
  * the user must sign in again to the server saved as [serverId]. Never thrown from [ExternalService.connect]
  * (pre-save sign-in failures stay [ConnectionResult.Failure], matching iOS). An [IOException], so that it can
  * come out of an OkHttp call or a player's data source.
+ *
+ * [tokenRefused] is false for a 403, which says nothing of the token: a user kept out at this hour, a proxy in front.
  */
-class SessionExpiredException(val serverId: Long? = null) : IOException("Session expired")
+class SessionExpiredException(val serverId: Long? = null, val tokenRefused: Boolean = true) : IOException("Session expired")
 
 /**
  * What a server told us it can do, so the UI only offers sign-in methods that can actually work.
@@ -166,6 +168,9 @@ interface QuickConnectCapable {
 interface SharedSignInCapable {
     /** The id of the user [token] belongs to at [url]. Null when it can't be used there: refused, or no answer. */
     suspend fun userIdFor(url: String, token: String, headers: Map<String, String>?): String?
+
+    /** The id of the server at [url], asked without a token: it can be anybody's. Null when none answers. */
+    suspend fun serverIdAt(url: String, headers: Map<String, String>?): String?
 }
 
 /**

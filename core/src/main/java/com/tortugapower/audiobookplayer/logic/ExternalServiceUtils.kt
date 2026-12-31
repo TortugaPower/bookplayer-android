@@ -125,19 +125,31 @@ object ExternalServiceUtils {
     }
 
     /**
-     * The servers among [servers] to ask for a book with this [hostId], in order: the one saved at its address, with any
-     * other of the same ABS user's, which is that server at another of its addresses (user ids are random).
+     * The servers among [servers] to ask for a book with this [hostId], in order: its own ([serverForHost]), then that
+     * one at its [otherAddresses].
      *
-     * With none saved there, every ABS server (iOS `candidates(at:)`): its own moved, or the book was added at another of
-     * its addresses. Item ids are random too, so only the server that has the book knows it. Never Jellyfin's: it makes
+     * With none of its own saved, every ABS server (iOS `candidates(at:)`): its own moved, or the book was added at another
+     * of its addresses. Item ids are random, so only the server that has the book knows it. Never Jellyfin's: it makes
      * them from the files' paths, and two servers can share one.
      */
     fun candidates(servers: List<ExternalServerEntity>, type: ExternalServiceType, hostId: String?): List<ExternalServerEntity> {
         val saved = serverForHost(servers, type, hostId)
-        if (type != ExternalServiceType.AUDIOBOOKSHELF) return listOfNotNull(saved)
-        val all = servers.filter { it.type == type }
-        return if (saved == null) all else listOf(saved) + all.filter { it.id != saved.id && it.userId != null && it.userId == saved.userId }
+            ?: return if (type == ExternalServiceType.AUDIOBOOKSHELF) servers.filter { it.type == type } else emptyList()
+        return listOf(saved) + otherAddresses(servers, saved)
     }
+
+    /**
+     * The rows among [servers] of [server] at another of its addresses, signed in to as the same user: a book sent to
+     * somebody else's would be on their account. ABS tells no id of its own, but its user ids are random.
+     */
+    fun otherAddresses(servers: List<ExternalServerEntity>, server: ExternalServerEntity): List<ExternalServerEntity> =
+        servers.filter {
+            it.id != server.id && it.type == server.type && when (server.type) {
+                ExternalServiceType.AUDIOBOOKSHELF -> it.userId != null && it.userId == server.userId
+                ExternalServiceType.JELLYFIN -> it.stableId != null && it.stableId.equals(server.stableId, ignoreCase = true) &&
+                    ExternalServerUpsert.isSameAccount(it, server.userId, server.username)
+            }
+        }
 
     /**
      * The one of the account's servers not signed in to here to connect for a book with this [hostId]: the one at its

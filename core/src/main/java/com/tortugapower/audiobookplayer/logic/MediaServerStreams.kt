@@ -11,8 +11,10 @@ import com.tortugapower.audiobookplayer.database.entities.LibraryItemEntity
 import com.tortugapower.audiobookplayer.network.ExternalService
 import com.tortugapower.audiobookplayer.network.ExternalServiceFactory
 import com.tortugapower.audiobookplayer.network.SessionExpiredException
+import com.tortugapower.audiobookplayer.network.SharedSignInCapable
 import com.tortugapower.audiobookplayer.network.StreamFile
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flow
@@ -29,6 +31,8 @@ import java.util.concurrent.ConcurrentHashMap
  * raw audio only per file: its item download is a zip for any book stored in a folder, and a file's id is
  * its inode, which changes whenever the file is replaced. So its files are asked for each time
  * ([ExternalService.getStreamFiles]) and never stored.
+ *
+ * A Jellyfin server saved here at several addresses is asked at which it answers now ([answering]), and the URL is there.
  *
  * A book plays from the media-server link that owns it ([owner]): its own, or, for a book inside a
  * streamed volume, the volume's. Items sharing an owner cost one lookup together.
@@ -89,6 +93,8 @@ object MediaServerStreams {
         // Servers that timed out, couldn't be reached or rejected the token: their other items would fail
         // the same way, one wait each (a folder of single books is one lookup per book).
         val given = ConcurrentHashMap<Long, Answer>()
+        // Where each Jellyfin server at several addresses answers, by its rows: asked once too. Empty: nowhere.
+        val answeringAt = mutableMapOf<Set<Long>, List<ExternalServerEntity>>()
         for ((owner, allMembers) in membersByOwner.values) {
             // A volume has no file of its own: asked for itself, there's nothing to look up.
             val members = allMembers.filterNot { it.uuid == owner.item.uuid && owner.item.type == ItemType.BOUND }
@@ -96,7 +102,16 @@ object MediaServerStreams {
             val type = ExternalServiceUtils.serviceTypeFor(owner.resource.providerName) ?: continue
             val hostId = owner.resource.hostId
             val isItsOwn = ExternalServiceUtils.serverForHost(saved, type, hostId) != null
-            val answer = firstWithFiles(ExternalServiceUtils.candidates(saved, type, hostId), isItsOwn) { server ->
+            var candidates = ExternalServiceUtils.candidates(saved, type, hostId)
+            if (isAtSeveralAddresses(candidates)) {
+                val there = answeringAt.getOrPut(candidates.map { it.id }.toSet()) {
+                    val service = serviceFor(type) as SharedSignInCapable
+                    listOfNotNull(withTimeoutOrNull(timeoutMs) { answering(candidates, service).firstOrNull() })
+                }
+                // With no answer it's the first's, as if it were the only one: its request says what's wrong
+                candidates = there.ifEmpty { candidates.take(1) }
+            }
+            val answer = firstWithFiles(candidates, isItsOwn) { server ->
                 given[server.id] ?: ask(server, owner.resource.providerId, sessions, serviceFor(type), timeoutMs)
                     .also { if (it is Answer.Expired || it is Answer.Unreachable) given[server.id] = it }
             }
@@ -135,6 +150,22 @@ object MediaServerStreams {
         }
         return Lookup(urls, expiredServerId, noFile, unreachable, serverMissing)
     }
+
+    /**
+     * Whether [candidates] are one Jellyfin server at several addresses, where a request goes only once it's known which of
+     * them is that server now ([answering]). An AudiobookShelf's are asked for the book itself: no other has its id.
+     */
+    fun isAtSeveralAddresses(candidates: List<ExternalServerEntity>): Boolean =
+        candidates.size > 1 && candidates.first().type == ExternalServiceType.JELLYFIN
+
+    /**
+     * The ones of [addresses], all one server's, where it answers, each as it does. Asked at once, and without the token:
+     * on somebody else's network the address at home is another device's.
+     */
+    fun answering(addresses: List<ExternalServerEntity>, service: SharedSignInCapable): Flow<ExternalServerEntity> =
+        addresses.map { server ->
+            flow { if (service.serverIdAt(server.url, server.customHeaders).equals(server.stableId, ignoreCase = true)) emit(server) }
+        }.merge()
 
     /** What a server answered about an item */
     private sealed interface Answer {

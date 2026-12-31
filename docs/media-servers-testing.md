@@ -110,8 +110,16 @@ works until it expires, so wait that long before expecting the alert (steps 12 a
     the password. Continue signs in without a password, both libraries open, and Dashboard → Devices lists this phone once.
 31. On B, signed in at one, tap Sign In on the other: it goes straight in. With B signed in as another user, it asks for
     the password.
-32. Revoke the token server-side, open one address and sign in with the password. Then open the other: its alert's Sign In
-    goes straight in.
+32. Revoke the token server-side, open one address and sign in with the password. Then open the other: it opens, with no
+    alert.
 33. Remove one: the other still opens. Remove that one too: the phone is gone from Dashboard → Devices.
 34. A copy of the server on another port, made before signing in: adding it asks for the password.
 35. AudiobookShelf at two addresses: each asks for its own sign-in.
+36. With the LAN address saved first, stream a book at home, then turn the Wi-Fi off. Once it stops, Play goes on from the
+    outside address, another book plays from there too, and the progress reaches Jellyfin. Back home, the next play is from
+    the LAN.
+37. Queue several downloads at home and turn the Wi-Fi off during the first: it goes on from where it was, and the others
+    follow.
+38. Stop the server: Play says so as with one address. Listen to a downloaded book of it meanwhile: its progress reaches
+    Jellyfin once the server is back.
+39. Remove one of the two: the question doesn't say its books stop playing. For the last one it does.

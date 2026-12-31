@@ -289,6 +289,7 @@
     <string name="media_servers_info_button_description">Info</string>
     <string name="media_servers_remove_title">Retirer %1$s ?</string>
     <string name="media_servers_remove_message_everywhere">Il sera retiré de tous vos appareils. Les livres diffusés depuis ce serveur ne pourront plus être lus tant que vous ne l\'aurez pas ajouté à nouveau.</string>
+    <string name="media_servers_remove_message_other_address">Il sera retiré de tous vos appareils.</string>
     <string name="media_servers_remove_message">Les livres diffusés depuis ce serveur ne pourront plus être lus tant que vous ne l\'aurez pas ajouté à nouveau.</string>
     <string name="media_servers_delete_button_description">Supprimer</string>
     <string name="media_servers_anonymous_username">Anonyme</string>

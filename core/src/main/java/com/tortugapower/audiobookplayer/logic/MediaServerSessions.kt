@@ -5,6 +5,7 @@ import com.google.gson.JsonParser
 import com.tortugapower.audiobookplayer.core.CoreContext
 import com.tortugapower.audiobookplayer.database.AppDatabase
 import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
+import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
 import com.tortugapower.audiobookplayer.network.ExternalServiceFactory
 import com.tortugapower.audiobookplayer.network.SessionExpiredException
 import com.tortugapower.audiobookplayer.network.services.AudiobookshelfService
@@ -30,7 +31,8 @@ import java.util.Base64
  * An AudiobookShelf sign-in is a session since 2.26.0, and nothing else from 3.0.0: an access token that lasts an hour
  * by default, and a refresh token (30 days, 7 before 2.31.0) that buys the next pair, once. Both live in the server's
  * row ([ExternalServerEntity.token], [ExternalServerEntity.refreshToken]). Jellyfin's token and an older
- * AudiobookShelf's don't expire: they come with no refresh token, and go out as they are.
+ * AudiobookShelf's don't expire: they come with no refresh token, and go out as they are. A Jellyfin one that's refused
+ * is replaced by the one of the server's other address, when it's saved here at two.
  *
  * One instance for the whole process ([shared]), since a refresh token sent twice can end the session.
  */
@@ -53,7 +55,9 @@ class MediaServerSessions(val servers: ExternalServerRepository) {
         val server = ready(serverId)
         return try {
             request(server)
-        } catch (_: SessionExpiredException) {
+        } catch (e: SessionExpiredException) {
+            // Another address's token is no answer to a 403, and would take the place of a good one
+            if (server.type == ExternalServiceType.JELLYFIN && !e.tokenRefused) throw SessionExpiredException(serverId)
             request(ready(serverId, refused = server.token))
         }
     }
@@ -62,10 +66,15 @@ class MediaServerSessions(val servers: ExternalServerRepository) {
      * The saved server [url] is on, or null for any other URL. A cloud link must go out bare: S3 refuses a request that
      * carries a second authorization. Two servers can share a host (a proxy's subpaths), so the longest address wins.
      */
-    suspend fun serverFor(url: String): ExternalServerEntity? =
-        servers.allServers.first()
-            .filter { url.startsWith(ExternalServiceUtils.sanitizeUrl(it.url)) }
+    suspend fun serverFor(url: String): ExternalServerEntity? {
+        val saved = servers.allServers.first()
+        val server = saved.filter { url.startsWith(ExternalServiceUtils.sanitizeUrl(it.url)) }
             .maxByOrNull { ExternalServiceUtils.sanitizeUrl(it.url).length }
+        if (server?.type != ExternalServiceType.JELLYFIN) return server
+        // Two users can be signed in to at one address: a book goes with the one it was looked up for
+        return ExternalServiceUtils.candidates(saved, server.type, ExternalServiceUtils.stableHostId(server))
+            .find { ExternalServiceUtils.sanitizeUrl(it.url) == ExternalServiceUtils.sanitizeUrl(server.url) } ?: server
+    }
 
     /** The headers for a request to [url] sent now, for a reader that takes them ready-made. Null as [serverFor]. */
     suspend fun headersFor(url: String): Map<String, String>? =
@@ -94,8 +103,7 @@ class MediaServerSessions(val servers: ExternalServerRepository) {
         val server = servers.getServerById(serverId) ?: throw IOException("The media server isn't saved any more")
         val timeLeft = claim(server.token, "exp")?.let { it - System.currentTimeMillis() } ?: Long.MAX_VALUE
         val works = server.token != refused && timeLeft > 0
-        if (server.refreshToken == null) return if (works) server else throw SessionExpiredException(serverId)
-        if (works && timeLeft >= REFRESH_MARGIN_MS) return server
+        if (works && (server.refreshToken == null || timeLeft >= REFRESH_MARGIN_MS)) return server
         return try {
             refreshed(server)
         } catch (e: IOException) {
@@ -127,7 +135,7 @@ class MediaServerSessions(val servers: ExternalServerRepository) {
         val server = servers.getServerById(asked.id) ?: throw IOException("The media server isn't saved any more")
         // Renewed, or signed in to again, after the caller read it
         if (server.token != asked.token) return server
-        val spent = server.refreshToken ?: throw SessionExpiredException(server.id)
+        val spent = server.refreshToken ?: return withOtherAddressToken(server) ?: throw SessionExpiredException(server.id)
         val pair = AudiobookshelfService().refreshSession(server)
         val saved = servers.updateServer(server.id) { now ->
             when {
@@ -139,6 +147,17 @@ class MediaServerSessions(val servers: ExternalServerRepository) {
         } ?: throw IOException("The media server isn't saved any more")
         if (saved.refreshToken == null) throw SessionExpiredException(server.id)
         return saved
+    }
+
+    /**
+     * [server], whose token was refused, with the one of another of its addresses: signing in again there ended this one's
+     * (Jellyfin keeps one per user and device). Only this row gets it, and the request says whether it works: a copy of the
+     * server on another machine has the same id, and refuses it. Null when there's no other to try.
+     */
+    private suspend fun withOtherAddressToken(server: ExternalServerEntity): ExternalServerEntity? {
+        if (server.type != ExternalServiceType.JELLYFIN) return null
+        val other = ExternalServiceUtils.otherAddresses(servers.allServers.first(), server).find { it.token != server.token } ?: return null
+        return servers.updateServer(server.id) { now -> if (now.token == server.token) now.copy(token = other.token) else now }
     }
 
     companion object {

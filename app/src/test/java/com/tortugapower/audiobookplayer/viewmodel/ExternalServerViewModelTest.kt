@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.tortugapower.audiobookplayer.R
 import com.tortugapower.audiobookplayer.database.AppDatabase
 import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
@@ -102,6 +103,36 @@ class ExternalServerViewModelTest {
         assertEquals(server, repository.getServerById(server.id))
     }
 
+    /** Its books only stop playing when no other row of the same server and user is left */
+    @Test fun `the question before a removal says what stops`() = runTest(dispatcher) {
+        fun row(url: String, userId: String?, type: ExternalServiceType = ExternalServiceType.JELLYFIN) = ExternalServerEntity(
+            name = "Home", type = type, url = url, username = "gianni", token = "t", userId = userId, stableId = "guid".takeIf { type == ExternalServiceType.JELLYFIN },
+        )
+        val vm = ExternalServerViewModel(repository, syncedServers)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.servers.collect {} }
+        suspend fun asked(vararg rows: ExternalServerEntity): Int? {
+            repository.allServers.first().forEach { repository.deleteServer(it) }
+            val first = rows.map { it.copy(id = repository.saveServer(it)) }.first()
+            advanceUntilIdle()
+            return vm.removalMessage(first)
+        }
+        val home = row("http://192.168.1.10:8096", "u1")
+        val abs = row("http://192.168.1.10:13378", "u1", ExternalServiceType.AUDIOBOOKSHELF)
+
+        val stops = R.string.media_servers_remove_message_everywhere
+        assertEquals(stops, asked(home))
+        assertEquals("another user's", stops, asked(home, row("https://jf.example.com", "u2")))
+        assertEquals("another server's", stops, asked(abs, row("https://abs.example.com", "u2", ExternalServiceType.AUDIOBOOKSHELF)))
+        val playsOn = R.string.media_servers_remove_message_other_address
+        assertEquals(playsOn, asked(home, row("https://jf.example.com", "u1")))
+        assertEquals(playsOn, asked(abs, row("https://abs.example.com", "u1", ExternalServiceType.AUDIOBOOKSHELF)))
+
+        // The address is here twice, so it only goes from this phone
+        val oldSignIn = home.copy(userId = "before-the-server-was-set-up-again")
+        assertEquals(R.string.media_servers_remove_message, asked(home, oldSignIn))
+        assertEquals("nothing to say", null, asked(home, oldSignIn, row("https://jf.example.com", "u1")))
+    }
+
     @Test fun `the account's other servers are listed apart, and leave with the ones removed here`() = runTest(dispatcher) {
         val here = saved()
         syncedServers.put(here)
@@ -111,11 +142,11 @@ class ExternalServerViewModelTest {
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.servers.collect {} }
         advanceUntilIdle()
         assertEquals(listOf("Work" to 0L), vm.offered.value.map { it.name to it.id })
-        assertEquals(true, vm.removesEverywhere(here))
+        assertEquals(R.string.media_servers_remove_message_everywhere, vm.removalMessage(here))
         // The server was set up again there, and the sign-in to the old one is still beside the new one
         val again = repository.saveServer(here.copy(id = 0, userId = "new"))
         advanceUntilIdle()
-        assertEquals(false, vm.removesEverywhere(here))
+        assertEquals(R.string.media_servers_remove_message, vm.removalMessage(here))
         repository.deleteServer(repository.getServerById(again)!!)
         advanceUntilIdle()
 

@@ -116,6 +116,26 @@ class ServerResolutionTest {
         assertEquals("https://jf.example.com", ExternalServiceUtils.stableHostId(withoutGuid))
     }
 
+    // --- the servers to ask for a book ---
+
+    /** Its first saved row, and that server's other addresses with the same user signed in: anybody else's is another account */
+    @Test fun `a Jellyfin book's servers are its own at each address of the same user`() {
+        fun row(id: Long, stableId: String?, userId: String?, username: String?, type: ExternalServiceType = ExternalServiceType.JELLYFIN) =
+            ExternalServerEntity(id = id, name = "s", type = type, url = "https://$id.example.com", stableId = stableId, userId = userId, username = username)
+        fun asked(hostId: String, vararg rows: ExternalServerEntity) =
+            ExternalServiceUtils.candidates(rows.toList(), ExternalServiceType.JELLYFIN, hostId).map { it.id }
+        val home = row(1, "GUID", "u1", "Gianni")
+
+        assertEquals(listOf(1L, 3L), asked("guid", home, row(2, "guid", "u2", "gianni"), row(3, "guid", "u1", "renamed")))
+        assertEquals("saved before the app kept user ids", listOf(1L, 2L), asked("guid", home, row(2, "guid", null, " gianni "), row(3, "guid", null, "ana")))
+        assertEquals("another server", listOf(1L), asked("guid", home, row(2, "other", "u1", "Gianni"), row(3, null, "u1", "Gianni")))
+        assertEquals("another service", listOf(1L), asked("guid", home, row(2, "guid", "u1", "Gianni", ExternalServiceType.AUDIOBOOKSHELF)))
+        // Without an id nothing says which other rows are the same server
+        assertEquals(listOf(1L), asked("https://1.example.com", home.copy(stableId = null), row(2, null, "u1", "Gianni")))
+        assertEquals("a book that carries its address", listOf(2L, 1L), asked("https://2.example.com", home, row(2, "guid", "u1", "Gianni")))
+        assertEquals("never a guess", emptyList<Long>(), asked("another", home))
+    }
+
     // --- the connect-your-server prompt decision ---
 
     private val home = "http://192.168.1.10:13378"

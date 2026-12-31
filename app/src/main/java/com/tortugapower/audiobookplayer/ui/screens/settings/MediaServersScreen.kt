@@ -2,6 +2,7 @@
 
 package com.tortugapower.audiobookplayer.ui.screens.settings
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -109,7 +110,7 @@ fun MediaServersScreen(
         RemoveServerDialog(
             server = server,
             address = addressOf(server),
-            everywhere = viewModel.removesEverywhere(server),
+            message = viewModel.removalMessage(server),
             onRemove = {
                 viewModel.removeServer(server)
                 removing = null
@@ -431,21 +432,19 @@ fun ServerInfoSheet(
     }
 }
 
-/** Asks before a server is removed, from the account's other devices too when [everywhere] */
+/** Asks before a server is removed, with what that does ([ExternalServerViewModel.removalMessage]) */
 @Composable
 fun RemoveServerDialog(
     server: ExternalServerEntity,
     address: String?,
-    everywhere: Boolean,
+    @StringRes message: Int?,
     onRemove: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(id = R.string.media_servers_remove_title, address ?: server.name.ifBlank { server.url })) },
-        text = {
-            Text(stringResource(id = if (everywhere) R.string.media_servers_remove_message_everywhere else R.string.media_servers_remove_message))
-        },
+        text = message?.let { { Text(stringResource(id = it)) } },
         confirmButton = {
             TextButton(onClick = onRemove) {
                 Text(stringResource(id = R.string.common_remove), color = MaterialTheme.colorScheme.error)

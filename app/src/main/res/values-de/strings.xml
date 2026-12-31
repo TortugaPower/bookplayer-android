@@ -289,6 +289,7 @@
     <string name="media_servers_info_button_description">Info</string>
     <string name="media_servers_remove_title">%1$s entfernen?</string>
     <string name="media_servers_remove_message_everywhere">Der Server wird von allen Ihren Geräten entfernt. Bücher, die von ihm gestreamt werden, lassen sich erst wieder abspielen, wenn Sie ihn erneut hinzufügen.</string>
+    <string name="media_servers_remove_message_other_address">Der Server wird von allen Ihren Geräten entfernt.</string>
     <string name="media_servers_remove_message">Bücher, die von diesem Server gestreamt werden, lassen sich erst wieder abspielen, wenn Sie ihn erneut hinzufügen.</string>
     <string name="media_servers_delete_button_description">Löschen</string>
     <string name="media_servers_anonymous_username">Anonym</string>

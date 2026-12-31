@@ -287,6 +287,7 @@
     <string name="media_servers_info_button_description">信息</string>
     <string name="media_servers_remove_title">移除 %1$s？</string>
     <string name="media_servers_remove_message_everywhere">它将从您的所有设备中移除。在您重新添加之前，从该服务器串流的书籍将无法播放。</string>
+    <string name="media_servers_remove_message_other_address">它将从您的所有设备中移除。</string>
     <string name="media_servers_remove_message">在您重新添加之前，从该服务器串流的书籍将无法播放。</string>
     <string name="media_servers_delete_button_description">删除</string>
     <string name="media_servers_anonymous_username">匿名</string>

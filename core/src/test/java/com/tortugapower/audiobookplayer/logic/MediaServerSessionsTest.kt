@@ -7,10 +7,12 @@ import com.tortugapower.audiobookplayer.database.AppDatabase
 import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
 import com.tortugapower.audiobookplayer.network.SessionExpiredException
+import com.tortugapower.audiobookplayer.network.services.JellyfinService
 import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -198,6 +200,79 @@ class MediaServerSessionsTest {
         assertTrue(abs.refreshes.isEmpty())
         abs.accessToken = "legacy"
         assertEquals("one that never expires goes out as it is", "legacy", send(id))
+    }
+
+    // MARK: - a Jellyfin server saved at several addresses
+
+    /** A row of the Jellyfin that's at [address] too, which [abs] stands in for: only [AbsTestServer.accessToken] is good */
+    private suspend fun saveJellyfin(address: String, token: String, userId: String = "u1") = servers.saveServer(
+        ExternalServerEntity(name = address, type = ExternalServiceType.JELLYFIN, url = web.url("/$address").toString(), token = token, stableId = "guid", userId = userId)
+    )
+
+    private suspend fun tokens() = servers.allServers.first().associate { it.name to it.token }
+
+    /** Signing in again at one address ended the sign-in of the others */
+    @Test fun `a refused Jellyfin token is replaced by the other address's, in that row only`() = runBlocking {
+        abs.accessToken = "new"
+        val home = saveJellyfin("home", "old")
+        saveJellyfin("outside", "new")
+        saveJellyfin("tunnel", "old")
+
+        assertEquals("new", send(home))
+
+        assertEquals(mapOf("home" to "new", "outside" to "new", "tunnel" to "old"), tokens())
+        assertEquals(2, web.requestCount)
+        send(home)
+        assertEquals("known from then on", 3, web.requestCount)
+    }
+
+    /** A copy of the server on another machine has its id, and its users', but not its later sign-ins */
+    @Test fun `a refused Jellyfin token whose replacement is refused too is a session that's over`() = runBlocking {
+        val copy = saveJellyfin("copy", "old")
+        saveJellyfin("home", "new")
+
+        assertNotNull(expired(copy))
+
+        assertEquals(2, web.requestCount)
+        assertEquals("the one that works there keeps its own", "new", tokens()["home"])
+    }
+
+    @Test fun `a refused Jellyfin token with no other to try is a session that's over`() = runBlocking {
+        abs.accessToken = "new"
+        val home = saveJellyfin("home", "old")
+        saveJellyfin("outside", "old")
+        saveJellyfin("theirs", "new", userId = "u2")
+
+        assertEquals(home, expired(home)!!.serverId)
+
+        assertEquals(1, web.requestCount)
+        assertEquals(mapOf("home" to "old", "outside" to "old", "theirs" to "new"), tokens())
+    }
+
+    /** AudiobookShelf's rows each have a session of their own */
+    @Test fun `an AudiobookShelf's refused token isn't replaced by its other address's`() = runBlocking {
+        val home = save("legacy", refreshToken = null)
+        val outside = save(good, url = web.url("/outside").toString())
+        for (id in listOf(home, outside)) servers.updateServer(id) { it.copy(userId = "u1") }
+
+        assertEquals(home, expired(home)!!.serverId)
+
+        assertEquals("legacy", servers.getServerById(home)!!.token)
+    }
+
+    /** Jellyfin keeps a user out at the hours a parent set, and an access proxy anybody, with a good token */
+    @Test fun `a Jellyfin 403 doesn't cost the row its token`() = runBlocking {
+        val home = saveJellyfin("home", "good")
+        saveJellyfin("outside", "old")
+        web.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest) = MockResponse().setResponseCode(403)
+        }
+
+        val error = runCatching { sessions.send(home) { JellyfinService().getLibraries(it.url, it.token!!) } }.exceptionOrNull()
+
+        assertEquals("said as ever", home, (error as SessionExpiredException).serverId)
+        assertEquals("good", tokens()["home"])
+        assertEquals(1, web.requestCount)
     }
 
     // ABS ends the session of a refresh_token cookie before the header's: with two accounts, the other one's.

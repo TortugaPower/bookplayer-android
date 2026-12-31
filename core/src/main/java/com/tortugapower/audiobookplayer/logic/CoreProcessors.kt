@@ -16,6 +16,7 @@ import com.tortugapower.audiobookplayer.model.ArtworkResponse
 import com.tortugapower.audiobookplayer.network.S3Transfer
 import com.tortugapower.audiobookplayer.network.NetworkClient
 import com.tortugapower.audiobookplayer.network.SessionExpiredException
+import com.tortugapower.audiobookplayer.network.services.JellyfinService
 import com.tortugapower.audiobookplayer.network.throwIfCoded
 import com.tortugapower.audiobookplayer.repository.RoomSyncTaskRepository
 import com.tortugapower.audiobookplayer.repository.SyncTaskRepository
@@ -27,7 +28,9 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import java.io.File
 import java.io.FileOutputStream
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
 
 class FetchContentsProcessor(
@@ -382,7 +385,12 @@ class DownloadFileProcessor(
         val payloadUrl = (payload["remoteURL"] as? String).orEmpty()
         val isLegacyAbsItemUrl = owner?.let { ExternalServiceUtils.serviceTypeFor(it.resource.providerName) } == ExternalServiceType.AUDIOBOOKSHELF &&
             LEGACY_ABS_ITEM_DOWNLOAD.containsMatchIn(payloadUrl)
-        var remoteURL = payloadUrl.takeUnless { isLegacyAbsItemUrl }.orEmpty()
+        // A Jellyfin server at several addresses may answer at another by now: queued at home, it goes on outside
+        val queuedAt = owner?.let { sessions.serverFor(payloadUrl) }
+        val asksWhere = queuedAt != null && MediaServerStreams.isAtSeveralAddresses(
+            ExternalServiceUtils.candidates(sessions.servers.allServers.first(), queuedAt.type, owner.resource.hostId)
+        )
+        var remoteURL = payloadUrl.takeUnless { isLegacyAbsItemUrl || asksWhere }.orEmpty()
         if (remoteURL.isEmpty() && owner != null) {
             val lookup = lookUpFile(taskId) ?: return false
             if (taskId in lookup.noFile) return failedForGood(taskId, title, "the server has no file for it")
@@ -1079,28 +1087,37 @@ class ExternalUpdateProcessor(
         val servers = sessions.servers.allServers.first()
         val candidates = ExternalServiceUtils.candidates(servers, type, hostIdStr)
         val isItsOwn = ExternalServiceUtils.serverForHost(servers, type, hostIdStr) != null
+        // A Jellyfin server's only where it's the one that answers: another device there can say it took the progress
+        val asked = if (MediaServerStreams.isAtSeveralAddresses(candidates)) {
+            MediaServerStreams.answering(candidates, JellyfinService())
+        } else {
+            candidates.asFlow()
+        }
         var isGone = false
+        val done = mutableListOf<Boolean>()
         // The one that has the item takes it: any other AudiobookShelf answers 404 and changes nothing
-        val done = candidates.map { server ->
+        val taken = asked.firstOrNull { server ->
             try {
                 val response = sessions.send(server.id) { ready ->
                     push(ready, providerId, currentTime, percentCompleted, lastPlayDate)
                         .also { if (it.code() == 401) throw SessionExpiredException(ready.id) }
                 }
-                if (response.isSuccessful) return true
+                if (response.isSuccessful) return@firstOrNull true
                 isGone = isGone || response.code() == 404
-                handleResponse(providerName, response)
+                done += handleResponse(providerName, response)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SessionExpiredException) {
                 // Signing in again takes the user: the next flush after it carries the position
                 Log.e("ExternalUpdateProcessor", "🛑 The $providerName session is over — discarding task")
-                true
+                done += true
             } catch (e: Exception) {
                 Log.e("ExternalUpdateProcessor", "💥 Exception updating progress: ${e.message}", e)
-                false
+                done += false
             }
+            false
         }
+        if (taken != null) return true
         if (!isItsOwn) {
             // Server was removed by the user, or none here is known to have the book: retried until one that may not
             // even have it answers, the task might never end (iOS too)
@@ -1108,8 +1125,8 @@ class ExternalUpdateProcessor(
             return true
         }
         // Gone from its own server at one address, the item is gone, though another may not answer. Else the answer of the
-        // server at the book's address
-        return isGone || done.first()
+        // server at the book's address, or at the first that answered. None did: sent again later.
+        return isGone || done.firstOrNull() == true
     }
 
     private suspend fun push(
@@ -1128,7 +1145,7 @@ class ExternalUpdateProcessor(
                     playedPercentage = percentCompleted * 100.0,
                     lastPlayedDate = lastPlayDate?.let { java.time.Instant.ofEpochMilli(it).toString() }
                 )
-                val authHeader = com.tortugapower.audiobookplayer.network.services.JellyfinService.getAuthHeader(token)
+                val authHeader = JellyfinService.getAuthHeader(token)
                 retrofit.create(com.tortugapower.audiobookplayer.network.services.JellyfinApi::class.java)
                     .updateUserData(authHeader, providerId, requestBody)
             }

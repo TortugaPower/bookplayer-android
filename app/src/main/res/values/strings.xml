@@ -527,6 +527,7 @@
     <string name="media_servers_info_button_description">Info</string>
     <string name="media_servers_remove_title">Remove %1$s?</string>
     <string name="media_servers_remove_message_everywhere">It will be removed from all your devices. Books that stream from it won\'t play until you add it again.</string>
+    <string name="media_servers_remove_message_other_address">It will be removed from all your devices.</string>
     <string name="media_servers_remove_message">Books that stream from it won\'t play until you add it again.</string>
     <string name="media_servers_delete_button_description">Delete</string>
     <string name="media_servers_anonymous_username">Anonymous</string>
