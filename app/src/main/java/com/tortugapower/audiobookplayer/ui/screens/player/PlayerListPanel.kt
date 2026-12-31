@@ -78,12 +78,13 @@ internal enum class PlayerListPlacement {
         }
 
         /**
-         * Whether the player above the lists lays out side by side (iOS PlayerView), artwork beside the controls. Only
-         * with the width for both: on an iPhone Duo or Pixel Fold the player's half is wide and short, but a flip
-         * phone's (~411 x 450 dp) is about square, so there it stacks, without the artwork, as a phone in landscape.
+         * Whether the player lays out side by side (iOS PlayerView), artwork beside the controls: where it's short, on
+         * a phone in landscape or above the lists. Only with the width for both: on an iPhone Duo or Pixel Fold the
+         * player's half is wide and short, but a flip phone's (~411 x 450 dp) is about square, so there it stacks,
+         * without the artwork. [windowHeightDp] is the whole window's.
          */
-        fun playerSideBySide(placement: PlayerListPlacement, playerWidthDp: Float): Boolean =
-            placement == BELOW && playerWidthDp >= SIDE_BY_SIDE_MIN_WIDTH_DP
+        fun playerSideBySide(placement: PlayerListPlacement, playerWidthDp: Float, windowHeightDp: Float): Boolean =
+            (placement == BELOW || windowHeightDp < SHORT_WINDOW_DP) && playerWidthDp >= SIDE_BY_SIDE_MIN_WIDTH_DP
     }
 }
 
@@ -184,7 +185,9 @@ internal fun PlayerFoldSplit(
         }
     } else {
         val paneHeight = with(density) { (firstPx - statusTop).coerceAtLeast(0).toDp() }
-        val sideBySide = PlayerListPlacement.playerSideBySide(fold.placement, with(density) { window.width.toDp() }.value)
+        val sideBySide = with(density) {
+            PlayerListPlacement.playerSideBySide(fold.placement, window.width.toDp().value, window.height.toDp().value)
+        }
         Column(modifier = Modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier

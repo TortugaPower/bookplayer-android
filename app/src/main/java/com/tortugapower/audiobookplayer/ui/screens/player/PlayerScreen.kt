@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -105,6 +106,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.unit.dp
@@ -488,6 +490,8 @@ fun PlayerScreen(
                         Modifier
                             .statusBarsPadding()
                             .navigationBarsPadding()
+                            // In landscape the camera is at a side, where there may be no bar
+                            .displayCutoutPadding()
                     }
                 )
         ) {
@@ -648,9 +652,8 @@ fun PlayerScreen(
                     )
                 }
 
-                // The player's own height: its side's when split, else the screen's, as before. [sideBySide]: the
-                // player sits above the lists, as short as a phone in landscape, so the artwork goes beside the
-                // controls instead of being dropped.
+                // The player's own height: its side's when split, else the screen's. [sideBySide]: the player is short,
+                // on a phone in landscape or above the lists, so the artwork goes beside the controls.
                 val playerPane: @Composable (Dp, Boolean) -> Unit = { paneHeight, sideBySide ->
                     Column(
                         modifier = if (fullscreenActive) {
@@ -667,14 +670,15 @@ fun PlayerScreen(
                         if (!fullscreenActive) {
                             Box(
                                 modifier = Modifier
-                                    .padding(vertical = 12.dp)
+                                    // Side by side it's short: at the largest display sizes every dp goes to the controls
+                                    .padding(vertical = if (sideBySide) 8.dp else 12.dp)
                                     .width(40.dp)
                                     .height(4.dp)
                                     .clip(CircleShape)
                                     .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
                             )
 
-                            Spacer(modifier = Modifier.height(if (sideBySide) 8.dp else 20.dp))
+                            if (!sideBySide) Spacer(modifier = Modifier.height(20.dp))
                         }
 
                         if (sideBySide && !fullscreenActive) {
@@ -686,11 +690,17 @@ fun PlayerScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(40.dp, Alignment.CenterHorizontally)
+                                horizontalArrangement = Arrangement.spacedBy(SIDE_BY_SIDE_GAP, Alignment.CenterHorizontally)
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxHeight()
+                                        // Leaves the controls their width: on a small phone it would crush the skip buttons
+                                        .layout { measurable, constraints ->
+                                            val reserved = (SIDE_BY_SIDE_GAP + TRANSPORT_MIN_WIDTH).roundToPx()
+                                            val maxWidth = (constraints.maxWidth - reserved).coerceAtLeast(0)
+                                            val placeable = measurable.measure(constraints.copy(maxWidth = maxWidth))
+                                            layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                                        }
                                         .aspectRatio(1f, matchHeightConstraintsFirst = true)
                                 ) {
                                     artwork(null)
@@ -708,11 +718,11 @@ fun PlayerScreen(
                                     Spacer(modifier = Modifier.weight(1f))
                                 }
                             }
-                            Spacer(modifier = Modifier.height(16.dp))
+                            Spacer(modifier = Modifier.height(12.dp))
                             bottomBar(true)
                         } else {
-                            // Compact-height windows (phones in landscape, < 480dp — the Material
-                            // WindowSizeClass bucket) drop the artwork: even the height-capped square plus
+                            // Compact-height windows too narrow for side by side (split screen, < 480dp — the
+                            // Material WindowSizeClass bucket) drop the artwork: even the height-capped square plus
                             // the player chrome overflows, clipping the bottom toolbar. Tablets are never
                             // compact-height, so they keep the artwork in both orientations. Video books
                             // keep the box regardless — it IS the playback surface.
@@ -745,7 +755,14 @@ fun PlayerScreen(
                         lists = { PlayerListPanel(viewModel = viewModel, absolutePosition = position) }
                     )
                 } else {
-                    playerPane(LocalConfiguration.current.screenHeightDp.dp, false)
+                    playerPane(
+                        configuration.screenHeightDp.dp,
+                        PlayerListPlacement.playerSideBySide(
+                            fold.placement,
+                            playerWidthDp = configuration.screenWidthDp.toFloat(),
+                            windowHeightDp = configuration.screenHeightDp.toFloat()
+                        )
+                    )
                 }
             }
         }
@@ -754,6 +771,12 @@ fun PlayerScreen(
 
 /** Sum of the player screen's fixed-height elements around the artwork (see artworkModifier). */
 private val PLAYER_CHROME_HEIGHT = 400.dp
+
+/** Side by side, the room between the artwork and the controls (iOS PlayerView). */
+private val SIDE_BY_SIDE_GAP = 40.dp
+
+/** What the skip and play buttons need in a row (PlayerTransportControls). */
+private val TRANSPORT_MIN_WIDTH = 280.dp
 
 @Composable
 private fun PlayerArtwork(
@@ -1284,7 +1307,7 @@ private fun PlayerBottomBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 16.dp),
+            .padding(bottom = if (grouped) 8.dp else 16.dp),
         horizontalArrangement = if (grouped) Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally)
                                 else Arrangement.SpaceBetween
     ) {
