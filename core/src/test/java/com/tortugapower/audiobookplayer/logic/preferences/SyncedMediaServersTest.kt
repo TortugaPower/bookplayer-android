@@ -126,6 +126,11 @@ class SyncedMediaServersTest {
         fun signInToBookPlayer() { account.value = account(AccountTier.PRO) }
 
         suspend fun saved(): List<String> = servers.allServers.first().map { it.url }
+        suspend fun names(): List<String> = servers.allServers.first().map { it.name }
+
+        /** As Connection Details does */
+        suspend fun rename(from: String, to: String) =
+            synced.rename(servers.updateServer(servers.allServers.first().single { it.name == from }.id) { it.copy(name = to) }!!)
         suspend fun offered(): List<ExternalServerEntity> = synced.offered.first()
         fun closeDatabase() = db.close()
     }
@@ -342,8 +347,92 @@ class SyncedMediaServersTest {
         assertEquals(listOf("Attic"), tablet.offered().map { it.name })
 
         tablet.signIn(abs)
+        assertEquals("on its own row too, at once", listOf("Attic"), tablet.names())
         tablet.sync()
         assertEquals("Attic", api.stored.values.single().value?.get("name"))
+    }
+
+    /** Every screen here reads the row's name */
+    @Test fun `a server signed in to on both devices is renamed on both`() = runBlocking {
+        val (phone, tablet) = Device() to Device()
+        val servers = listOf(jellyfin, jellyfin.copy(url = "https://outside.example.com"), abs)
+        val onPhone = servers.map { phone.signIn(it) }
+        servers.forEach { tablet.signIn(it) }
+        for (device in devices) device.sync()
+
+        phone.synced.rename(onPhone[1].copy(name = "Outside"))
+        for (device in devices) device.sync()
+        assertEquals("only that address", listOf("Books", "Home", "Outside"), tablet.names().sorted())
+        assertTrue("the account told the tablet, not the other way round", tablet.queued().isEmpty())
+
+        // And back
+        tablet.rename("Outside", "Tunnel")
+        for (device in listOf(tablet, phone)) device.sync()
+        assertEquals(listOf("Books", "Home", "Tunnel"), tablet.names().sorted())
+        assertEquals("s3cret-token", phone.servers.allServers.first().single { it.name == "Tunnel" }.token)
+    }
+
+    /**
+     * Jellyfin has a name of its own, in Docker a string of letters and digits. This app could rename a server before the
+     * list existed: what it's called here doesn't change when an iPhone tells the account first.
+     */
+    @Test fun `a server's own name doesn't replace the one given`() = runBlocking {
+        val (phone, tablet) = Device() to Device()
+        phone.signIn(jellyfin)
+        phone.sync()
+        tablet.servers.saveServer(jellyfin.copy(name = "Attic"))
+        tablet.sync()
+        assertEquals(listOf("Attic"), tablet.names())
+        phone.sync()
+        assertEquals(listOf("Home"), phone.names())
+
+        // Given again, it reaches the others. A sign-in after it keeps it, and the mark
+        tablet.rename("Attic", "Cellar")
+        tablet.sync()
+        phone.sync()
+        assertEquals(listOf("Cellar"), phone.names())
+        val third = Device()
+        third.sync()
+        third.signIn(jellyfin.copy(customHeaders = null))
+        third.sync()
+        assertNull("the sign-in wrote the entry again", api.stored.values.single().value?.get("headers"))
+        assertEquals(listOf("Cellar"), third.names())
+        assertEquals(true, api.stored.values.single().value?.get("named"))
+    }
+
+    /** AudiobookShelf has no name, so its host stands in for one. "NAS" for http://nas is still what somebody typed */
+    @Test fun `the host in capitals is a name`() = runBlocking {
+        val (phone, tablet) = Device() to Device()
+        val nas = abs.copy(name = "nas", url = "http://nas:13378")
+        for (device in devices) { device.signIn(nas); device.sync() }
+
+        phone.rename("nas", "NAS")
+        for (device in devices) device.sync()
+
+        assertEquals(listOf("NAS"), tablet.names())
+    }
+
+    /** AudiobookShelf's only name is the one given here before the list existed: the account gets it, though it knew the server */
+    @Test fun `a name given before the list existed reaches the others when they have none`() = runBlocking {
+        val (phone, tablet) = Device() to Device()
+        phone.signIn(abs.copy(name = "192.168.1.10"))
+        phone.sync()
+        tablet.servers.saveServer(abs.copy(name = "Attic"))
+        for (device in listOf(tablet, phone)) device.sync()
+
+        assertEquals(listOf("Attic"), tablet.names())
+        assertEquals(listOf("Attic"), phone.names())
+    }
+
+    @Test fun `a name isn't replaced by an older one`() = runBlocking {
+        val phone = Device()
+        phone.signIn(abs)
+        phone.sync()
+
+        // Given while this device was offline: the pull that comes first still has the old one
+        phone.rename("Books", "Cellar")
+        phone.pull()
+        assertEquals(listOf("Cellar"), phone.names())
     }
 
     /** Its books carry the id: without it, connecting their server starts at an empty form */

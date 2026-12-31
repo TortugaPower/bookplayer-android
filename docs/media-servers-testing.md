@@ -51,7 +51,8 @@ Run each on a fresh install (no saved servers), then again with the server alrea
 
 **Saved servers**
 10. Connection Details from the list and from inside a library show name, URL, username, and every
-    custom header; tapping the name renames the connection (persisted, shown in the library title).
+    custom header; tapping the name renames the connection (persisted, shown in the library title, and on the
+    account's other devices after their next sync).
 11. Log out from either place deletes the connection; from inside a library it also leaves the library.
 12. Revoke the token server-side, then open the library → the "sign in again" alert; Sign In checks the
     saved address by itself and lands on the password (or the method screen); signing in resumes the
