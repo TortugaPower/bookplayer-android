@@ -20,12 +20,12 @@ import org.robolectric.annotation.Config
 class BookLoadPositionTest : BookLoadRig() {
 
     @Test fun aPositionIsOnlyEverSavedToTheBookThePlayerHolds() {
-        listOf("last", "slow", "next", "left", "left-in-car", "unloaded", "after-broken").forEach(::hold)
+        listOf("last", "slow", "next", "left", "left-in-car", "unloaded", "broken/file", "after-broken").forEach(::hold)
         refused += "broken"
         start(
             lastPlayed = "last",
             streamed = listOf("last", "slow", "next", "left", "left-in-car", "unloaded", "broken", "after-broken", "no-account"),
-        ) { app.addDownloaded("ending", at = 1.0, seconds = 4) }
+        ) { app.addDownloaded("ending", at = 2.0, seconds = 4) }
 
         // The app opens on a streamed book whose server is slow, and the user taps another meanwhile
         play("local")
@@ -55,7 +55,7 @@ class BookLoadPositionTest : BookLoadRig() {
         play("ending")
         waitUntil("it plays") { isPlaying("ending") }
         play("next")
-        idle(1_000)
+        app.pass(2_500) // it had 2 s left
         assertFalse("the one before stopped", app.service.real.playWhenReady)
         assertFalse(runBlocking { app.repository.getItemById("ending")!!.isFinished })
         assertEquals("the tapped book stays the next one", "next", PlaybackManager.currentItem.value?.uuid)
@@ -97,9 +97,11 @@ class BookLoadPositionTest : BookLoadRig() {
         play("local")
         waitUntil("the downloaded book plays") { isPlaying("local") }
 
-        // The book playing fails while the next one, already tapped, loads
+        // The book playing fails while the next one, already tapped, loads: the app hears of it right after the tap
         play("broken")
         waitUntil("it's in the player") { loaded() == "broken" }
+        letAnswer("broken/file")
+        app.passBehindTheApp(500) // on a slow machine it can come later, which is fine too
         play("after-broken")
         waitUntil("it fails") { app.service.real.playerError != null }
         idle(300)

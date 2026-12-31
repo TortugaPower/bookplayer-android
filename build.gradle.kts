@@ -6,3 +6,10 @@ plugins {
     alias(libs.plugins.kotlin.compose) apply false
     id("com.google.devtools.ksp") version "2.2.21-2.0.5" apply false
 }
+
+// A failed test says why in the log too: CI doesn't keep the reports
+subprojects {
+    tasks.withType<Test>().configureEach {
+        testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+}

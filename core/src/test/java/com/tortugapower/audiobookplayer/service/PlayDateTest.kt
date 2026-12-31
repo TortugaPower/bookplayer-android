@@ -84,8 +84,7 @@ class PlayDateTest {
     private fun row(uuid: String) = runBlocking { app.repository.getItemById(uuid)!! }
 
     /**
-     * The book as its next save leaves it. A save needs only its own thread, so the app's main one stands still here, and
-     * the test doesn't need any sound to go on (Robolectric's can stop for good).
+     * The book as its next save leaves it. A save needs only its own thread, so the app's main one stands still here.
      */
     private fun saved(after: Long): LibraryItemEntity {
         val end = System.currentTimeMillis() + 20_000
