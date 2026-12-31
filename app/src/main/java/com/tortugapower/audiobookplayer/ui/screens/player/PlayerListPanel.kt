@@ -66,8 +66,14 @@ internal enum class PlayerListPlacement {
         /** The window height under which it's short (the Material compact-height bucket, the player's own cutoff) */
         const val SHORT_WINDOW_DP = 480f
 
-        /** Under this width, the player above the fold stacks: the artwork beside the controls would crush them */
+        /** Under this width, the player always stacks: the artwork beside the controls would crush them */
         const val SIDE_BY_SIDE_MIN_WIDTH_DP = 600f
+
+        /**
+         * The window height under which the player alone goes side by side: stacked, not even its smallest artwork fits
+         * with the controls. A phone at Android's smallest display size is ~485 dp in landscape; tablets start at 600.
+         */
+        const val SIDE_BY_SIDE_MAX_HEIGHT_DP = 560f
 
         /** [foldIsVertical] is null when the window has no fold; [windowHeightDp] is the whole window's */
         fun of(foldIsVertical: Boolean?, halfOpened: Boolean, windowHeightDp: Float): PlayerListPlacement = when {
@@ -78,12 +84,13 @@ internal enum class PlayerListPlacement {
         }
 
         /**
-         * Whether the player above the lists lays out side by side (iOS PlayerView), artwork beside the controls. Only
-         * with the width for both: on an iPhone Duo or Pixel Fold the player's half is wide and short, but a flip
-         * phone's (~411 x 450 dp) is about square, so there it stacks, without the artwork, as a phone in landscape.
+         * Whether the player lays out side by side (iOS PlayerView), artwork beside the controls: where it's short, on
+         * a phone in landscape or above the lists. Only with the width for both: on an iPhone Duo or Pixel Fold the
+         * player's half is wide and short, but a flip phone's (~411 x 450 dp) is about square, so there it stacks,
+         * without the artwork. [windowHeightDp] is the whole window's.
          */
-        fun playerSideBySide(placement: PlayerListPlacement, playerWidthDp: Float): Boolean =
-            placement == BELOW && playerWidthDp >= SIDE_BY_SIDE_MIN_WIDTH_DP
+        fun playerSideBySide(placement: PlayerListPlacement, playerWidthDp: Float, windowHeightDp: Float): Boolean =
+            (placement == BELOW || windowHeightDp < SIDE_BY_SIDE_MAX_HEIGHT_DP) && playerWidthDp >= SIDE_BY_SIDE_MIN_WIDTH_DP
     }
 }
 
@@ -184,7 +191,9 @@ internal fun PlayerFoldSplit(
         }
     } else {
         val paneHeight = with(density) { (firstPx - statusTop).coerceAtLeast(0).toDp() }
-        val sideBySide = PlayerListPlacement.playerSideBySide(fold.placement, with(density) { window.width.toDp() }.value)
+        val sideBySide = with(density) {
+            PlayerListPlacement.playerSideBySide(fold.placement, window.width.toDp().value, window.height.toDp().value)
+        }
         Column(modifier = Modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier
