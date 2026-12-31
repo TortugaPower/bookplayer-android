@@ -47,7 +47,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -1961,10 +1960,8 @@ fun LibraryListItem(
                 color = if (isCurrentlyPlaying) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.bodyLarge.copy(lineHeightStyle = trimmedLineHeight),
-                fontWeight = FontWeight.Bold,
-                // Long titles wrap onto a second line before ellipsizing.
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                // No line limit (iOS parity): the chapter is often at the end of the title.
+                fontWeight = FontWeight.Bold
             )
 
             // The media server shows in the artwork's corner (iOS), not here.
