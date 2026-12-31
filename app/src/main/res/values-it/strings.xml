@@ -309,6 +309,7 @@
     <string name="media_servers_address_port_label">Porta</string>
     <string name="media_servers_name_section_title">NOME</string>
     <string name="media_servers_password_signin_button">Nome utente e password</string>
+    <string name="media_servers_continue_as_button">Continua come %1$s</string>
     <string name="media_servers_headers_detail_footer">Queste intestazioni vengono allegate a ogni richiesta inviata a questo server. Possono essere modificate dalla schermata dell\'indirizzo del server.</string>
     <string name="media_servers_sso_button">Accedi con SSO</string>
     <string name="media_servers_quick_connect_button">Usa Quick Connect</string>

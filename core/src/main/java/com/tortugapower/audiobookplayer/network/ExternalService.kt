@@ -80,7 +80,9 @@ data class ExternalLibraryInfo(
     val name: String,
     val artworkUrl: String? = null,
     /** Optional caption under the name (e.g. ABS shows "Audiobook library"); null for none. */
-    val subtitleResId: Int? = null
+    val subtitleResId: Int? = null,
+    /** The server's self-reported id, which Jellyfin tells with each library */
+    val serverStableId: String? = null
 )
 
 /**
@@ -155,6 +157,15 @@ interface QuickConnectCapable {
 
     /** Exchanges an approved Quick Connect secret for a session. Returns the same shape as [ExternalService.connect]. */
     suspend fun signInWithQuickConnect(url: String, secret: String, headers: Map<String, String>?): ConnectionResult
+}
+
+/**
+ * Implemented by services where a sign-in works at every address of its server, and a second one from this device ends it
+ * (Jellyfin). AudiobookShelf keeps a session for each.
+ */
+interface SharedSignInCapable {
+    /** The id of the user [token] belongs to at [url]. Null when it can't be used there: refused, or no answer. */
+    suspend fun userIdFor(url: String, token: String, headers: Map<String, String>?): String?
 }
 
 /**

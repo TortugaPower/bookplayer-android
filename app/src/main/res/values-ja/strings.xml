@@ -307,6 +307,7 @@
     <string name="media_servers_address_port_label">ポート</string>
     <string name="media_servers_name_section_title">名前</string>
     <string name="media_servers_password_signin_button">ユーザ名とパスワード</string>
+    <string name="media_servers_continue_as_button">%1$sとして続ける</string>
     <string name="media_servers_headers_detail_footer">これらのヘッダーは、このサーバーへのすべてのリクエストに付加されます。サーバーアドレス画面で編集できます。</string>
     <string name="media_servers_sso_button">SSOでサインイン</string>
     <string name="media_servers_quick_connect_button">Quick Connect を使用</string>

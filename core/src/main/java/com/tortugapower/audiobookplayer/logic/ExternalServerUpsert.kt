@@ -14,7 +14,8 @@ import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
  *    one. A different account is genuinely a new connection, not a move — it forks by design.
  *
  * Account identity is the server's user id when both sides have one; rows saved before the column
- * existed (or servers that never reported an id) fall back to the username.
+ * existed (or servers that never reported an id) fall back to the username, however it's written: Quick Connect tells
+ * the server's own spelling.
  */
 object ExternalServerUpsert {
     data class Incoming(
@@ -43,7 +44,7 @@ object ExternalServerUpsert {
         return if (rowUserId != null && incomingUserId != null) {
             rowUserId == incomingUserId
         } else {
-            row.username == incoming.username
+            row.username?.trim().equals(incoming.username?.trim(), ignoreCase = true)
         }
     }
 }

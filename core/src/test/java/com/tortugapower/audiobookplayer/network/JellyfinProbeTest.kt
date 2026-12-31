@@ -30,6 +30,7 @@ class JellyfinProbeTest {
     private var quickConnectEnabled: MockResponse = MockResponse().setBody("true")
     private var authenticate: MockResponse = MockResponse().setBody("""{"AccessToken":"tok","User":{"Id":"user-9","Name":"hana"}}""")
     private var systemInfo: MockResponse = MockResponse().setBody("""{"ServerName":"Home","Id":"guid-1"}""")
+    private var currentUser: MockResponse = MockResponse().setBody("""{"Id":"user-9","Name":"hana"}""")
 
     @Before fun setUp() {
         server.dispatcher = object : Dispatcher() {
@@ -38,6 +39,8 @@ class JellyfinProbeTest {
                 "/QuickConnect/Enabled" -> quickConnectEnabled
                 "/Users/AuthenticateByName" -> authenticate
                 "/System/Info" -> systemInfo
+                "/Users/Me" -> currentUser
+                "/UserViews" -> MockResponse().setBody("""{"Items":[{"Id":"lib-1","Name":"Audiobooks","ServerId":"guid-1"}],"TotalRecordCount":1}""")
                 else -> MockResponse().setResponseCode(404)
             }
         }
@@ -111,6 +114,28 @@ class JellyfinProbeTest {
     @Test fun `an unparseable address is a network failure, not a crash`() {
         val error = (runBlocking { service.probe("not a url") } as ProbeResult.Failure).error
         assertTrue(error is ConnectionError.Network)
+    }
+
+    // MARK: - A sign-in from another of the server's addresses
+
+    @Test fun `an address says whose a token is`() {
+        assertEquals("user-9", runBlocking { service.userIdFor(url(), "tok", mapOf("X-Proxy-Key" to "k3y")) })
+        val request = server.takeRequest()
+        assertEquals("/Users/Me", request.path)
+        assertTrue(request.getHeader("Authorization")!!.let { it.startsWith("MediaBrowser Client=\"") && it.contains("Token=\"tok\"") })
+        assertEquals("k3y", request.getHeader("X-Proxy-Key"))
+    }
+
+    @Test fun `a token that's refused, or gets no answer, is nobody's`() {
+        currentUser = MockResponse().setResponseCode(401)
+        assertNull(runBlocking { service.userIdFor(url(), "tok", null) })
+        val dead = url()
+        server.shutdown()
+        assertNull(runBlocking { service.userIdFor(dead, "tok", null) })
+    }
+
+    @Test fun `the libraries tell the server's id`() {
+        assertEquals(listOf("guid-1"), runBlocking { service.getLibraries(url(), "tok") }.map { it.serverStableId })
     }
 
     // MARK: - Password sign-in errors

@@ -1,5 +1,6 @@
 package com.tortugapower.audiobookplayer.logic
 
+import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
 import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType.AUDIOBOOKSHELF
 import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType.JELLYFIN
 import com.tortugapower.audiobookplayer.logic.ConnectionRouting.Decision
@@ -122,5 +123,34 @@ class ConnectionRoutingTest {
             Decision.Route(Step.PASSWORD, null, supportsPassword = true),
             ConnectionRouting.decide(JELLYFIN, ServerCapabilities(), isSecure = true, ssoAvailableOnDevice = true),
         )
+    }
+
+    // MARK: - Signed in at another address of the server
+
+    private val gianni = ExternalServerEntity(name = "Home", type = JELLYFIN, url = "http://192.168.1.10:8096", username = "Gianni", token = "g")
+    private val ana = gianni.copy(username = "ana", token = "a")
+
+    private fun decideShared(username: String?, quickConnect: Boolean = false) = ConnectionRouting.decide(
+        JELLYFIN, ServerCapabilities(quickConnectEnabled = quickConnect), isSecure = true, ssoAvailableOnDevice = true,
+        sharedSignIns = listOf(gianni, ana), username = username,
+    )
+
+    @Test fun `a typed address offers the sign-ins to go on with, beside the server's own methods`() {
+        for (nobody in listOf(null, "", " ")) {
+            assertEquals(
+                Decision.Route(Step.METHOD, AlternativeSignIn.QuickConnect, supportsPassword = true, sharedSignIns = listOf(gianni, ana)),
+                decideShared(nobody, quickConnect = true),
+            )
+            assertEquals(
+                Decision.Route(Step.METHOD, null, supportsPassword = true, sharedSignIns = listOf(gianni, ana)),
+                decideShared(nobody),
+            )
+        }
+    }
+
+    @Test fun `a known person goes on with their own sign-in, and is never offered another's`() {
+        assertEquals(Decision.Continue(ana), decideShared(" Ana "))
+        assertEquals(Decision.Route(Step.PASSWORD, null, supportsPassword = true), decideShared("bruno"))
+        assertEquals(Decision.Route(Step.METHOD, AlternativeSignIn.QuickConnect, supportsPassword = true), decideShared("bruno", quickConnect = true))
     }
 }

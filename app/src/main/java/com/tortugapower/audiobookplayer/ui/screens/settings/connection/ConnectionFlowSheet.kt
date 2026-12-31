@@ -62,7 +62,7 @@ import com.tortugapower.audiobookplayer.viewmodel.ConnectionFlowViewModelFactory
 
 /**
  * The add-server / re-auth flow: one pushed screen per decision, mirroring iOS's
- * `IntegrationConnectionFlowView`. Address (root) → method chooser (only when the server offers an
+ * `IntegrationConnectionFlowView`. Address (root) → method chooser (only when there's an
  * alternative to the password) → password form. Re-auth checks the saved address by itself and lands on
  * the sign-in. Owns its own nav host inside a full-height sheet;
  * the routing decision (what Connect lands on) lives on the view model, which also cancels any
@@ -174,6 +174,7 @@ fun ConnectionFlowSheet(
                 MethodScreen(
                     state = state,
                     onBack = { navController.popBackStack() },
+                    onContinueWith = viewModel::continueWith,
                     onStartAlternative = viewModel::startAlternativeSignIn,
                     onUsePassword = viewModel::goToPassword,
                     onShowHeaders = viewModel::goToHeaders,

@@ -101,6 +101,13 @@ class ExternalLibraryViewModel(
             _isLoading.value = false
         }
 
+        // A server saved before the app kept its id
+        if (server?.stableId == null) {
+            libraries.firstNotNullOfOrNull { it.serverStableId }?.let { id ->
+                serverRepository.updateServer(serverId) { it.copy(stableId = id) }?.let { server = it }
+            }
+        }
+
         _availableLibraries.value = libraries
         val selectedId = server?.selectedLibraryId
         when {
