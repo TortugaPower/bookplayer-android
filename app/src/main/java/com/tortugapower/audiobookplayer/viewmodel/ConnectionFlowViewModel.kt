@@ -109,11 +109,14 @@ data class ConnectionFlowUiState(
     val isLoading: Boolean = false,
     val error: UiText? = null,
     val quickConnectStatus: QuickConnectStatus? = null,
+    /** The name somebody gave the server this signs in to, when it's known already */
+    val knownName: String? = null,
 ) {
     val url: String? get() = address.url
     val canConnect: Boolean get() = url != null && !isLoading
     val canSignIn: Boolean get() = pending != null && username.isNotBlank() && password.isNotEmpty() && !isLoading
-    val serverName: String get() = pending?.serverName.orEmpty()
+    /** The one it has here or on the account, else the server's own */
+    val serverName: String get() = knownName ?: pending?.serverName.orEmpty()
     /** The probed address without its scheme — the method screen's title. */
     val displayAddress: String get() = pending?.url?.let { ServerAddress.parse(it)?.displayAddress } ?: address.displayAddress
     val alternativeSignIn: AlternativeSignIn? get() = route?.alternativeSignIn
@@ -588,6 +591,7 @@ class ConnectionFlowViewModel(
                 headers = headers,
                 username = server?.username.orEmpty(),
                 password = "",
+                knownName = server?.let(ExternalServiceUtils::givenName),
             )
         }
     }

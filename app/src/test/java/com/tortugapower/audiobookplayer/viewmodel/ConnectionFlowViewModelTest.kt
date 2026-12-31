@@ -366,6 +366,7 @@ class ConnectionFlowViewModelTest {
 
         val state = vm.uiState.value
         assertTrue(state.isReauth)
+        assertEquals("the name it has, not the server's own", saved.name, state.serverName)
         assertEquals(ServerAddress.Scheme.HTTPS, state.address.scheme)
         assertEquals("old.example.com/abs", state.hostText)
         assertEquals("8443", state.portText)

@@ -427,8 +427,8 @@ browserdrop/               # standalone library (no :core/:app deps), package co
     - A server that's away is asked again until the loaded audio runs out (50 s to a few minutes); a refusal is final
       (`StreamRetryPolicy`). The player never reloads a book by itself: Play on a book that failed does, as on iOS.
   - **The account's devices share where their servers are, never their sign-ins** (`SyncedMediaServers`, a contract shared
-    with iOS): one synced preference per address and username, `media_server:<hash>` → `{"type", "name", "url", "username",
-    "stableId", "headers"}`, on the preferences store on purpose, since our server never talks to a media server.
+    with iOS): one synced preference per address and username, `media_server:<hash>` → `{"type", "name", "named", "url",
+    "username", "stableId", "headers"}`, on the preferences store on purpose, since our server never talks to a media server.
     - **Each address is a server of its own on the list** (decided 2026-12-30), also when two lead to the same one: at home
       and outside, or before and after a move. Adding one lists it on every device, removing it takes it off every device,
       and neither says anything of the other address, so no order of the two leaves a device behind. Keying the entries by
@@ -450,9 +450,14 @@ browserdrop/               # standalone library (no :core/:app deps), package co
       the old sign-in beside the new one.
     - Only a removal takes an address off the list. A sign-in that moves a row to another address (typed over the old one
       after its session expired) adds that one, and the old one stays listed with Sign In: another device may still use it.
+    - **A server renamed on one device is renamed on all.** A rename marks the entry (`"named": true`), and a row takes a
+      marked name after a pull and as it's signed in to (`takeName`). An unmarked one is Jellyfin's own, in Docker often a
+      string of letters and digits: it mustn't replace a name given on this phone before the list existed (1.2.0 to 1.5.0).
+      AudiobookShelf tells no name, so its host stands in for one, and any other was given (`SyncedMediaServer.nameGiven`).
+      The row's name is the only one screens read, so they all say the same. Each address has its own name.
     - Nothing else pulled changes a row of `external_servers`: a pulled address would get its token.
-    - Only a sign-in or a rename writes an entry. A sign-in keeps the name the entry has, unless that's only its host:
-      AudiobookShelf tells no name, so its host stands in for one. The servers saved before this
+    - Only a sign-in or a rename writes an entry. A sign-in keeps the name the entry has, unless that's only its host. The
+      servers saved before this
       existed go up once per install, after a pull too, so an older device that updates doesn't bring back a removed one, and
       the servers an account leaves on the phone don't go to the next one's. One signed in to while signed out of BookPlayer
       does: that's who signs in to BookPlayer there next, and their latest word on it.

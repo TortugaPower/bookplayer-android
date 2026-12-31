@@ -24,7 +24,7 @@ import java.security.MessageDigest
  * ([PreferenceFamily.MediaServer]), with what a sign-in form needs, so another device only asks for the password.
  *
  * It says where the servers are, and never carries a sign-in: those are the rows of `external_servers`, each device's
- * own. Nothing pulled changes a row (a pulled address would get its token), only a removal takes one away.
+ * own. Of what's pulled, a row takes only its name (a pulled address would get its token), and a removal takes the row away.
  */
 class SyncedMediaServers(
     private val store: PreferencesStore,
@@ -66,19 +66,23 @@ class SyncedMediaServers(
      */
     suspend fun put(server: ExternalServerEntity) {
         val key = keyOf(server)
-        val stored = store.getString(key)?.let(SyncedMediaServer::fromJson)
-        val name = stored?.let(ExternalServiceUtils::givenName) ?: server.name
+        val text = store.getString(key)
+        val stored = text?.let(SyncedMediaServer::fromJson)
+        val given = text?.let(SyncedMediaServer::nameGiven)
+        val name = given ?: stored?.let(ExternalServiceUtils::givenName) ?: server.name
         // Jellyfin doesn't always tell its id, and versions before 1.1.3 didn't ask
-        val value = SyncedMediaServer.toJson(server.copy(name = name, stableId = server.stableId ?: stored?.stableId)) ?: return
+        val value = SyncedMediaServer.toJson(server.copy(name = name, stableId = server.stableId ?: stored?.stableId), isNamed = given != null)
+            ?: return
         // As servers: the text can differ, the API doesn't keep the fields' order
         if (stored != SyncedMediaServer.fromJson(value)) writer.set(key, value)
+        takeName(server, text)
     }
 
-    /** [server] got its name here. Only that changes: another device can know more of it */
+    /** [server] got its name here, and says so. Only that changes: another device can know more of it */
     suspend fun rename(server: ExternalServerEntity) {
         val key = keyOf(server)
-        val stored = store.getString(key)?.takeUnless(SyncedMediaServer::isRemoved) ?: return put(server)
-        SyncedMediaServer.fromMap(SyncedMediaServer.toMap(stored) + ("name" to server.name))?.let { writer.set(key, it) }
+        val stored = store.getString(key)?.takeUnless(SyncedMediaServer::isRemoved) ?: SyncedMediaServer.toJson(server) ?: return
+        SyncedMediaServer.fromMap(SyncedMediaServer.toMap(stored) + mapOf("name" to server.name, "named" to true))?.let { writer.set(key, it) }
     }
 
     /**
@@ -97,8 +101,9 @@ class SyncedMediaServers(
     }
 
     /**
-     * After each pull, once all of it is stored: signs this device out of the servers removed on another one. Then, once
-     * per install, the ones saved here before servers were synced go up. Once, or those an account leaves on the phone
+     * After each pull, once all of it is stored: signs this device out of the servers removed on another one, and gives the
+     * others the names they got there. Then, once per install, the ones saved here before servers were synced go up, or the
+     * name an AudiobookShelf one was given here when the account has none. Once, or those an account leaves on the phone
      * when it signs out would go to the next one's.
      */
     suspend fun afterPull() {
@@ -108,14 +113,29 @@ class SyncedMediaServers(
             stored[keyOf(saved)]?.let(SyncedMediaServer::isRemoved) == true && SyncedMediaServer.toJson(saved) != null
         }
         removed.forEach { drop(it) }
+        kept.forEach { takeName(it, stored[keyOf(it)]) }
         if (store.getString(SAVED_BEFORE_KEY) == null) {
-            kept.filter { keyOf(it) !in stored }.forEach { put(it) }
+            for (server in kept) {
+                val text = stored[keyOf(server)]
+                val isNamedHere = server.type == ExternalServiceType.AUDIOBOOKSHELF && ExternalServiceUtils.givenName(server) != null
+                when {
+                    text == null -> put(server)
+                    isNamedHere && SyncedMediaServer.nameGiven(text) == null -> rename(server)
+                }
+            }
             store.setString(SAVED_BEFORE_KEY, true.toString())
         }
     }
 
     /** Sign-out: the list was the account's. The servers signed in to here stay, as on iOS. */
     suspend fun clearLocal() = store.removeWithPrefix(PreferenceFamily.MediaServer.prefix)
+
+    /** [saved] gets the name somebody gave it on the account, so that every screen here says that one. The account isn't told */
+    private suspend fun takeName(saved: ExternalServerEntity, onAccount: String?) {
+        val name = onAccount?.let(SyncedMediaServer::nameGiven)?.takeIf { it != saved.name } ?: return
+        // Not over one given here meanwhile
+        servers.updateServer(saved.id) { if (it.name == saved.name) it.copy(name = name) else it }
+    }
 
     private suspend fun drop(server: ExternalServerEntity) {
         servers.deleteServer(server)
@@ -145,7 +165,7 @@ class SyncedMediaServers(
 }
 
 /**
- * A server as the account's devices share it: `{"type", "name", "url", "username", "stableId", "headers"}`, or
+ * A server as the account's devices share it: `{"type", "name", "named", "url", "username", "stableId", "headers"}`, or
  * `{"removed": true}`. Field by field, so that nothing secret comes along with an [ExternalServerEntity]: no token, and of
  * the custom headers, often a proxy's passwords, only the names.
  */
@@ -156,12 +176,13 @@ internal object SyncedMediaServer {
     val REMOVED: String = gson.toJson(mapOf("removed" to true))
 
     /** Null for an address saved with a password inside (`https://user:password@…`), which stays here */
-    fun toJson(server: ExternalServerEntity): String? {
+    fun toJson(server: ExternalServerEntity, isNamed: Boolean = false): String? {
         val url = ServerAddress.parse(server.url)?.url ?: return null
         return gson.toJson(
             mapOf(
                 "type" to server.type.name.lowercase(),
                 "name" to server.name,
+                "named" to true.takeIf { isNamed },
                 "url" to url,
                 "username" to server.username,
                 "stableId" to server.stableId,
@@ -187,6 +208,16 @@ internal object SyncedMediaServer {
     }
 
     fun isRemoved(json: String): Boolean = toMap(json)["removed"] == true
+
+    /**
+     * The name somebody gave the server, which its other devices take. Jellyfin has one of its own, in Docker often a string
+     * of letters and digits, so theirs is marked (`named`). AudiobookShelf has none: whatever isn't its host was given.
+     */
+    fun nameGiven(json: String): String? {
+        val server = fromJson(json) ?: return null
+        if (toMap(json)["named"] == true) return server.name.takeUnless { it.isBlank() }
+        return if (server.type == ExternalServiceType.AUDIOBOOKSHELF) ExternalServiceUtils.givenName(server) else null
+    }
 
     fun toMap(json: String): Map<String, Any?> =
         runCatching { gson.fromJson<Map<String, Any?>>(json, object : TypeToken<Map<String, Any?>>() {}.type) }.getOrNull().orEmpty()
