@@ -293,6 +293,7 @@
     <string name="media_servers_info_button_description">Información</string>
     <string name="media_servers_remove_title">¿Quitar %1$s?</string>
     <string name="media_servers_remove_message_everywhere">Se quitará de todos tus dispositivos. Los libros que se transmiten desde este servidor no se reproducirán hasta que lo añadas de nuevo.</string>
+    <string name="media_servers_remove_message_other_address">Se quitará de todos tus dispositivos.</string>
     <string name="media_servers_remove_message">Los libros que se transmiten desde este servidor no se reproducirán hasta que lo añadas de nuevo.</string>
     <string name="media_servers_delete_button_description">Eliminar</string>
     <string name="media_servers_anonymous_username">Anónimo</string>

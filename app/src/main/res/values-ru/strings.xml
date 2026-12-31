@@ -295,6 +295,7 @@
     <string name="media_servers_info_button_description">Инфо</string>
     <string name="media_servers_remove_title">Удалить %1$s?</string>
     <string name="media_servers_remove_message_everywhere">Сервер будет удалён со всех ваших устройств. Книги, которые транслируются с него, не будут воспроизводиться, пока вы не добавите его снова.</string>
+    <string name="media_servers_remove_message_other_address">Сервер будет удалён со всех ваших устройств.</string>
     <string name="media_servers_remove_message">Книги, которые транслируются с этого сервера, не будут воспроизводиться, пока вы не добавите его снова.</string>
     <string name="media_servers_delete_button_description">Удалить</string>
     <string name="media_servers_anonymous_username">Анонимный</string>

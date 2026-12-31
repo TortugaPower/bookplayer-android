@@ -31,20 +31,18 @@ object ExternalServerUpsert {
         val sameAccountOnServer = existing.firstOrNull {
             it.type == incoming.type &&
                 ExternalServiceUtils.canonicalServerKey(it.url) == urlKey &&
-                isSameAccount(it, incoming)
+                isSameAccount(it, incoming.userId, incoming.username)
         }
         if (sameAccountOnServer != null) return sameAccountOnServer
         val replacingId = incoming.replacingId ?: return null
-        return existing.firstOrNull { it.id == replacingId && it.type == incoming.type && isSameAccount(it, incoming) }
+        return existing.firstOrNull { it.id == replacingId && it.type == incoming.type && isSameAccount(it, incoming.userId, incoming.username) }
     }
 
-    fun isSameAccount(row: ExternalServerEntity, incoming: Incoming): Boolean {
-        val rowUserId = row.userId
-        val incomingUserId = incoming.userId
-        return if (rowUserId != null && incomingUserId != null) {
-            rowUserId == incomingUserId
+    /** Whether [row] is the sign-in of the user with this [userId] and [username] */
+    fun isSameAccount(row: ExternalServerEntity, userId: String?, username: String?): Boolean =
+        if (row.userId != null && userId != null) {
+            row.userId == userId
         } else {
-            row.username?.trim().equals(incoming.username?.trim(), ignoreCase = true)
+            row.username?.trim().equals(username?.trim(), ignoreCase = true)
         }
-    }
 }

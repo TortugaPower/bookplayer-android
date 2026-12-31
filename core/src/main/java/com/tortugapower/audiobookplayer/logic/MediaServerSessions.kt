@@ -5,6 +5,7 @@ import com.google.gson.JsonParser
 import com.tortugapower.audiobookplayer.core.CoreContext
 import com.tortugapower.audiobookplayer.database.AppDatabase
 import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
+import com.tortugapower.audiobookplayer.database.entities.ExternalServiceType
 import com.tortugapower.audiobookplayer.network.ExternalServiceFactory
 import com.tortugapower.audiobookplayer.network.SessionExpiredException
 import com.tortugapower.audiobookplayer.network.services.AudiobookshelfService
@@ -30,7 +31,8 @@ import java.util.Base64
  * An AudiobookShelf sign-in is a session since 2.26.0, and nothing else from 3.0.0: an access token that lasts an hour
  * by default, and a refresh token (30 days, 7 before 2.31.0) that buys the next pair, once. Both live in the server's
  * row ([ExternalServerEntity.token], [ExternalServerEntity.refreshToken]). Jellyfin's token and an older
- * AudiobookShelf's don't expire: they come with no refresh token, and go out as they are.
+ * AudiobookShelf's don't expire: they come with no refresh token, and go out as they are. A Jellyfin one that's refused
+ * is replaced by the one of the server's other address, when it's saved here at two.
  *
  * One instance for the whole process ([shared]), since a refresh token sent twice can end the session.
  */
@@ -53,8 +55,31 @@ class MediaServerSessions(val servers: ExternalServerRepository) {
         val server = ready(serverId)
         return try {
             request(server)
-        } catch (_: SessionExpiredException) {
+        } catch (e: SessionExpiredException) {
+            if (server.type == ExternalServiceType.JELLYFIN) return sendWithAnotherToken(server, e, request)
             request(ready(serverId, refused = server.token))
+        }
+    }
+
+    /**
+     * Sends a Jellyfin request [refused] with a 401 once more, with the token of another of the server's addresses: signing
+     * in again there ended this one's (Jellyfin keeps one per user and device). It's saved in this row only once it works. A
+     * copy of the server on another machine has its id and refuses it, and away from home the 401 can be another device's,
+     * with this row's own token still good. A 403 says nothing of the token.
+     */
+    private suspend fun <T> sendWithAnotherToken(
+        server: ExternalServerEntity,
+        refused: SessionExpiredException,
+        request: suspend (ExternalServerEntity) -> T,
+    ): T {
+        if (!refused.tokenRefused) throw SessionExpiredException(server.id)
+        val now = servers.getServerById(server.id) ?: throw IOException("The media server isn't saved any more")
+        // Another request found it, or it was signed in to again, meanwhile
+        if (now.token != server.token) return request(now)
+        val other = ExternalServiceUtils.otherAddresses(servers.allServers.first(), server).find { it.token != server.token }
+            ?: throw SessionExpiredException(server.id)
+        return request(server.copy(token = other.token)).also {
+            servers.updateServer(server.id) { saved -> if (saved.token == server.token) saved.copy(token = other.token) else saved }
         }
     }
 
@@ -62,10 +87,15 @@ class MediaServerSessions(val servers: ExternalServerRepository) {
      * The saved server [url] is on, or null for any other URL. A cloud link must go out bare: S3 refuses a request that
      * carries a second authorization. Two servers can share a host (a proxy's subpaths), so the longest address wins.
      */
-    suspend fun serverFor(url: String): ExternalServerEntity? =
-        servers.allServers.first()
-            .filter { url.startsWith(ExternalServiceUtils.sanitizeUrl(it.url)) }
+    suspend fun serverFor(url: String): ExternalServerEntity? {
+        val saved = servers.allServers.first()
+        val server = saved.filter { url.startsWith(ExternalServiceUtils.sanitizeUrl(it.url)) }
             .maxByOrNull { ExternalServiceUtils.sanitizeUrl(it.url).length }
+        if (server?.type != ExternalServiceType.JELLYFIN) return server
+        // Two users can be signed in to at one address: a book goes with the one it was looked up for
+        return ExternalServiceUtils.candidates(saved, server.type, ExternalServiceUtils.stableHostId(server))
+            .find { ExternalServiceUtils.sanitizeUrl(it.url) == ExternalServiceUtils.sanitizeUrl(server.url) } ?: server
+    }
 
     /** The headers for a request to [url] sent now, for a reader that takes them ready-made. Null as [serverFor]. */
     suspend fun headersFor(url: String): Map<String, String>? =

@@ -289,6 +289,7 @@
     <string name="media_servers_info_button_description">जानकारी</string>
     <string name="media_servers_remove_title">%1$s हटाएं?</string>
     <string name="media_servers_remove_message_everywhere">इसे आपके सभी डिवाइस से हटा दिया जाएगा। इससे स्ट्रीम होने वाली पुस्तकें तब तक नहीं चलेंगी जब तक आप इसे फिर से नहीं जोड़ते।</string>
+    <string name="media_servers_remove_message_other_address">इसे आपके सभी डिवाइस से हटा दिया जाएगा।</string>
     <string name="media_servers_remove_message">इससे स्ट्रीम होने वाली पुस्तकें तब तक नहीं चलेंगी जब तक आप इसे फिर से नहीं जोड़ते।</string>
     <string name="media_servers_delete_button_description">हटाएं</string>
     <string name="media_servers_anonymous_username">गुमनाम</string>

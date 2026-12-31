@@ -379,11 +379,25 @@ browserdrop/               # standalone library (no :core/:app deps), package co
     never the other one's.
     - When the person is known (a saved row to sign in to again, one of the account's servers), theirs is saved right away,
       without a password, and nobody else's is offered. At a typed address the method screen offers `Continue as …` first.
-    - A password sign-in is never written into the other rows: it was tried, and breaks a copied server's. Their token is
-      refused, and the alert's Sign In goes on with the new one.
+    - A password sign-in is never written into the other rows: it was tried, and breaks a copied server's. A row takes
+      another's token only once its own was refused with a 401 and the other one worked (`MediaServerSessions`), and goes on
+      without asking. If that one is refused too, the session is over and the row keeps its own: away from home the 401 can
+      be another device's. Never after a 403: that's not about the token.
     - Removing an address ends the session only when no other saved server has its token (`SyncedMediaServers.drop`).
     - A missing `stableId` (a row signed in to before 1.1.3) is filled in as the library opens.
     - AudiobookShelf keeps a session per row: its refresh token works once.
+  - **A Jellyfin book plays from whichever of its server's addresses answers.** Its rows are the first saved one with its
+    server's id, then that server's others signed in to as the same user (`ExternalServiceUtils.otherAddresses`), never
+    another user's: the book would be saved on their account.
+    - With one row nothing is asked. With more, a lookup asks them all at once which server they are
+      (`MediaServerStreams.answering`: `System/Info/Public`, without the token, since on another network 192.168.1.10 is
+      somebody else's device), once per lookup and not per book. The first with the right id is used, with its row's headers
+      and token. When none answers it's the first row's URL, so what fails, falls back and is said is what one row's would.
+    - A progress push goes only to an address that answered with the id, in turn until one takes it, and stays queued when
+      none does: another device there can say 200 to anything.
+    - A queued download asks again on every attempt, so one queued at home goes on outside.
+    - A book that's playing stays on its address. Play after its stream failed loads it again, which looks the address up
+      (`JellyfinAddressesTest`).
   - **A saved server's token comes from `MediaServerSessions` only, as the request is sent** (iOS
     `AudiobookShelfSessions`). An ABS sign-in is a session since 2.26.0, and nothing else from 3.0.0 (which removed the
     legacy token that never expired): an access token of an hour (`token`) and a refresh token of 30 days, single use
@@ -392,13 +406,14 @@ browserdrop/               # standalone library (no :core/:app deps), package co
     - Nothing carries a token or ready-made headers ahead of time. Requests carry the saved server's id:
       `sessions.send(id) { server -> … }`, or an OkHttp request tagged `SavedServer(id)` on a client built with
       `authorizeSavedServers()` (downloads, covers, the image loader). A stream's URL names its server
-      (`serverFor`), asked each time the player opens a request (`MediaServerDataSource`); a cloud link goes out bare.
+      (`serverFor`; with two users signed in to at one Jellyfin address, the one its books are looked up for), asked each
+      time the player opens a request (`MediaServerDataSource`); a cloud link goes out bare.
     - `send` renews a token with under 5 minutes left first, one refresh per server at a time, in a scope of its own (the
       server has already replaced the pair when a caller gives up). A request answered 401 gets another token and is sent
       once more, once.
-    - Only a 401 from the refresh, or a refused token with no session, is `SessionExpiredException`: ask to sign in. A
-      refresh that couldn't be done is an `IOException`: the session is kept, a lookup counts as unreachable, a push or a
-      download retries.
+    - Only a 401 from the refresh, or a refused token with no session (nor, for Jellyfin, another address's token to try),
+      is `SessionExpiredException`: ask to sign in. A refresh that couldn't be done is an `IOException`: the session is
+      kept, a lookup counts as unreachable, a push or a download retries.
     - Edit a saved server with `ExternalServerRepository.updateServer(id) { … }`, never by saving back a copy read
       earlier: its token may have been renewed since. Only a sign-in replaces the row.
     - `/auth/refresh` and `/logout` keep and send no cookies: ABS also sets the refresh token as one, per host, and
@@ -426,7 +441,8 @@ browserdrop/               # standalone library (no :core/:app deps), package co
       mark says nothing about it.
     - Media Servers lists the ones not signed in to here with Sign In, which opens the re-auth flow with an unsaved
       server (id 0). A row shows its address only when another one reads the same, as a Jellyfin server's two addresses
-      do, and so does the question before a removal.
+      do, and so does the question before a removal. It says the server's books stop playing only when no other row of the
+      same server and user is left (`ExternalServerViewModel.removalMessage`).
     - **Removing a server removes it from every device**, sign-in included (Log out is the same): its entry becomes
       `{"removed": true}`, and after each pull a device signs out of the servers whose entry says so (`afterPull`: a pull
       stores its entries one by one, so nothing acts on them before it's done). Without a subscription, only that row goes.
@@ -553,7 +569,8 @@ browserdrop/               # standalone library (no :core/:app deps), package co
       currently stored, not on the copy read before the search.
   - **Stream URLs are looked up at play/download time** (`MediaServerStreams`, behind
     `LibraryRepository.externalStreamUrl(s)For`). Jellyfin serves an item from one URL
-    (`ExternalServiceUtils.downloadUrlFor`). ABS serves raw audio only per file: its item download is a
+    (`ExternalServiceUtils.downloadUrlFor`), at the address that answers when it's saved at several. ABS
+    serves raw audio only per file: its item download is a
     zip for any book in a folder, and a file's id is its inode, which changes when the file is replaced.
     So playback and downloads ask `GET api/items/{id}?expanded=1` for the tracks
     (`ExternalService.getStreamFiles`) and play `api/items/{id}/file/{ino}` relative to the saved server

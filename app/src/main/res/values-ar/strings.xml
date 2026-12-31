@@ -301,6 +301,7 @@
     <string name="media_servers_info_button_description">معلومات</string>
     <string name="media_servers_remove_title">إزالة %1$s؟</string>
     <string name="media_servers_remove_message_everywhere">ستتم إزالته من جميع أجهزتك. لن يتم تشغيل الكتب التي تُبث منه حتى تضيفه مرة أخرى.</string>
+    <string name="media_servers_remove_message_other_address">ستتم إزالته من جميع أجهزتك.</string>
     <string name="media_servers_remove_message">لن يتم تشغيل الكتب التي تُبث منه حتى تضيفه مرة أخرى.</string>
     <string name="media_servers_delete_button_description">حذف</string>
     <string name="media_servers_anonymous_username">مجهول</string>

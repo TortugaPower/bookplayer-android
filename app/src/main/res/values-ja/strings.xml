@@ -287,6 +287,7 @@
     <string name="media_servers_info_button_description">情報</string>
     <string name="media_servers_remove_title">%1$s を削除しますか？</string>
     <string name="media_servers_remove_message_everywhere">すべてのデバイスから削除されます。このサーバーからストリーミングする本は、もう一度追加するまで再生できません。</string>
+    <string name="media_servers_remove_message_other_address">すべてのデバイスから削除されます。</string>
     <string name="media_servers_remove_message">このサーバーからストリーミングする本は、もう一度追加するまで再生できません。</string>
     <string name="media_servers_delete_button_description">削除</string>
     <string name="media_servers_anonymous_username">匿名</string>

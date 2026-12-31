@@ -80,6 +80,52 @@ class ExternalUpdateProcessorTest {
         assertTrue(auth, auth.contains("Token=\"tok\""))
         assertEquals("cf-id", push.getHeader("CF-Access-Client-Id"))
         assertTrue(push.body.readUtf8().contains("\"PlaybackPositionTicks\":125000000"))
+        assertEquals("saved at one address, nothing is asked first", 1, server.requestCount)
+    }
+
+    /** Saved at the address at home and at the one outside, in that order, by the same user */
+    @Test fun `a push goes only to an address the Jellyfin server answers at, and waits when it answers at none`() = runBlocking {
+        val ids = mutableMapOf<String, String?>()
+        val answers = mutableMapOf<String, Int>()
+        val pushed = java.util.Collections.synchronizedList(mutableListOf<String>())
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val name = request.requestUrl!!.pathSegments.first()
+                if (request.path!!.endsWith("/System/Info/Public")) {
+                    return ids[name]?.let { MockResponse().setBody("{\"Id\":\"$it\"}") } ?: MockResponse().setResponseCode(502)
+                }
+                pushed += name
+                return MockResponse().setResponseCode(answers[name] ?: 200)
+            }
+        }
+        for ((name, user) in listOf("home" to "u1", "theirs" to "u2", "outside" to "u1")) {
+            serverRepository().saveServer(
+                ExternalServerEntity(name = name, type = ExternalServiceType.JELLYFIN, url = server.url("/$name").toString(), token = "t", stableId = "srv-guid", userId = user)
+            )
+        }
+        ids["theirs"] = "srv-guid"
+        suspend fun push(): Pair<Boolean, List<String>> {
+            pushed.clear()
+            return ExternalUpdateProcessor(context, MediaServerSessions(serverRepository())).process(task()) to pushed.toList()
+        }
+
+        ids["home"] = "SRV-GUID"
+        assertEquals(true to listOf("home"), push())
+        // Away: something else is at the address at home, and says 200 to anything
+        ids["home"] = "a-stranger"
+        ids["outside"] = "srv-guid"
+        assertEquals(true to listOf("outside"), push())
+        ids["outside"] = null
+        assertEquals("sent again later", false to emptyList<String>(), push())
+        ids["outside"] = "srv-guid"
+        answers["outside"] = 503
+        assertEquals("sent again later", false to listOf("outside"), push())
+        // Both answer, and one's proxy won't have it
+        ids["home"] = "srv-guid"
+        answers["home"] = 403
+        answers.remove("outside")
+        val (handled, asked) = push()
+        assertEquals(true to "outside", handled to asked.last())
     }
 
     // Jellyfin stores LastPlayedDate only when a client sends it, and iOS applies a server position only

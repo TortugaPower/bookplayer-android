@@ -183,7 +183,7 @@ fun MediaServersFlow(
                         RemoveServerDialog(
                             server = liveServer,
                             address = addressOf(liveServer),
-                            everywhere = externalServerViewModel.removesEverywhere(liveServer),
+                            message = externalServerViewModel.removalMessage(liveServer),
                             onRemove = {
                                 externalServerViewModel.removeServer(liveServer)
                                 removing = false

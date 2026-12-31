@@ -134,6 +134,26 @@ class JellyfinProbeTest {
         assertNull(runBlocking { service.userIdFor(dead, "tok", null) })
     }
 
+    /** It can be anybody's address: only the headers saved for it go there */
+    @Test fun `an address says which server it is without a token`() {
+        assertEquals("guid-1", runBlocking { service.serverIdAt(url(), mapOf("X-Proxy-Key" to "k3y")) })
+        val request = server.takeRequest()
+        assertEquals("/System/Info/Public", request.path)
+        assertNull(request.getHeader("Authorization"))
+        assertEquals("k3y", request.getHeader("X-Proxy-Key"))
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun `an address where no Jellyfin answers has no id`() {
+        for (answer in listOf(MockResponse().setResponseCode(502), MockResponse().setBody("<html>router</html>"), MockResponse().setBody("[]"), MockResponse().setBody("{}"))) {
+            publicInfo = answer
+            assertNull(runBlocking { service.serverIdAt(url(), null) })
+        }
+        val dead = url()
+        server.shutdown()
+        assertNull(runBlocking { service.serverIdAt(dead, null) })
+    }
+
     @Test fun `the libraries tell the server's id`() {
         assertEquals(listOf("guid-1"), runBlocking { service.getLibraries(url(), "tok") }.map { it.serverStableId })
     }

@@ -15,6 +15,7 @@ import com.tortugapower.audiobookplayer.network.ExternalService
 import com.tortugapower.audiobookplayer.network.LibraryResult
 import com.tortugapower.audiobookplayer.network.ProbeResult
 import com.tortugapower.audiobookplayer.network.SessionExpiredException
+import com.tortugapower.audiobookplayer.network.SharedSignInCapable
 import com.tortugapower.audiobookplayer.network.StreamFile
 import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import com.tortugapower.audiobookplayer.repository.TokenCipher
@@ -50,9 +51,9 @@ class MediaServerStreamsTest {
     }
 
     /** Serves canned files per ABS item id and counts the lookups. */
-    private inner class FakeService(private val type: ExternalServiceType) : ExternalService {
+    private inner class FakeService(private val type: ExternalServiceType) : ExternalService, SharedSignInCapable {
         val files = mutableMapOf<String, List<StreamFile>>()
-        val lookups = mutableListOf<String>()
+        val lookups: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
         var rejectToken = false
         var stall = false
         var unreachable = false
@@ -71,6 +72,16 @@ class MediaServerStreamsTest {
             return files[itemId].orEmpty()
         }
 
+        /** The id of the server at an address, and who was asked for theirs, with which headers */
+        val idAt = mutableMapOf<String, suspend () -> String?>()
+        val idsAsked: MutableList<Pair<String, Map<String, String>?>> = java.util.Collections.synchronizedList(mutableListOf())
+
+        override suspend fun serverIdAt(url: String, headers: Map<String, String>?): String? {
+            idsAsked += url to headers
+            return idAt.getValue(url)()
+        }
+
+        override suspend fun userIdFor(url: String, token: String, headers: Map<String, String>?): String? = error("unused")
         override suspend fun probe(url: String, headers: Map<String, String>?): ProbeResult = error("unused")
         override suspend fun connect(url: String, username: String?, password: String?, headers: Map<String, String>?): ConnectionResult = error("unused")
         override suspend fun getLibraries(url: String, token: String, headers: Map<String, String>?): List<ExternalLibraryInfo> = error("unused")
@@ -255,6 +266,7 @@ class MediaServerStreamsTest {
         insert(LibraryItemEntity(uuid = "j1", title = "Jelly", relativePath = "Jelly.m4b", type = ItemType.BOOK), "jellyfin", "jf-9", "jf-guid")
 
         assertEquals(mapOf("j1" to "https://jf.example.com/Items/jf-9/Download"), lookUp("j1").urls)
+        assertTrue("saved at one address, it isn't asked whether it's there", jellyfin.idsAsked.isEmpty())
     }
 
     // The lookup sits on the playback path: a server that doesn't answer must not hold it up.
@@ -361,8 +373,13 @@ class MediaServerStreamsTest {
 
     /** Its server moved, or it was added at another of its addresses. 1.1.3 to 1.2.x stored no address at all */
     @Test fun `a book of no saved address is asked for on every server`() = runBlocking {
+        // Found, the others are let go: not before they're all asked
+        val hasItOnceAllAreAsked: suspend () -> List<StreamFile> = {
+            while (friend !in abs.lookups) kotlinx.coroutines.delay(5)
+            hasIt()
+        }
         for (address in listOf(home, "server-settings", null)) {
-            val lookup = lookUpAt(address, friend to hasNot, moved to hasIt)
+            val lookup = lookUpAt(address, friend to hasNot, moved to hasItOnceAllAreAsked)
 
             assertEquals(mapOf("b1" to "$moved/api/items/abs-1/file/470"), lookup.urls)
             assertEquals(setOf(friend, moved), abs.lookups.toSet())
@@ -396,6 +413,7 @@ class MediaServerStreamsTest {
 
         assertEquals(mapOf("b1" to "$moved/api/items/abs-1/file/470"), lookup.urls)
         assertFalse("the book's server is known", friend in abs.lookups)
+        assertTrue("asked for the book, and nothing else", abs.idsAsked.isEmpty())
     }
 
     @Test fun `a book its own server no longer has is asked for nowhere else`() = runBlocking {
@@ -419,6 +437,97 @@ class MediaServerStreamsTest {
         val lookup = lookUp("j1")
 
         assertEquals(emptyMap<String, String>() to setOf("j1"), lookup.urls to lookup.serverMissing)
+    }
+
+    // --- a Jellyfin server saved at several addresses ---
+
+    private val jfHome = "http://192.168.1.10:8096"
+    private val jfOutside = "https://jf.example.com"
+    private val itself: suspend () -> String? = { "JF-GUID" }
+    private val somebodyElse: suspend () -> String? = { "another-guid" }
+    private val nobody: suspend () -> String? = { null }
+    private val silent: suspend () -> String? = { awaitCancellation() }
+
+    /** Its token names the user and the address */
+    private fun jellyfinRow(url: String, user: String = "u1") = ExternalServerEntity(
+        name = "jf", type = ExternalServiceType.JELLYFIN, url = url, token = "$user at $url", stableId = "jf-guid", userId = user,
+        customHeaders = mapOf("X-Proxy-Key" to url),
+    )
+
+    /** "j1" and on are on the Jellyfin saved as [rows], in that order, each address answering as [answers] say */
+    private suspend fun lookUpJellyfin(
+        rows: List<ExternalServerEntity>,
+        vararg answers: Pair<String, suspend () -> String?>,
+        books: Int = 1,
+        timeoutMs: Long = 5_000,
+    ): MediaServerStreams.Lookup {
+        db.clearAllTables()
+        jellyfin.idAt.clear()
+        jellyfin.idAt += answers
+        jellyfin.idsAsked.clear()
+        rows.forEach { servers.saveServer(it) }
+        val uuids = (1..books).map { "j$it" }
+        uuids.forEach { insert(LibraryItemEntity(uuid = it, title = it, relativePath = "$it.m4b", type = ItemType.BOOK), "jellyfin", it, "jf-guid") }
+        return MediaServerStreams.lookUp(uuids.map { loaded(it) }, db.libraryDao(), sessions, ::serviceFor, timeoutMs)
+    }
+
+    private suspend fun tokenFor(url: String) = sessions.headersFor(url)!!["Authorization"]
+
+    @Test fun `a Jellyfin book plays from the address that answers, with that one's headers and token`() = runBlocking {
+        val rows = listOf(jellyfinRow(jfHome), jellyfinRow(jfOutside))
+
+        val away = withTimeout(4_000) { lookUpJellyfin(rows, jfHome to silent, jfOutside to itself, timeoutMs = 60_000) }
+
+        val url = "$jfOutside/Items/j1/Download"
+        assertEquals(MediaServerStreams.Lookup(mapOf("j1" to url), expiredServerId = null, noFile = emptySet()), away)
+        assertEquals("each asked with its own headers", rows.map { it.url to it.customHeaders }.toSet(), jellyfin.idsAsked.toSet())
+        assertEquals("MediaBrowser Token=\"u1 at $jfOutside\"", tokenFor(url))
+        assertEquals(jfOutside, sessions.headersFor(url)!!["X-Proxy-Key"])
+
+        assertEquals("$jfHome/Items/j1/Download", lookUpJellyfin(rows, jfHome to itself, jfOutside to nobody).urls["j1"])
+    }
+
+    /** On another network 192.168.1.10 is somebody else's, and quicker to answer */
+    @Test fun `another server at a Jellyfin address is ignored`() = runBlocking {
+        val lookup = lookUpJellyfin(
+            listOf(jellyfinRow(jfHome), jellyfinRow(jfOutside)),
+            jfHome to somebodyElse, jfOutside to { kotlinx.coroutines.delay(50); itself() },
+        )
+
+        assertEquals("$jfOutside/Items/j1/Download", lookup.urls["j1"])
+    }
+
+    @Test fun `another user's sign-in is never used for a Jellyfin book`() = runBlocking {
+        val (home, theirs) = jellyfinRow(jfHome) to jellyfinRow(jfOutside, user = "u2")
+
+        val alone = lookUpJellyfin(listOf(home, theirs), jfHome to nobody, jfOutside to itself)
+        assertEquals("$jfHome/Items/j1/Download", alone.urls["j1"])
+        assertTrue("one address of theirs, as if it were the only row", jellyfin.idsAsked.isEmpty())
+
+        // Both are signed in to at the address outside, the other user first
+        val lookup = lookUpJellyfin(listOf(home, theirs, jellyfinRow(jfOutside)), jfHome to nobody, jfOutside to itself)
+        assertEquals("$jfOutside/Items/j1/Download", lookup.urls["j1"])
+        assertEquals("MediaBrowser Token=\"u1 at $jfOutside\"", tokenFor(lookup.urls.getValue("j1")))
+    }
+
+    /** The request to the first one then fails as it does for a server with one address: the same alerts, the same retries */
+    @Test fun `a Jellyfin server that answers nowhere is looked for at its first address`() = runBlocking {
+        val rows = listOf(jellyfinRow(jfHome), jellyfinRow(jfOutside))
+        val asOne = lookUpJellyfin(rows.take(1))
+        assertEquals("$jfHome/Items/j1/Download", asOne.urls["j1"])
+
+        assertEquals(asOne, lookUpJellyfin(rows, jfHome to somebodyElse, jfOutside to nobody))
+        assertEquals(asOne, withTimeout(4_000) { lookUpJellyfin(rows, jfHome to silent, jfOutside to silent, timeoutMs = 50) })
+    }
+
+    @Test fun `a folder of Jellyfin books asks each address once`() = runBlocking {
+        val rows = listOf(jellyfinRow(jfHome), jellyfinRow(jfOutside))
+        for ((outside, address) in listOf(itself to jfOutside, silent to jfHome)) {
+            val lookup = lookUpJellyfin(rows, jfHome to silent, jfOutside to outside, books = 20, timeoutMs = 200)
+
+            assertEquals((1..20).associate { "j$it" to "$address/Items/j$it/Download" }, lookup.urls)
+            assertEquals(listOf(jfHome, jfOutside), jellyfin.idsAsked.map { it.first }.sorted())
+        }
     }
 
     /**

@@ -162,6 +162,76 @@ class DownloadFileProcessorTest {
         assertEquals("MediaBrowser Token=\"tok\"", get.getHeader("Authorization"))
         assertEquals("cf-id", get.getHeader("CF-Access-Client-Id"))
         assertEquals("audio-bytes", OfflineDownloadManager.processedFile(context, relativePath).readText())
+        assertEquals("saved at one address, nothing is asked first", 1, mediaServer.requestCount)
+    }
+
+    /** Which addresses the Jellyfin server is at now, what the file's request gets, and the requests for it */
+    private val jellyfinAt = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private var fileAnswer = MockResponse().setBody("audio-bytes")
+    private val fileRequests = java.util.Collections.synchronizedList(mutableListOf<okhttp3.mockwebserver.RecordedRequest>())
+
+    /** [insertJellyfinBook]'s server, saved at an address at home and at one outside */
+    private suspend fun insertJellyfinBookAtTwoAddresses() {
+        insertJellyfinBook()
+        for ((id, name) in listOf(1L to "home", 2L to "outside")) {
+            serverRepository().saveServer(
+                ExternalServerEntity(
+                    id = id, name = name, type = ExternalServiceType.JELLYFIN, url = mediaServer.url("/$name").toString(),
+                    token = "tok-$name", stableId = "srv-guid", userId = "u1",
+                ),
+            )
+        }
+        mediaServer.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val at = request.requestUrl!!.pathSegments.first()
+                if (request.path!!.endsWith("/System/Info/Public")) {
+                    return MockResponse().setBody(if (at in jellyfinAt) "{\"Id\":\"srv-guid\"}" else "{\"Id\":\"a-stranger\"}")
+                }
+                fileRequests += request
+                return if (at in jellyfinAt) fileAnswer else MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
+            }
+        }
+    }
+
+    /** Queued at home, and stopped as the user left: the next attempts are made from outside */
+    @Test fun `a Jellyfin download goes on from the address that answers now`() = runBlocking {
+        insertJellyfinBookAtTwoAddresses()
+        val whole = "audio-bytes".repeat(4_000)
+        val date = "Fri, 05 Jun 2026 01:20:46 GMT"
+        val task = bookDownloadTask(mediaServer.url("/home/Items/jf-9/Download").toString())
+        suspend fun attempt() = processor().process(AppDatabase.getDatabase(context).syncTaskDao().getTaskById(task.id)!!)
+
+        jellyfinAt += "home"
+        fileAnswer = MockResponse().setHeader("Last-Modified", date).setBody(whole)
+            .setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+        assertFalse(attempt())
+        val kept = part(task).length().toInt()
+
+        jellyfinAt.clear()
+        assertFalse("kept while it answers nowhere", attempt())
+        assertEquals("asked for where it was, as a server with one address", "/home/Items/jf-9/Download", fileRequests.last().path)
+
+        jellyfinAt += "outside"
+        fileAnswer = MockResponse().setResponseCode(206).setHeader("Last-Modified", date)
+            .setHeader("Content-Range", "bytes $kept-${whole.length - 1}/${whole.length}").setBody(whole.substring(kept))
+        assertTrue(attempt())
+
+        val resume = fileRequests.last()
+        assertEquals("/outside/Items/jf-9/Download", resume.path)
+        assertEquals("MediaBrowser Token=\"tok-outside\"", resume.getHeader("Authorization"))
+        assertEquals("bytes=$kept-" to date, resume.getHeader("Range") to resume.getHeader("If-Range"))
+        assertEquals(whole, book.readText())
+    }
+
+    /** Queued for the cloud's copy, before the server was signed in to here */
+    @Test fun `a cloud download of a Jellyfin book saved at two addresses stays the cloud's`() = runBlocking {
+        insertJellyfinBookAtTwoAddresses()
+        jellyfinAt += "home"
+        cloud.enqueue(MockResponse().setBody("audio-bytes"))
+
+        assertTrue(processor().process(bookDownloadTask(cloud.url("/presigned/book.m4b").toString())))
+
+        assertEquals(1 to 0, cloud.requestCount to mediaServer.requestCount)
     }
 
     /** A rejected token is an HTTP error answer: dropped, and the message names the server to sign in to again */

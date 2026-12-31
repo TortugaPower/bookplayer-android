@@ -1,10 +1,13 @@
 package com.tortugapower.audiobookplayer.viewmodel
 
+import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.tortugapower.audiobookplayer.BookPlayerApplication
+import com.tortugapower.audiobookplayer.R
 import com.tortugapower.audiobookplayer.database.entities.ExternalServerEntity
+import com.tortugapower.audiobookplayer.logic.ExternalServiceUtils
 import com.tortugapower.audiobookplayer.logic.preferences.SyncedMediaServers
 import com.tortugapower.audiobookplayer.repository.ExternalServerRepository
 import kotlinx.coroutines.flow.SharingStarted
@@ -38,8 +41,19 @@ class ExternalServerViewModel(
     private val everywhere: StateFlow<(ExternalServerEntity) -> Boolean> =
         syncedServers.removesEverywhere.stateIn(viewModelScope, SharingStarted.Eagerly) { false }
 
-    /** Whether removing [server] takes it off the account's other devices too */
-    fun removesEverywhere(server: ExternalServerEntity): Boolean = everywhere.value(server)
+    /**
+     * What removing [server] does, for the question before it: whether it goes from the account's other devices too, and
+     * whether its books stop playing, which they don't from another of its addresses. Null when neither is so.
+     */
+    @StringRes
+    fun removalMessage(server: ExternalServerEntity): Int? {
+        val staysAtAnotherAddress = ExternalServiceUtils.otherAddresses(servers.value, server).isNotEmpty()
+        return if (everywhere.value(server)) {
+            if (staysAtAnotherAddress) R.string.media_servers_remove_message_other_address else R.string.media_servers_remove_message_everywhere
+        } else {
+            R.string.media_servers_remove_message.takeUnless { staysAtAnotherAddress }
+        }
+    }
 
     /**
      * The one editable field of a saved connection: its display name. Everything else (address, account,

@@ -113,6 +113,8 @@ class ConnectionFlowViewModelTest {
             return tokenOwners[token]
         }
 
+        override suspend fun serverIdAt(url: String, headers: Map<String, String>?): String? = error("unused")
+
         override suspend fun signInWithQuickConnect(url: String, secret: String, headers: Map<String, String>?): ConnectionResult {
             quickConnectSecrets += secret
             quickConnectGate?.await()
