@@ -408,8 +408,14 @@ class SyncedMediaServersTest {
 
         phone.rename("nas", "NAS")
         for (device in devices) device.sync()
-
         assertEquals(listOf("NAS"), tablet.names())
+
+        // A name from before the list, on a phone that updates last, doesn't replace it
+        val last = Device()
+        last.servers.saveServer(nas.copy(name = "Attic"))
+        for (device in listOf(last, phone)) device.sync()
+        assertEquals(listOf("NAS"), last.names())
+        assertEquals(listOf("NAS"), phone.names())
     }
 
     /** AudiobookShelf's only name is the one given here before the list existed: the account gets it, though it knew the server */

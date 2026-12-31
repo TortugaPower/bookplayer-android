@@ -103,8 +103,8 @@ class SyncedMediaServers(
     /**
      * After each pull, once all of it is stored: signs this device out of the servers removed on another one, and gives the
      * others the names they got there. Then, once per install, the ones saved here before servers were synced go up, or the
-     * name one was given here when the account has none. Once, or those an account leaves on the phone when it signs out
-     * would go to the next one's.
+     * name an AudiobookShelf one was given here when the account has none. Once, or those an account leaves on the phone
+     * when it signs out would go to the next one's.
      */
     suspend fun afterPull() {
         val stored = store.observeAll().first()
@@ -117,10 +117,10 @@ class SyncedMediaServers(
         if (store.getString(SAVED_BEFORE_KEY) == null) {
             for (server in kept) {
                 val text = stored[keyOf(server)]
-                val hasName = text?.let(SyncedMediaServer::fromJson)?.let(ExternalServiceUtils::givenName) != null
+                val isNamedHere = server.type == ExternalServiceType.AUDIOBOOKSHELF && ExternalServiceUtils.givenName(server) != null
                 when {
                     text == null -> put(server)
-                    !hasName && ExternalServiceUtils.givenName(server) != null -> rename(server)
+                    isNamedHere && SyncedMediaServer.nameGiven(text) == null -> rename(server)
                 }
             }
             store.setString(SAVED_BEFORE_KEY, true.toString())

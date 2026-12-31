@@ -145,7 +145,7 @@ fun ExternalLibraryScreen(
         AlertDialog(
             onDismissRequest = onBack,
             title = { Text(stringResource(id = R.string.common_error)) },
-            text = { Text(stringResource(id = R.string.media_servers_error_session_expired, expiredName.ifBlank { serverName })) },
+            text = { Text(stringResource(id = R.string.media_servers_error_session_expired, serverName.ifBlank { expiredName })) },
             confirmButton = {
                 TextButton(onClick = onReauthRequested) {
                     Text(stringResource(id = R.string.media_servers_add_server_sign_in_button))
