@@ -365,6 +365,12 @@ fun PlayerScreen(
         val isInPip = LocalIsInPictureInPicture.current
         val fullscreenActive = (isFullscreen || isInPip) && hasVideo
 
+        // Back leaves a fullscreen video, then closes the player. Registered as the player opens, so it gets the
+        // press before the screen behind it does.
+        BackHandler(enabled = showPlayerScreen) {
+            if (fullscreenActive) isFullscreen = false else PlaybackManager.setShowPlayer(false)
+        }
+
         // On an open foldable the chapters and bookmarks share the screen with the player, split on the fold
         // (iOS PlayerListPanel). Never over a fullscreen video. The fold's bounds are in window pixels, so the
         // split needs where the sheet sits in the window: read before its slide-in offset, which would move it.
@@ -511,10 +517,6 @@ fun PlayerScreen(
 
                 // isLocal is computed off the main thread in the ViewModel (no File.exists in composition).
                 val isLocal by viewModel.isCurrentItemLocal.collectAsStateWithLifecycle()
-
-                if (fullscreenActive) {
-                    BackHandler { isFullscreen = false }
-                }
 
                 // ONE PlayerArtwork call site for both modes. Two separate call sites would give
                 // fullscreen its own remembered PlayerView, so every toggle re-inflated the view
