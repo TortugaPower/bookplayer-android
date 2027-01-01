@@ -26,6 +26,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaLibraryService
@@ -199,7 +200,9 @@ abstract class MediaPlaybackService : MediaLibraryService() {
             // acquires/releases the wake lock (and Wi-Fi lock, in NETWORK mode) with the play state.
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setMediaSourceFactory(
-                DefaultMediaSourceFactory(this)
+                // A raw .aac or .amr has no index, and a seek in one, opening it at its place included, went to its start. Its
+                // places are worked out from its bitrate: close, and only in files with no better way.
+                DefaultMediaSourceFactory(this, DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true))
                     .setDataSourceFactory(dataSourceFactory)
                     .setLoadErrorHandlingPolicy(StreamRetryPolicy())
             )
