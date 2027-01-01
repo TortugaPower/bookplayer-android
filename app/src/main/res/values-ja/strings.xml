@@ -497,4 +497,11 @@
     <string name="player_settings_video_background_playback">バックグラウンドでビデオの音声を再生</string>
     <string name="player_settings_video_pip">ピクチャー・イン・ピクチャー</string>
     <string name="player_settings_video_playback_desc">アプリを離れたり画面をロックしたりしても、ビデオの音声を聴き続けます。ピクチャー・イン・ピクチャーでは、プレーヤーからアプリを離れるとビデオが小さなウインドウで表示され続けます。</string>
+
+    <!-- Deleting the account -->
+    <string name="account_delete_title">アカウントを削除</string>
+    <string name="account_delete_warning">警告：この操作は取り消せません。アカウントを削除すると、同期されたライブラリの情報はすべてサーバーから削除されます。</string>
+    <string name="account_delete_subscription_warning">アカウントを削除しても、サブスクリプションは自動更新され続けます。請求を止めるには、先に解約してください。</string>
+    <string name="account_delete_anyway">それでも削除</string>
+    <string name="account_manage_subscription">サブスクリプションを管理</string>
 </resources>

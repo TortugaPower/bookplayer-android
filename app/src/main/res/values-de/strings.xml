@@ -502,4 +502,11 @@
     <string name="player_settings_video_background_playback">Videoton im Hintergrund fortsetzen</string>
     <string name="player_settings_video_pip">Bild-im-Bild</string>
     <string name="player_settings_video_playback_desc">Höre den Ton eines Videos weiter, wenn du die App verlässt oder den Bildschirm sperrst. Bild-im-Bild zeigt das Video in einem kleinen Fenster, wenn du die App aus dem Player heraus verlässt.</string>
+
+    <!-- Deleting the account -->
+    <string name="account_delete_title">Konto löschen</string>
+    <string name="account_delete_warning">Achtung: Diese Aktion kann nicht rückgängig gemacht werden. Wenn Ihr Konto gelöscht wird, werden alle synchronisierten Daten Ihrer Bibliothek von unseren Servern gelöscht.</string>
+    <string name="account_delete_subscription_warning">Ihr Abonnement verlängert sich auch nach dem Löschen Ihres Kontos weiter. Kündigen Sie es zuerst, wenn Ihnen nichts mehr berechnet werden soll.</string>
+    <string name="account_delete_anyway">Trotzdem löschen</string>
+    <string name="account_manage_subscription">Abonnement verwalten</string>
 </resources>

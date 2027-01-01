@@ -497,4 +497,11 @@
     <string name="player_settings_video_background_playback">백그라운드에서 비디오 오디오 계속 재생</string>
     <string name="player_settings_video_pip">PIP 모드</string>
     <string name="player_settings_video_playback_desc">앱을 나가거나 화면을 잠가도 비디오의 오디오를 계속 들을 수 있습니다. PIP 모드는 플레이어에서 앱을 나갈 때 비디오를 작은 창에 계속 표시합니다.</string>
+
+    <!-- Deleting the account -->
+    <string name="account_delete_title">계정 삭제</string>
+    <string name="account_delete_warning">경고: 이 작업은 되돌릴 수 없습니다. 계정을 삭제하면 동기화된 모든 라이브러리 정보가 서버에서 삭제됩니다.</string>
+    <string name="account_delete_subscription_warning">계정을 삭제해도 구독은 계속 갱신됩니다. 요금이 청구되지 않게 하려면 먼저 구독을 취소하세요.</string>
+    <string name="account_delete_anyway">그래도 삭제</string>
+    <string name="account_manage_subscription">구독 관리</string>
 </resources>

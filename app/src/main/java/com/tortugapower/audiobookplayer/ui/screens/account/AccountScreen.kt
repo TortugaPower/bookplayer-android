@@ -51,11 +51,31 @@ fun AccountDetailsScreen(viewModel: ProfileViewModel, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var showPaywall by remember { mutableStateOf(false) }
 
+    // The Android RC SDK has no showManageSubscriptions(); we open the customer's management URL
+    // (falling back to the generic Play subscriptions screen if it isn't available).
+    fun manageSubscription() = uriHandler.openUri(
+        SubscriptionManager.managementUrl.value?.toString() ?: "https://play.google.com/store/account/subscriptions"
+    )
+
     // Delete-account flow state.
+    var isCheckingSubscription by remember { mutableStateOf(false) }
+    var subscriptionRenews by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var isDeleting by remember { mutableStateOf(false) }
     var deleteResultMessage by remember { mutableStateOf<String?>(null) }
     var deleteError by remember { mutableStateOf<String?>(null) }
+
+    // RevenueCat is asked each time, before the dialog opens, as on iOS: whoever has just cancelled, as the dialog suggests,
+    // mustn't read that it still renews, and its buttons mustn't move under a finger. Unreachable, its last answer counts
+    fun confirmDeletion() {
+        isCheckingSubscription = true
+        scope.launch {
+            SubscriptionManager.refreshSyncEntitlement()
+            subscriptionRenews = SubscriptionManager.renews.value
+            isCheckingSubscription = false
+            showDeleteConfirm = true
+        }
+    }
 
     if (showPaywall) {
         PaywallSheet(onDismiss = { showPaywall = false })
@@ -63,32 +83,24 @@ fun AccountDetailsScreen(viewModel: ProfileViewModel, onBack: () -> Unit) {
 
     // Destructive confirmation before deleting the account.
     if (showDeleteConfirm) {
-        AlertDialog(
-            onDismissRequest = { showDeleteConfirm = false },
-            title = { Text(stringResource(R.string.account_delete_title)) },
-            text = { Text(stringResource(R.string.account_delete_warning)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showDeleteConfirm = false
-                        isDeleting = true
-                        scope.launch {
-                            val result = viewModel.deleteAccount()
-                            isDeleting = false
-                            result
-                                .onSuccess { deleteResultMessage = it ?: context.getString(R.string.account_deleted_message) }
-                                .onFailure { deleteError = context.getString(R.string.account_delete_failed) }
-                        }
-                    }
-                ) {
-                    Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error)
+        DeleteAccountDialog(
+            subscriptionRenews = subscriptionRenews,
+            onManageSubscription = {
+                showDeleteConfirm = false
+                manageSubscription()
+            },
+            onDelete = {
+                showDeleteConfirm = false
+                isDeleting = true
+                scope.launch {
+                    val result = viewModel.deleteAccount()
+                    isDeleting = false
+                    result
+                        .onSuccess { deleteResultMessage = it ?: context.getString(R.string.account_deleted_message) }
+                        .onFailure { deleteError = context.getString(R.string.account_delete_failed) }
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) {
-                    Text(stringResource(R.string.common_cancel))
-                }
-            }
+            onDismiss = { showDeleteConfirm = false },
         )
     }
 
@@ -201,18 +213,14 @@ fun AccountDetailsScreen(viewModel: ProfileViewModel, onBack: () -> Unit) {
 
                 Spacer(modifier = Modifier.height(32.dp))
             } else {
-                // Pro subscribers: manage the subscription via the Play Store. The Android RC
-                // SDK has no showManageSubscriptions(); we open the customer's management URL
-                // (falling back to the generic Play subscriptions screen if it isn't available).
+                // Pro subscribers: manage the subscription via the Play Store.
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                 ) {
                     AccountActionRow(Icons.Default.Settings, stringResource(R.string.account_manage_subscription)) {
-                        val url = SubscriptionManager.managementUrl.value?.toString()
-                            ?: "https://play.google.com/store/account/subscriptions"
-                        uriHandler.openUri(url)
+                        manageSubscription()
                     }
                 }
 
@@ -276,7 +284,7 @@ fun AccountDetailsScreen(viewModel: ProfileViewModel, onBack: () -> Unit) {
                     .fillMaxWidth()
                     .height(56.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .clickable(enabled = !isDeleting) { showDeleteConfirm = true },
+                    .clickable(enabled = !isDeleting && !isCheckingSubscription) { confirmDeletion() },
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
             ) {
                 Row(
@@ -286,6 +294,10 @@ fun AccountDetailsScreen(viewModel: ProfileViewModel, onBack: () -> Unit) {
                     Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(stringResource(R.string.account_delete_title), color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                    if (isCheckingSubscription) {
+                        Spacer(modifier = Modifier.weight(1f))
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    }
                 }
             }
 
@@ -293,6 +305,48 @@ fun AccountDetailsScreen(viewModel: ProfileViewModel, onBack: () -> Unit) {
             Spacer(modifier = Modifier.height(24.dp + LocalMiniPlayerInset.current))
         }
     }
+}
+
+/** Asks before the account is deleted. A subscriber is told that the store goes on charging, and can still delete */
+@Composable
+private fun DeleteAccountDialog(
+    subscriptionRenews: Boolean,
+    onManageSubscription: () -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.account_delete_title)) },
+        text = {
+            // Scrolls: in landscape or with large text, the three buttons leave less room than the text takes
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                if (subscriptionRenews) Text(stringResource(R.string.account_delete_subscription_warning))
+                Text(stringResource(R.string.account_delete_warning))
+            }
+        },
+        confirmButton = {
+            // One under the other for a subscriber, as on iOS: three don't fit in a row
+            Column(horizontalAlignment = Alignment.End) {
+                if (subscriptionRenews) {
+                    TextButton(onClick = onManageSubscription) { Text(stringResource(R.string.account_manage_subscription)) }
+                }
+                TextButton(onClick = onDelete) {
+                    Text(
+                        stringResource(if (subscriptionRenews) R.string.account_delete_anyway else R.string.common_delete),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                if (subscriptionRenews) CancelButton(onDismiss)
+            }
+        },
+        dismissButton = { if (!subscriptionRenews) CancelButton(onDismiss) }
+    )
+}
+
+@Composable
+private fun CancelButton(onClick: () -> Unit) {
+    TextButton(onClick = onClick) { Text(stringResource(R.string.common_cancel)) }
 }
 
 @Composable
