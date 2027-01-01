@@ -259,6 +259,8 @@ browserdrop/               # standalone library (no :core/:app deps), package co
     deleting a task doesn't stop the worker running it. Sign-out does the same for every lane
     (`SyncQueueReset.clearAll`), on the phone and the watch.
   - A sign-in or sign-out starts a new epoch: RevenueCat answers to calls made before it are dropped.
+  - Deleting the account doesn't stop a store from charging, so the dialog before it warns whoever has a subscription that
+    renews (`SubscriptionManager.renews`) and still lets them delete, as on iOS (decided 2026-12-31).
   - The engine and the first sync wait for this launch's reading
     (`SubscriptionManager.awaitTierReady`), so they never act on last session's tier.
 - **One sync engine per process** (`SyncRuntime` in `:core`, iOS's model). It's built at every process start, off

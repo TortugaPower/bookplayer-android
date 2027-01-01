@@ -502,4 +502,11 @@
     <string name="player_settings_video_background_playback">बैकग्राउंड में वीडियो की आवाज़ जारी रखें</string>
     <string name="player_settings_video_pip">पिक्चर-इन-पिक्चर</string>
     <string name="player_settings_video_playback_desc">ऐप छोड़ने या स्क्रीन लॉक करने पर भी वीडियो की आवाज़ सुनते रहें। प्लेयर से ऐप छोड़ने पर पिक्चर-इन-पिक्चर वीडियो को एक छोटी विंडो में दिखाता रहता है।</string>
+
+    <!-- Deleting the account -->
+    <string name="account_delete_title">खाता हटाएं</string>
+    <string name="account_delete_warning">चेतावनी: यह कार्रवाई वापस नहीं ली जा सकती। अगर आपका खाता हटाया जाता है, तो आपकी लाइब्रेरी की सिंक की गई सारी जानकारी हमारे सर्वर से हटा दी जाएगी।</string>
+    <string name="account_delete_subscription_warning">आपका खाता हटाने के बाद भी आपकी सदस्यता रिन्यू होती रहती है। अगर आप नहीं चाहते कि आपसे शुल्क लिया जाए, तो पहले उसे रद्द करें।</string>
+    <string name="account_delete_anyway">फिर भी हटाएं</string>
+    <string name="account_manage_subscription">सदस्यता प्रबंधित करें</string>
 </resources>

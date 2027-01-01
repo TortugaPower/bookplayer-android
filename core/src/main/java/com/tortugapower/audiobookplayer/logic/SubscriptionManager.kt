@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Date
 import kotlin.coroutines.resume
 
 object SubscriptionManager {
@@ -41,6 +42,11 @@ object SubscriptionManager {
      */
     private val _managementUrl = MutableStateFlow<Uri?>(null)
     val managementUrl: StateFlow<Uri?> = _managementUrl.asStateFlow()
+
+    private val _renews = MutableStateFlow(false)
+
+    /** Whether a store goes on charging the current customer, which deleting their account doesn't stop */
+    val renews: StateFlow<Boolean> = _renews.asStateFlow()
 
     fun initialize(
         context: Context,
@@ -159,6 +165,7 @@ object SubscriptionManager {
         // (onError doesn't repopulate it) can't leave the UI pointing at a stale/incorrect
         // subscription-management link. It's set again from the fresh customer info on success.
         _managementUrl.value = null
+        _renews.value = false
         return suspendCancellableCoroutine { cont ->
             Purchases.sharedInstance.logIn(appUserId, object : LogInCallback {
                 override fun onReceived(customerInfo: CustomerInfo, created: Boolean) {
@@ -196,7 +203,7 @@ object SubscriptionManager {
      * A fresh read of the sync entitlement, for an account rejection from the API (iOS
      * `refreshSyncEntitlement`): true when PRO or LITE is active, false when neither is, null when
      * RevenueCat can't be reached. The tier is updated like on any read, so an inactive answer runs the
-     * lapse path.
+     * lapse path. Also read before an account is deleted, for [renews].
      */
     suspend fun refreshSyncEntitlement(): Boolean? {
         if (!Purchases.isConfigured) return null
@@ -223,11 +230,25 @@ object SubscriptionManager {
             hasLite = customerInfo.entitlements["lite"]?.isActive == true,
             hasPlus = customerInfo.entitlements["plus"]?.isActive == true,
         )
-        // Always refreshed, even when the tier hasn't changed (a StateFlow: any thread)
-        if (tierSync?.record(tier, startedIn) == true) _managementUrl.value = customerInfo.managementURL
+        // Always refreshed, even when the tier hasn't changed (StateFlows: any thread)
+        if (tierSync?.record(tier, startedIn) == true) {
+            _managementUrl.value = customerInfo.managementURL
+            _renews.value = customerInfo.hasRenewingSubscription
+        }
     }
 
     private fun currentEpoch(): Int = tierSync?.currentEpoch() ?: 0
 
     private fun newEpoch(): Int = tierSync?.newEpoch() ?: 0
 }
+
+/**
+ * Not a lifetime or a gifted plan, nor one already cancelled: RevenueCat says those don't renew. After a failed payment the
+ * store keeps trying, though RevenueCat says the plan won't renew, and `isActive` may leave out the store's grace period
+ */
+internal val CustomerInfo.hasRenewingSubscription: Boolean
+    get() = subscriptionsByProductIdentifier.values.any {
+        val paymentFailed = it.billingIssuesDetectedAt != null && it.unsubscribeDetectedAt == null
+        val isInGracePeriod = it.gracePeriodExpiresDate?.after(Date()) == true
+        (it.isActive && it.willRenew) || (paymentFailed && (it.isActive || isInGracePeriod))
+    }

@@ -503,4 +503,11 @@
     <string name="player_settings_video_background_playback">Continuar el audio del video en segundo plano</string>
     <string name="player_settings_video_pip">Imagen en imagen</string>
     <string name="player_settings_video_playback_desc">Sigue escuchando el audio de un video al salir de la app o bloquear la pantalla. Imagen en imagen mantiene el video en una ventana pequeña al salir de la app desde el reproductor.</string>
+
+    <!-- Deleting the account -->
+    <string name="account_delete_title">Eliminar cuenta</string>
+    <string name="account_delete_warning">Atención: esta acción es irreversible. Si se elimina tu cuenta, todos los datos sincronizados de tu biblioteca se eliminarán de nuestros servidores.</string>
+    <string name="account_delete_subscription_warning">Tu suscripción se sigue renovando después de eliminar la cuenta. Cancélala antes si no quieres que se te cobre.</string>
+    <string name="account_delete_anyway">Eliminar de todos modos</string>
+    <string name="account_manage_subscription">Gestionar suscripción</string>
 </resources>
