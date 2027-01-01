@@ -568,8 +568,8 @@ abstract class MediaPlaybackService : MediaLibraryService() {
         const val APP_ACTION_FORWARD = "com.tortugapower.audiobookplayer.action.FORWARD"
         // Now Playing speed-cycle custom action (shared: phone Auto + Wear).
         const val APP_ACTION_CYCLE_SPEED = "com.tortugapower.audiobookplayer.action.CYCLE_SPEED"
-        // The app's own controller seeking a whole-book position ([EXTRA_POSITION_MS]), every seek in chapter
-        // context (PlaybackManager.seekWholeBook).
+        // The app's own controller seeking a whole-book position ([EXTRA_POSITION_MS]): every seek in chapter
+        // context, and any that comes before the book is open (PlaybackManager.seekWholeBook).
         const val APP_ACTION_SEEK_WHOLE_BOOK = "com.tortugapower.audiobookplayer.action.SEEK_WHOLE_BOOK"
         const val EXTRA_POSITION_MS = "com.tortugapower.audiobookplayer.extra.POSITION_MS"
     }
