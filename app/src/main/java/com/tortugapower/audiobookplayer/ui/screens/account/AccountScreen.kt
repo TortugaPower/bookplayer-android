@@ -31,10 +31,13 @@ import com.tortugapower.audiobookplayer.logic.SubscriptionManager
 import com.tortugapower.audiobookplayer.ui.components.LocalMiniPlayerInset
 import com.tortugapower.audiobookplayer.viewmodel.ProfileViewModel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 import com.tortugapower.audiobookplayer.ui.screens.pro.PaywallSheet
 import com.tortugapower.audiobookplayer.ui.components.AuthErrorDialog
 import com.tortugapower.audiobookplayer.ui.components.LegalUrls
+
+private const val SUBSCRIPTION_CHECK_TIMEOUT_MS = 10_000L
 
 /**
  * Account details for a signed-in user: Pro status (or a Manage-Subscription row for subscribers),
@@ -66,11 +69,13 @@ fun AccountDetailsScreen(viewModel: ProfileViewModel, onBack: () -> Unit) {
     var deleteError by remember { mutableStateOf<String?>(null) }
 
     // RevenueCat is asked each time, before the dialog opens, as on iOS: whoever has just cancelled, as the dialog suggests,
-    // mustn't read that it still renews, and its buttons mustn't move under a finger. Unreachable, its last answer counts
+    // mustn't read that it still renews, and its buttons mustn't move under a finger. Unreachable, or not answering in time
+    // (the SDK sets no limit), its last answer counts
     fun confirmDeletion() {
         isCheckingSubscription = true
         scope.launch {
-            SubscriptionManager.refreshSyncEntitlement()
+            val refresh = launch { SubscriptionManager.refreshSyncEntitlement() }
+            withTimeoutOrNull(SUBSCRIPTION_CHECK_TIMEOUT_MS) { refresh.join() }
             subscriptionRenews = SubscriptionManager.renews.value
             isCheckingSubscription = false
             showDeleteConfirm = true

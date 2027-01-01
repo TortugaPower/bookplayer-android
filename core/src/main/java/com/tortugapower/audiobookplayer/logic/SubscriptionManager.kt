@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Date
 import kotlin.coroutines.resume
 
 object SubscriptionManager {
@@ -242,10 +243,12 @@ object SubscriptionManager {
 }
 
 /**
- * Not a lifetime or a gifted plan, nor one already cancelled: RevenueCat says those don't renew. It says so after a failed
- * payment too, but the store keeps trying
+ * Not a lifetime or a gifted plan, nor one already cancelled: RevenueCat says those don't renew. After a failed payment the
+ * store keeps trying, though RevenueCat says the plan won't renew, and `isActive` may leave out the store's grace period
  */
 internal val CustomerInfo.hasRenewingSubscription: Boolean
     get() = subscriptionsByProductIdentifier.values.any {
-        it.isActive && (it.willRenew || (it.billingIssuesDetectedAt != null && it.unsubscribeDetectedAt == null))
+        val paymentFailed = it.billingIssuesDetectedAt != null && it.unsubscribeDetectedAt == null
+        val isInGracePeriod = it.gracePeriodExpiresDate?.after(Date()) == true
+        (it.isActive && it.willRenew) || (paymentFailed && (it.isActive || isInGracePeriod))
     }
